@@ -13,23 +13,39 @@ function chatKeys(row) {
   const m=JSON.parse(row.meta),p=phone(m.phone||m.smsNumber) ||
     (row.channel==="WhatsApp" && /^\d+(?:(?::\d+)?@s\.whatsapp\.net)?$/.test(m.remotePeer||row.peer)?phone((m.remotePeer||row.peer).split(/[:@]/)[0]):"");
   const tg=row.channel==="Telegram"?telegramName(m.username):"";
-  return [p,tg&&"tg:"+tg].filter(Boolean);
+  const maxId=row.channel==="MAX" && /^[1-9]\d{0,18}$/.test(String(m.userId||"")) ? "maxid:"+m.userId : "";
+  const telegramId=row.channel==="Telegram" && /^[1-9]\d{0,18}$/.test(m.remotePeer||"") ? "tgid:"+m.remotePeer : "";
+  return [p,tg&&"tg:"+tg,maxId,telegramId].filter(Boolean);
 }
 function contactKeys(c) {
   return new Set([...(Array.isArray(c.phones)?c.phones:[]).map(phone),
-    ...(Array.isArray(c.usernames)?c.usernames:[]).map(telegramName).filter(Boolean).map(s=>"tg:"+s)].filter(Boolean));
+    ...(Array.isArray(c.usernames)?c.usernames:[]).map(telegramName).filter(Boolean).map(s=>"tg:"+s),
+    ...(Array.isArray(c.messengerIds)?c.messengerIds:[]).filter(value=>/^(maxid|tgid):[1-9]\d{0,18}$/.test(value))].filter(Boolean));
 }
 export function crmLinks(db,signal) {
   const sql=s=>db.prepare(s);
   db.exec("CREATE TABLE IF NOT EXISTS crm_search_numbers(owner TEXT,lead TEXT,contact TEXT,phone TEXT,PRIMARY KEY(owner,lead,contact,phone));CREATE INDEX IF NOT EXISTS crm_search_key ON crm_search_numbers(owner,phone);CREATE TABLE IF NOT EXISTS crm_ambiguous_keys(owner TEXT,identity TEXT,PRIMARY KEY(owner,identity))");
   function reconcile(row) {
-    const keys=JSON.stringify(chatKeys(row));
-    const candidates=sql("SELECT lead,contact FROM crm_contact_numbers WHERE owner=? AND phone IN (SELECT value FROM json_each(?)) UNION SELECT lead,contact FROM crm_search_numbers WHERE owner=? AND phone IN (SELECT value FROM json_each(?))").all(row.owner,keys,row.owner,keys);
-    const ambiguous=sql("SELECT 1 FROM crm_ambiguous_keys WHERE owner=? AND identity IN (SELECT value FROM json_each(?)) LIMIT 1").get(row.owner,keys);
-    const people=new Set(candidates.filter(c=>crmId(c.contact)).map(c=>c.contact));
+    const keys=chatKeys(row);
+    const ranked=new Map();
+    const lookup=sql("SELECT lead,contact FROM crm_contact_numbers WHERE owner=? AND phone=? UNION SELECT lead,contact FROM crm_search_numbers WHERE owner=? AND phone=?");
+    for (const key of keys) {
+      const matches=lookup.all(row.owner,key,row.owner,key);
+      const duplicate=sql("SELECT 1 FROM crm_ambiguous_keys WHERE owner=? AND identity=?").get(row.owner,key);
+      const people=new Set(matches.filter(c=>crmId(c.contact)).map(c=>c.contact));
+      if(duplicate || people.size>1 || !matches.length)continue;
+      ranked.set(key,{matches,person:[...people][0]});
+    }
+    const strongest=[...ranked].filter(([key])=>key.startsWith("maxid:")||key.startsWith("tgid:"));
+    const evidence=strongest.length?strongest:[...ranked];
+    const people=new Set(evidence.map(([,match])=>match.person).filter(Boolean));
     const next=new Map();
-    if(!ambiguous && people.size<=1){
-      for(const c of candidates) next.set(c.lead+"/"+c.contact,c);
+    if(people.size<=1){
+      for(const {matches,person} of ranked.values()){
+        if(person && people.size && !people.has(person))continue;
+        if(!person && strongest.length)continue;
+        for(const c of matches)next.set(c.lead+"/"+c.contact,c);
+      }
     }
     let changed=false;
     for(const old of sql("SELECT lead,contact FROM crm_chat_links WHERE owner=? AND chat=?").all(row.owner,row.id)){
@@ -55,9 +71,9 @@ export function crmLinks(db,signal) {
     }
     for(const row of rows(owner))reconcile(row);
   }
-  function due(owner) {
+  function due(owner,withMessengerIds=false) {
     const checked=new Map(sql("SELECT phone,checked FROM crm_phone_checks WHERE owner=?").all(owner).map(v=>[v.phone,v.checked]));
-    const keys=new Set(rows(owner).filter(r=>JSON.parse(r.meta).accountId).flatMap(chatKeys));
+    const keys=new Set(rows(owner).filter(r=>JSON.parse(r.meta).accountId).flatMap(chatKeys).filter(key=>withMessengerIds||key.startsWith("+")||key.startsWith("tg:")));
     return [...keys].filter(k=>(checked.get(k)||0)<Date.now()-86400000).sort((a,b)=>(checked.get(a)||0)-(checked.get(b)||0))[0]||null;
   }
   function search(owner,key,matches) {
@@ -67,8 +83,10 @@ export function crmLinks(db,signal) {
     sql("DELETE FROM crm_ambiguous_keys WHERE owner=? AND identity=?").run(owner,key);
     const people=new Set(matches.filter(c=>crmId(c?.id)).map(c=>String(c.id)));
     if(people.size>1)sql("INSERT INTO crm_ambiguous_keys VALUES(?,?)").run(owner,key);
-    else for(const c of matches)if(crmId(c?.id) && Array.isArray(c.leads))for(const lead of c.leads.filter(crmId))
-      sql("INSERT OR IGNORE INTO crm_search_numbers VALUES(?,?,?,?)").run(owner,String(lead),String(c.id),key);
+    else for(const c of matches)if(Array.isArray(c?.leads))for(const lead of c.leads.filter(crmId)){
+      if(crmId(c.id)||c.id==="lead:"+lead)
+        sql("INSERT OR IGNORE INTO crm_search_numbers VALUES(?,?,?,?)").run(owner,String(lead),String(c.id),key);
+    }
     for(const r of all)if(chatKeys(r).includes(key))reconcile(r);
     return true;
   }

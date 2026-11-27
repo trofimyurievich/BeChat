@@ -38,11 +38,27 @@ async def image_bytes(url, domains):
     return base64.b64decode(result["bytes"]) if result else None
 
 class Telegram(Runtime):
-    async def contact(self, peer):
+    def presence(self, peer, status):
+        from telethon.tl import types
+        if isinstance(status, types.UserStatusOnline):
+            kind, at = "online", int(status.expires.timestamp())
+        elif isinstance(status, types.UserStatusOffline):
+            kind, at = "offline", int(status.was_online.timestamp())
+        else:
+            kind, at = {
+                types.UserStatusRecently: "recently",
+                types.UserStatusLastWeek: "week",
+                types.UserStatusLastMonth: "month",
+            }.get(type(status), "hidden"), None
+        emit("presence", peer=str(peer), kind=kind, at=at)
+
+    async def contact(self, peer, snapshot=False):
         identity=(peer.username or "",peer.phone or "")
         if not hasattr(self,"telegram_identities"):
             self.telegram_identities={}
         if self.telegram_identities.get(peer.id)==identity:
+            if snapshot:
+                self.presence(peer.id, peer.status)
             return
         picture = None
         if peer.photo:
@@ -53,11 +69,13 @@ class Telegram(Runtime):
         self.profile(peer.id, " ".join(v for v in (peer.first_name,peer.last_name) if v), peer.phone, picture, username=peer.username or "")
         self.telegram_identities[peer.id]=identity
         self.profiles.add(peer.id)
+        if snapshot:
+            self.presence(peer.id, peer.status)
 
     async def start(self):
         from telethon import TelegramClient, events
         from telethon.errors import SessionPasswordNeededError
-        from telethon.tl.types import User
+        from telethon.tl.types import User, UpdateUserStatus
         c = self.client = TelegramClient(str(self.dir / "telegram"), int(os.environ["TG_API_ID"]),
               os.environ["TG_API_HASH"], device_model="BeChat", system_version="Server", app_version="1.1.0",
               catch_up=True)
@@ -89,6 +107,11 @@ class Telegram(Runtime):
                     pass
             message(peer.id, m.id, " ".join(x for x in [peer.first_name,peer.last_name] if x),
                     m.raw_text or ("[Вложение]" if m.media else ""), m.out, m.date, historical, file)
+        @c.on(events.Raw(UpdateUserStatus))
+        async def status_changed(update):
+            if update.user_id in self.profiles:
+                self.presence(update.user_id, update.status)
+
         @c.on(events.MessageRead(inbox=False))
         async def read_outbox(event):
             if event.chat_id and event.chat_id > 0:
@@ -105,7 +128,7 @@ class Telegram(Runtime):
                 peer = dialog.entity
                 if not isinstance(peer, User) or peer.bot or peer.is_self or peer.id == 777000:
                     continue
-                await self.contact(peer)
+                await self.contact(peer, snapshot=True)
                 if dialog.dialog.read_outbox_max_id:
                     emit("receipt", peer=str(peer.id), basis="id", position=dialog.dialog.read_outbox_max_id)
                 last = self.cursor(peer.id)
@@ -123,7 +146,7 @@ class Telegram(Runtime):
         entity = await self.client.get_entity(int(peer) if str(peer).isdigit() else str(peer))
         if not isinstance(entity, User) or entity.bot or entity.is_self or entity.id == 777000:
             raise ValueError("personal recipient required")
-        await self.contact(entity)
+        await self.contact(entity, snapshot=True)
         return str(entity.id)
 
     async def send(self, peer, text, file):
@@ -334,7 +357,7 @@ class Max(Runtime):
             name = first and (first.name or " ".join(x for x in (first.first_name, first.last_name) if x))
             url = user.base_url or user.base_raw_url
             picture = await image_bytes(url, MAX_DOMAINS) if url else None
-            self.profile(peer, name, user.phone, picture)
+            self.profile(peer, name, user.phone, picture, user_id=user.id)
             self.profiles.add(peer)
         return peer
 
@@ -356,7 +379,10 @@ class Max(Runtime):
         from pairing import code_problem, PairingFailure
         class PhoneLogin(SmsAuthFlow):
             async def authenticate(self, app):
-                ticket = await app.api.auth.request_code(app.config.phone)
+                try:
+                    ticket = await app.api.auth.request_code(app.config.phone)
+                except ApiError as error:
+                    raise PairingFailure(code_problem(error)) from None
                 reason = None
                 for attempt in range(3):
                     emit("prompt", mode="code", digits=ticket.code_length, reason=reason)
@@ -411,6 +437,21 @@ class Max(Runtime):
             text = "\n".join(x for x in [m.text,*extra] if x)
             message(chat.id,m.id,chat.title or "Собеседник MAX",text or ("[Событие MAX]" if m.attaches and not media else ""),
                     m.sender == c.me.contact.id,m.time,historical,media=media)
+        @c.on_presence()
+        async def presence_changed(event, client):
+            if not self.active:
+                return
+            me = client.me.contact.id
+            if event.user_id == me:
+                return
+            peer = client.get_chat_id(event.user_id, me)
+            if peer not in self.profiles:
+                return
+            seen = event.presence.seen
+            if isinstance(seen, int) and seen > 10**12:
+                seen //= 1000
+            emit("presence", peer=str(peer), kind="offline" if seen else "hidden", at=seen)
+
         @c.on_start()
         async def started(client):
             me = client.me.contact

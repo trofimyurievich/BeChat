@@ -70,6 +70,7 @@ export function createPersonal(db, onMessage, options = {}) {
         id: a?.id,
         label: a?.label || "",
         method: a?.auth_method || "qr",
+        preferQr: channel==="MAX" && a?.status==="failed" && a.auth_method==="phone",
         ready: a?.status === "online",
         status: a?.status || "new",
         description:
@@ -232,13 +233,20 @@ export function createPersonal(db, onMessage, options = {}) {
         const peer = String(event.peer || "");
         if (peer && peer.length <= 150) onMessage({receipt:true,channel:a.channel,accountId:a.id,owner:a.owner,
           peer:a.id+":"+peer,basis:event.basis,position:event.position,remoteId:String(event.remote||"").slice(0,220),status:event.status});
+      } else if (event.type === "presence" && live.online && ["Telegram","MAX"].includes(a.channel)) {
+        const peer=String(event.peer||"");
+        if (/^-?\d{1,24}$/.test(peer)) onMessage({
+          presence:true, channel:a.channel, accountId:a.id, owner:a.owner,
+          peer:a.id+":"+peer, kind:event.kind, at:event.at,
+        });
       } else if (event.type === "profile" && live.online) {
         const peer = String(event.peer || "");
         if (!peer || peer.length > 150) return;
         const photo = typeof event.photo === "string" && event.photo.length < 36000 && event.photo.startsWith("/9j/") ? event.photo : null;
         onMessage({profile:true, channel:a.channel, accountId:a.id, owner:a.owner, remotePeer:peer, peer:a.id+":"+peer,
           name: String(event.name || "").slice(0,200), phone:String(event.phone || "").slice(0,32),
-          ...(a.channel==="Telegram" && typeof event.username==="string"?{username:event.username.slice(0,40)}:{}), photo});
+          ...(a.channel==="Telegram" && typeof event.username==="string"?{username:event.username.slice(0,40)}:{}),
+          ...(a.channel==="MAX" && /^[1-9]\d{0,18}$/.test(event.userId||"") ? {userId:event.userId} : {}), photo});
       } else if (event.type === "message" && live.online) {
         const peer = String(event.peer || ""),
           remote = String(event.remote || "");
@@ -280,8 +288,8 @@ export function createPersonal(db, onMessage, options = {}) {
           CodeRejected: "MAX отклонил введённые коды. Начните новую попытку по номеру.",
           CodeExpired: "Срок действия SMS-кода истёк. Запросите новый код по номеру.",
           NoProfile: "MAX не нашёл зарегистрированный профиль для этого номера. Проверьте номер.",
-          ConfirmationIncomplete: "MAX не завершил подтверждение профиля.",
-          ConfirmationDenied: "MAX отклонил подтверждение входа по номеру. Проверьте уведомления в приложении MAX.",
+          ConfirmationIncomplete: "MAX не завершил вход по номеру. Попробуйте подключиться по QR-коду.",
+          ConfirmationDenied: "MAX отклонил вход по номеру. Выберите вход по QR-коду и отсканируйте его в приложении MAX.",
           ApiError: "MAX отклонил запрос подключения. Выбранный способ входа сохранён.",
           RateLimit: "MAX временно ограничил попытки входа. Повторите позже.",
           PasswordAttemptsExceededError: "Мессенджер отклонил пароль двухэтапной проверки.",

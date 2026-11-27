@@ -263,8 +263,9 @@ function renderList() {
             .join("")
       : "";
   };
+  const assistant = folder==="archive" ? "" : '<button class="chatrow feedback-entry" data-act="feedback"><span class="avatar">'+icon("chat")+'</span><span class="rowtext"><span class="rowhead"><b>Обратная связь BeChat</b>'+icon("pin")+'</span><span class="rowdesc">Сообщить об ошибке или предложить идею</span></span></button>';
   $("#chatlist").innerHTML =
-    list(true, "Закреплённые") +
+    assistant + list(true, "Закреплённые") +
       list(false, folder === "archive" ? "В архиве" : "Все диалоги") ||
     '<p class="quickempty">Диалогов пока нет</p>';
 }
@@ -322,12 +323,45 @@ function threadHtml(x) {
       .join("") || '<p class="quickempty">Здесь появятся сообщения диалога</p>'
   );
 }
+let presenceTimer;
+function refreshPresence() {
+  clearTimeout(presenceTimer);
+  const label=$("#chat-presence");
+  const presence=c()?.presence;
+  if(!label || !presence)return;
+  const now=Date.now(), at=presence.at*1000;
+  const online=presence.kind==="online" && at>now;
+  let value={
+    recently:"Был(а) недавно", week:"Был(а) на этой неделе", month:"Был(а) в этом месяце",
+  }[presence.kind]||"";
+  if(online) {
+    value="В сети";
+    presenceTimer=setTimeout(refreshPresence,Math.max(0,at-now));
+  } else if(presence.kind==="offline") {
+    const minutes=Math.max(0,Math.floor((now-at)/60000));
+    if(minutes<1)value="Был(а) только что";
+    else if(minutes<60){
+      const relative=new Intl.RelativeTimeFormat("ru",{numeric:"always"});
+      value="Был(а) "+relative.format(-minutes,"minute");
+    } else if(dayKey(at)===dayKey(now))value="Был(а) сегодня в "+time(at);
+    else {
+      const yesterday=new Date(now);
+      yesterday.setDate(yesterday.getDate()-1);
+      value=dayKey(at)===dayKey(yesterday)?"Был(а) вчера в "+time(at):"Был(а) "+date(at)+" в "+time(at);
+    }
+    presenceTimer=setTimeout(refreshPresence,60000);
+  }
+  label.textContent=value;
+  label.hidden=!value;
+  label.classList.toggle("online",online);
+}
 function renderHead() {
   const x = c();
   $("#chathead").innerHTML = x
     ? btn("back", "back", "К диалогам", "icon mobileback") +
-      `<button class="idbutton" data-act="info">${avatar(x)}<span><strong>${esc(x.name)}</strong><span class="chantext">${icon(chIcon(x.channel))}${esc(x.channel)}</span></span></button><span class="tools">${btn("find", "search", "Поиск по переписке")}${btn("info", "panel", "Карточка контакта")}${btn("more", "more", "Действия с диалогом")}</span>`
+      `<button class="idbutton" data-act="info">${avatar(x)}<span><strong>${esc(x.name)}</strong><span class="chantext">${icon(chIcon(x.channel))}${esc(x.channel)}<span id="chat-presence" class="chat-presence" hidden></span></span></span></button><span class="tools">${btn("find", "search", "Поиск по переписке")}${btn("info", "panel", "Карточка контакта")}${btn("more", "more", "Действия с диалогом")}</span>`
     : "";
+  refreshPresence();
 }
 function renderCompose() {
   if (!c() || !editable()) {
@@ -574,7 +608,21 @@ async function send() {
     if ($("#draft")) $("#draft").disabled = false;
   }
 }
+async function showFeedback(kind="") {
+  modal("Обратная связь BeChat",'<p class="minor">Загружаем историю…</p>',"feedback");
+  const {items}=await api("feedback");
+  if(activeModal!=="feedback")return;
+  const history=items.map(item=>'<div class="feedback-out"><span>'+esc(item.body)+'</span><small>'+
+    (item.kind==="bug"?"Ошибка":"Идея")+' · '+esc(time(item.at))+' · '+(item.delivered?"Доставлено":"В очереди")+'</small></div>').join("");
+  const actions='<div class="feedback-actions">'+modalBtn("feedback-bug","chat","Сообщить об ошибке")+modalBtn("feedback-idea","plus","Предложить идею")+'</div>';
+  const composer=kind?form("feedback-"+kind,'<label class="formfield"><span>'+(kind==="bug"?"Что произошло?":"Что можно улучшить?")+'</span><textarea name="body" required maxlength="2200" rows="4" placeholder="Напишите сообщение…"></textarea></label>','Отправить'):"";
+  modal("Обратная связь BeChat",'<div class="feedback-thread"><div class="feedback-in">Привет! Выберите, что хотите отправить команде BeChat.</div>'+history+'</div>'+actions+composer,"feedback");
+  const thread=$(".feedback-thread");
+  thread.scrollTop=thread.scrollHeight;
+}
 async function handle(act) {
+  if(act==="feedback")return showFeedback();
+  if(act==="feedback-bug"||act==="feedback-idea")return showFeedback(act.slice(9));
   if (act === "earlier") {
     const el=$("#thread"), height=el.scrollHeight, top=el.scrollTop;
     historyLimit+=200;
@@ -906,6 +954,12 @@ async function handle(act) {
 async function submit(action, fd) {
   const get = (k) => String(fd.get(k) || "").trim(),
     x = c();
+  if(action==="feedback-bug"||action==="feedback-idea"){
+    const body=get("body");
+    if(!body)throw Error("Напишите сообщение");
+    await api("feedback","POST",{id:sid(),kind:action.slice(9),body});
+    return showFeedback();
+  }
   if (!editable()) throw Error("Требуются права менеджера");
   if (action === "new") {
     const channel = chatChannels()[Number(fd.get("channel"))];

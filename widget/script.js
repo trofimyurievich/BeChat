@@ -50,6 +50,7 @@ define(["jquery"], function ($) {
         return null;
       const target = new URL("/", url.origin);
       target.searchParams.set("embed", "1");
+      target.searchParams.set("crmIdentities", "1");
       const uid=String((window.AMOCRM||window.APP)?.constant("user")?.id||"");
       if (/^[1-9]\d*$/.test(uid)) target.searchParams.set("crmUser",uid);
       if (context) {
@@ -71,14 +72,19 @@ define(["jquery"], function ($) {
       return "+"+n;
     };
     function crmIdentifiers(entity) {
-      const phones=new Set(), usernames=new Set();
+      const phones=new Set(), usernames=new Set(), messengerIds=new Set();
       for(const f of entity?.custom_fields_values||[]){
         for(const v of f.values||[]){
           const label=[f.field_name,f.field_code,v.enum_code].filter(Boolean).join(" ").toLowerCase();
           const raw=String(v.value||"").trim();
           const tg=/telegram|телеграм|(?:^|[\s_])tg(?:[\s_]|$)/i.test(label);
           const messaging=/whatsapp|ватсап|(?:^|[\s_])max(?:[\s_]|$)|макс/i.test(label);
-          if(f.field_code==="PHONE" || /телефон|phone/.test(label) || ((tg||messaging) && /^\+/.test(raw))){
+          const compactLabel=label.replace(/[^a-zа-я0-9]/gi,"");
+          const maxId=/^(?:maxid|maxuserid|idmax)(?:wz|wazzup)?$/.test(compactLabel);
+          const tgId=/^(?:telegramid|telegramuserid|tgid|idtelegram)(?:wz|wazzup)?$/.test(compactLabel);
+          if((maxId||tgId) && /^[1-9]\d{0,18}$/.test(raw))messengerIds.add((maxId?"maxid:":"tgid:")+raw);
+          if(!maxId && !tgId && (f.field_code==="PHONE" || /телефон|phone/.test(label) ||
+              ((tg||messaging) && /^(?:\+|00|[78]\d{10}$)/.test(raw)))){
             if(!/id сообщения|message.?id|chat.?id|telegramid|whatsapplid/.test(label) && /^(?:\+|00)?[\d ()-]{7,24}$/.test(raw)){
               let value=raw.replace(/[ ()-]/g,"").replace(/^00/,"+");
               value=normalized(value);if(/^\+[1-9]\d{6,14}$/.test(value))phones.add(value);
@@ -90,7 +96,7 @@ define(["jquery"], function ($) {
           }
         }
       }
-      return {phones:[...phones],usernames:[...usernames]};
+      return {phones:[...phones],usernames:[...usernames],messengerIds:[...messengerIds]};
     }
     async function crmGet(url) {
       const r=await fetch(url,{credentials:"same-origin",headers:{Accept:"application/json"}});
@@ -98,18 +104,36 @@ define(["jquery"], function ($) {
       return r.status===204?{}:r.json();
     }
     async function findCrmContact(key) {
-      const tg=key.startsWith("tg:"), exact=new Map(), value=tg?key.slice(3):key;
-      let path=new URL("/api/v4/contacts",location.origin);
-      path.search=new URLSearchParams({query:tg?value:value.slice(1),with:"leads",limit:"100"});
-      while(path && exact.size<2) {
-        const data=await crmGet(path);
-        for(const c of data._embedded?.contacts||[]) {
-          const ids=crmIdentifiers(c);
-          if((tg?ids.usernames:ids.phones).includes(value))exact.set(c.id,{id:String(c.id),leads:(c._embedded?.leads||[]).map(l=>String(l.id))});
+      const separator=key.indexOf(":");
+      const type=separator<0?"phone":key.slice(0,separator);
+      const value=separator<0?key:key.slice(separator+1);
+      const exact=new Map();
+      const matchesKey=entry=>type==="phone"?entry.phones.includes(value):
+        type==="tg"?entry.usernames.includes(value):entry.messengerIds.includes(key);
+      for(const entity of ["contacts","leads"]){
+        const endpoint="/api/v4/"+entity;
+        let path=new URL(endpoint,location.origin);
+        path.search=new URLSearchParams({query:type==="phone"?value.slice(1):value,with:entity==="contacts"?"leads":"contacts",limit:"100"});
+        while(path) {
+          const data=await crmGet(path);
+          for(const item of data._embedded?.[entity]||[]) {
+            const ids=crmIdentifiers(item);
+            if(!matchesKey(ids))continue;
+            if(entity==="contacts"){
+              exact.set(String(item.id),{id:String(item.id),leads:(item._embedded?.leads||[]).map(lead=>String(lead.id))});
+              continue;
+            }
+            const lead=String(item.id);
+            const contacts=item._embedded?.contacts||[];
+            const known=contacts.map(c=>exact.get(String(c.id))).filter(Boolean);
+            if(known.length===1){
+              if(!known[0].leads.includes(lead))known[0].leads.push(lead);
+            } else if(!known.length) exact.set("lead:"+lead,{id:"lead:"+lead,leads:[lead]});
+          }
+          const next=data._links?.next?.href;
+          path=next?new URL(next,location.origin):null;
+          if(path && (path.origin!==location.origin || path.pathname!==endpoint))break;
         }
-        const next=data._links?.next?.href;
-        path=next?new URL(next,location.origin):null;
-        if(path && (path.origin!==location.origin || path.pathname!=="/api/v4/contacts"))break;
       }
       return [...exact.values()];
     }
@@ -195,7 +219,7 @@ define(["jquery"], function ($) {
       const originFrame=[...frames].find(el=>el.isConnected && el.contentWindow===event.source && event.origin===new URL(el.src).origin);
       if (originFrame===feed && originFrame && message?.type==="bechat:crm:find") {
         const source=event.source,dest=event.origin,key=message.key||message.phone;
-        if(!/^(?:\+[1-9]\d{6,14}|tg:[a-z][a-z0-9_]{2,31})$/.test(key||""))return;
+        if(!/^(?:\+[1-9]\d{6,14}|tg:[a-z][a-z0-9_]{2,31}|(?:maxid|tgid):[1-9]\d{0,18})$/.test(key||""))return;
         findCrmContact(key).then(matches=>source.postMessage({type:"bechat:crm:matches",key,phone:key.startsWith("+")?key:null,matches},dest))
           .catch(()=>source.postMessage({type:"bechat:crm:matches",key,phone:key.startsWith("+")?key:null,matches:null},dest));
         return;

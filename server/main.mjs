@@ -72,7 +72,9 @@ CREATE TABLE IF NOT EXISTS avatars(chat TEXT PRIMARY KEY REFERENCES chats(id),di
 CREATE TABLE IF NOT EXISTS files(id TEXT PRIMARY KEY,owner TEXT,chat TEXT,name TEXT,mime TEXT,size INTEGER,remote TEXT,bytes BLOB);
 CREATE TABLE IF NOT EXISTS templates(id TEXT PRIMARY KEY,title TEXT,text TEXT);
 CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY,path TEXT,body TEXT,attempt INTEGER DEFAULT 0,due INTEGER DEFAULT 0);
-CREATE TABLE IF NOT EXISTS wa_receipts(remote TEXT PRIMARY KEY,status TEXT);`);
+CREATE TABLE IF NOT EXISTS wa_receipts(remote TEXT PRIMARY KEY,status TEXT);
+CREATE TABLE IF NOT EXISTS feedback(id TEXT PRIMARY KEY,uid TEXT NOT NULL,kind TEXT NOT NULL,body TEXT NOT NULL,at INTEGER NOT NULL,delivered INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS analytics_visits(uid TEXT NOT NULL,day TEXT NOT NULL,PRIMARY KEY(uid,day));`);
 const run = (sql, ...a) => db.prepare(sql).run(...a),
   one = (sql, ...a) => db.prepare(sql).get(...a),
   many = (sql, ...a) => db.prepare(sql).all(...a);
@@ -104,6 +106,27 @@ const trim = (s, n = 400) =>
     .trim()
     .slice(0, n);
 const auth = createAuth(db, authSettings, { readBody, json });
+let feedbackSending=false;
+async function deliverFeedback(){
+  if(feedbackSending||!/^\d+:[A-Za-z0-9_-]+$/.test(env.BECHAT_FEEDBACK_BOT_TOKEN||"")||
+    !/^-?\d+$/.test(env.BECHAT_FEEDBACK_CHAT_ID||""))return;
+  feedbackSending=true;
+  try{
+    const items=many("SELECT f.*,s.name FROM feedback f LEFT JOIN amo_staff s ON s.uid=f.uid WHERE delivered=0 ORDER BY at LIMIT 10");
+    for(const item of items){
+      const kind=item.kind==="bug"?"Ошибка":"Идея";
+      const response=await fetch("https://api.telegram.org/bot"+env.BECHAT_FEEDBACK_BOT_TOKEN+"/sendMessage",{
+        method:"POST",headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({chat_id:env.BECHAT_FEEDBACK_CHAT_ID,text:"BeChat · "+kind+"\n"+(item.name||"Сотрудник")+"\n\n"+item.body}),
+        signal:AbortSignal.timeout(10000),
+      });
+      if(!response.ok||!(await response.json()).ok)break;
+      run("UPDATE feedback SET delivered=1 WHERE id=?",item.id);
+    }
+  }catch{console.warn("BeChat feedback delivery will retry");}
+  finally{feedbackSending=false;}
+}
+setInterval(deliverFeedback,30000).unref();
 const clockId = randomUUID(), revisions = new Map(), listeners = new Set();
 let sequence = 0, sharedRevision = 0;
 function signal(chat) {
@@ -278,12 +301,30 @@ function matchMaxCard(owner,lead) {
     }).catch(()=>{maxChecks.set(key,Date.now()+300000);});
   }
 }
+const presenceByChat=new Map();
 function ingest(v) {
+  if(v.presence) {
+    const row=one("SELECT id FROM chats WHERE owner=? AND channel=? AND peer=? AND json_extract(meta,'$.accountId')=?",v.owner,v.channel,v.peer,v.accountId);
+    if(!row)return;
+    const before=presenceByChat.get(row.id);
+    const timed=["online","offline"].includes(v.kind);
+    const now=Math.floor(Date.now()/1000);
+    const valid=timed ? Number.isSafeInteger(v.at) && v.at>0 &&
+      v.at<=now+(v.kind==="online"?3600:30) : ["recently","week","month"].includes(v.kind);
+    if(valid) {
+      const at=timed?v.at:null;
+      if(before?.kind===v.kind && before.at===at)return;
+      presenceByChat.set(row.id,{kind:v.kind,at});
+    } else if(!presenceByChat.delete(row.id))return;
+    signal(row.id);
+    return;
+  }
   if (v.receipt && v.accountId) return readReceipts.receive(v);
   if (v.profile) {
     const row = getChat(v.channel,v.peer,v.name || v.remotePeer,v.owner,{accountId:v.accountId,remotePeer:v.remotePeer});
     const meta = JSON.parse(row.meta);
     if (v.name) meta.name = v.name;
+    if (v.userId) meta.userId = v.userId;
     if (normalPhone(v.phone)) meta.phone = normalPhone(v.phone);
     if (v.photo) {
       const digest = createHash("sha256").update(v.photo).digest("hex");
@@ -797,7 +838,19 @@ async function route(req, res) {
     return json(res, { service: "BeChat", status: "live" });
   if (path === "/healthz" && method === "GET") {
     if (!one("SELECT 1 AS healthy")?.healthy) bad(503, "База недоступна");
-    return json(res, { service: "BeChat", version: "1.1.9", status: "ok" });
+    return json(res, { service: "BeChat", version: "1.2.1", status: "ok" });
+  }
+  if (path==="/internal/analytics" && method==="GET") {
+    if(!equal(env.BECHAT_ANALYTICS_TOKEN, req.headers.authorization?.replace(/^Bearer /,"")))bad(404,"Страница недоступна");
+    const since=Number(url.searchParams.get("since"));
+    if(!Number.isSafeInteger(since)||since<0||since>Date.now())bad(400,"Неверный период");
+    const day=new Date(since+10800000).toISOString().slice(0,10);
+    return json(res,{
+      registered:one("SELECT count(*) AS n FROM amo_staff").n,
+      visits:many("SELECT day,count(*) AS count FROM analytics_visits WHERE day>=? GROUP BY day ORDER BY day",day),
+      feedback:many("SELECT kind,count(*) AS count FROM feedback WHERE at>=? GROUP BY kind",since),
+      connections:many("SELECT a.channel,a.status,s.name FROM direct_accounts a JOIN amo_staff s ON s.login=a.owner WHERE a.status IN ('online','offline') ORDER BY s.name,a.channel"),
+    });
   }
   if (path.startsWith("/api/")) {
     const u = method==="GET" && path.startsWith("/api/files/") && url.searchParams.has("download")
@@ -813,6 +866,18 @@ async function route(req, res) {
       });
       return json(res,result);
     }
+    if(path==="/api/feedback" && method==="GET"){
+      return json(res,{items:many("SELECT id,kind,body,at,delivered FROM feedback WHERE uid=? ORDER BY at DESC LIMIT 25",u.uid).reverse()});
+    }
+    if(path==="/api/feedback" && method==="POST"){
+      const report=parse(await readBody(req,8192));
+      const body=trim(report.body,2200);
+      if(!["bug","idea"].includes(report.kind)||!body||!/^[a-f0-9-]{36}$/i.test(report.id||""))bad(400,"Заполните сообщение");
+      if(one("SELECT count(*) AS n FROM feedback WHERE uid=? AND at>?",u.uid,Date.now()-3600000).n>=10)bad(429,"Слишком много обращений. Попробуйте позже.");
+      run("INSERT OR IGNORE INTO feedback(id,uid,kind,body,at) VALUES(?,?,?,?,?)",report.id,u.uid,report.kind,body,Date.now());
+      void deliverFeedback();
+      return json(res,{ok:true},202);
+    }
     if (path === "/api/my-polls" && method==="GET") return json(res,{polls:cards.results(u)});
     if (path === "/api/library" && method === "GET") return json(res,await searchGifs(url.searchParams));
     if (path === "/api/library/file" && method === "GET") {
@@ -824,7 +889,7 @@ async function route(req, res) {
     if (path === "/api/contact-match") {
       requireWrite(u);
       if (method==="GET") {
-        const key=automaticLinks.due(u.login);
+        const key=automaticLinks.due(u.login,url.searchParams.get("crmIdentities")==="1");
         return json(res,{key,phone:key?.startsWith("+")?key:null});
       }
       if(method!=="POST") bad(405,"Требуется POST");
@@ -912,6 +977,11 @@ async function route(req, res) {
       return json(res,{items,next:more?page.at(-1).cursor:null});
     }
     if (path === "/api/state" && method === "GET") {
+      if(url.searchParams.get("view")!=="feed"){
+        const day=new Date(Date.now()+10800000).toISOString().slice(0,10);
+        if(!one("SELECT 1 FROM analytics_visits WHERE uid=? AND day=?",u.uid,day))
+          run("INSERT OR IGNORE INTO analytics_visits VALUES(?,?)",u.uid,day);
+      }
       const entity = url.searchParams.get("entity"),
         eid = url.searchParams.get("entityId");
       const related = new Set(many("SELECT chat FROM crm_chat_links WHERE owner=? AND lead=?",u.login,String(eid||url.searchParams.get("lead")||"")).map(r=>r.chat));
@@ -938,6 +1008,8 @@ async function route(req, res) {
         return {
         ...m,
         linkedLeads:dealsByChat.get(m.id)||[],
+        ...(!feedOnly && presenceByChat.has(m.id) && accounts.pick(u.login,m.channel)===m.accountId
+          ? {presence:presenceByChat.get(m.id)} : {}),
         hasEarlier,
         searchMatch: url.searchParams.get("q") ? !!one("SELECT 1 FROM messages m LEFT JOIN message_views v ON v.message=m.id AND v.login=? WHERE m.chat=? AND COALESCE(v.hidden,0)=0 AND instr(lower(COALESCE(v.edited_text,json_extract(m.body,'$.text'))),lower(?))>0 LIMIT 1",u.login,m.id,trim(url.searchParams.get("q"),200)) : false,
         messages: data.reverse().map(r => {
@@ -1225,7 +1297,7 @@ async function route(req, res) {
           crmOrigin: authSettings.crm,
           accountId:authSettings.tenant,
           serviceOrigin: authSettings.origin,
-          version: "1.1.9",
+          version: "1.2.1",
         }) +
         ";",
     );

@@ -202,7 +202,7 @@ async function openAccount(channel, update = false) {
   }
   const method = $("#modalbody select[name=method]");
   if (method) {
-    method.value=a.method==="phone"?"phone":"qr";
+    method.value=a.method==="phone" && !a.preferQr?"phone":"qr";
     method.onchange = () => {
     const phone = $("#modalbody input[name=phone]");
     const usePhone = method.value === "phone";

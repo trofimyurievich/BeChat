@@ -491,6 +491,10 @@ kbd {
   font-size: 12px;
   margin-top: 1px;
 }
+.chat-presence { color: var(--muted); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.idbutton > span:last-child { min-width: 0; }
+.chat-presence:not([hidden])::before { content: '\00b7  '; }
+.chat-presence.online { color: var(--accent); }
 .chantext svg {
   width: 12px;
   height: 12px;
@@ -1574,3 +1578,13 @@ form[data-form="new"] .primary:active {
 .picture-fallback {display:none}
 .picture-open.unavailable img {display:none}
 .picture-open.unavailable .picture-fallback {display:flex;align-items:center;gap:6px;padding:12px;min-width:140px}
+
+.feedback-entry .rowhead svg {width:14px;height:14px;color:var(--accent)}
+.feedback-entry .avatar svg {width:19px;height:19px}
+.feedback-thread {display:flex;flex-direction:column;gap:8px;max-height:260px;overflow:auto;padding:6px 2px}
+.feedback-in,.feedback-out {max-width:88%;border-radius:12px;padding:9px 12px;white-space:pre-wrap;overflow-wrap:anywhere;background:var(--shade)}
+.feedback-out {align-self:flex-end;background:var(--nav)}
+.feedback-out small {display:block;margin-top:5px;color:var(--muted);font-size:11px}
+.feedback-actions {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;margin:12px 0}
+.feedback-actions button {min-width:0}
+#modalbody textarea[name="body"] {width:100%;resize:vertical;background:var(--shade);border:1px solid var(--line);border-radius:9px;color:inherit;padding:10px}

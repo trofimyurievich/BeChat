@@ -40,5 +40,12 @@ test("link CRM cards by the exact messenger identity and release stale or ambigu
   assert.equal(links.dealsFor("another").get("private"),undefined);
   links.card("employee","6",[]);
   assert.equal(links.dealsFor("employee").get("unknown"),undefined);
+  add("legacy-max","MAX",{remotePeer:"99",userId:"42",phone:"+79990000001"});
+  links.card("employee","7",[{id:"12",messengerIds:["maxid:42"]}]);
+  links.card("employee","8",[{id:"13",phones:["+79990000001"]}]);
+  assert.deepEqual(links.dealsFor("employee").get("legacy-max"),["7"]);
+  assert.ok(links.search("employee","maxid:42",[{id:"12",leads:["7","9"]}]));
+  assert.deepEqual(links.dealsFor("employee").get("legacy-max"),["9","7"]);
+  assert.equal(links.dealsFor("employee").get("id"),undefined);
   db.close();
 });

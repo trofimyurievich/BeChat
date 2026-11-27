@@ -34,7 +34,7 @@ if (dealFeedMode) {
     while(true) {
       if (!token || !editable() || document.hidden) {await pause(2500);continue;}
       try {
-        const match=await api("contact-match");looking=match.key||match.phone;
+        const match=await api("contact-match?crmIdentities="+(feedParams.get("crmIdentities")==="1"?"1":"0"));looking=match.key||match.phone;
         if (!looking) {await pause(15000);continue;}
         const matches=await new Promise(done=>{
           const timer=setTimeout(()=>done(null),15000);
