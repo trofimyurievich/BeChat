@@ -4,6 +4,15 @@ define(["jquery"], function ($) {
     const self = this,
       ns = ".bechatWidget";
     const badge = '<svg viewBox="0 0 48 48" aria-hidden="true" focusable="false"><path fill="#526db2" d="M19 12h18a7 7 0 0 1 7 7v12a7 7 0 0 1-6 7v6l-8-6H19a7 7 0 0 1-7-7V19a7 7 0 0 1 7-7Z"/><path fill="#afc2ff" d="M10 5h20a8 8 0 0 1 8 8v12a8 8 0 0 1-8 8H17L7 40v-8a8 8 0 0 1-5-7V13a8 8 0 0 1 8-8Z"/><g fill="#152951"><circle cx="11" cy="19" r="2.4"/><circle cx="20" cy="19" r="2.4"/><circle cx="29" cy="19" r="2.4"/></g></svg>';
+    const channelMarks = {
+      Telegram: ["#83beff", "M4 11 20 4l-3.5 16-5-4-3 3v-6l8-5-9 4z"],
+      WhatsApp: ["#75dda8", "M6 17 4 21l5-1a9 9 0 1 0-3-3Zm3-10 .9-.3 1.4 2.7-1 1c.7 1.9 1.8 3 3.8 3.7l1-1 2.7 1.4-.3.9c-.4 1.7-2 2-3.3 1.4-3.3-1.3-5.8-3.8-7-7.1C7 8.5 7.4 7.4 9 7Z"],
+      MAX: ["#c2aaff", "M12 3a9 9 0 1 1-4 17L4 21l1-4A9 9 0 0 1 12 3Zm-3 6H7v6h1.7v-3L11 15h1.8l2.2-3v3h1.7V9h-2l-2.8 3.6z"],
+      "ВКонтакте": ["#85b9ff", "M4 6h16a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2Zm2 3 3 6h2l2-6h-2l-1 3.5L8 9Zm8 0v6h2v-2l2 2h2l-3-3 3-3h-2l-2 2V9Z"],
+      SMS: ["#adc4ff", "M3 5h18v14H3zm2 2v1l7 5 7-5V7l-7 5z"],
+    };
+    const menuChoices = new Map(), pendingMenu = new Map();
+    let menuSelection = null;
     function widgetStyles(){
       if(document.getElementById("bechat-widget-style"))return;
       const sheet=document.createElement("style");sheet.id="bechat-widget-style";
@@ -11,6 +20,10 @@ define(["jquery"], function ($) {
 .bechat-caption .card-widgets__widget__caption__logo,.bechat-caption .card-widgets__widget__caption__logo_min {display:none!important}
 .bechat-caption .bechat-badge {display:inline-flex;align-items:center;gap:9px;pointer-events:none;font:600 13px/1.2 system-ui,sans-serif;color:inherit}
 .bechat-badge svg {width:25px;height:25px;flex:none}
+.bechat-phone-mark {width:18px;height:18px;display:inline-grid;place-items:center;flex:none;margin-right:6px;vertical-align:middle}
+.bechat-phone-mark svg {width:100%;height:100%;display:block}
+.bechat-phone-choice.tips-item {width:100%;min-height:30px;display:flex;align-items:center;gap:4px;padding-block:4px;text-align:left;border:0;background:transparent;color:inherit;cursor:pointer;font:inherit}
+.bechat-phone-choice.tips-item:hover,.bechat-phone-choice.tips-item:focus-visible {background:rgba(127,157,236,.18)}
 .card-widgets__widget:has(>.bechat-caption)>.card-widgets__widget__body {padding:7px 8px;background:#0c1931}
 .bechat-actions {display:grid;grid-template-columns:minmax(0,1fr) 34px;gap:6px}
 .bechat-actions button {height:34px;display:grid;place-items:center;min-width:0;padding:0 4px;border:1px solid transparent;border-radius:5px;cursor:pointer;transition:background .15s,transform .15s}
@@ -37,6 +50,50 @@ define(["jquery"], function ($) {
         if(caption.querySelector(".bechat-badge"))continue;
         const label=document.createElement("span");
         label.className="bechat-badge";label.innerHTML=badge+"<span>BeChat</span>";caption.append(label);
+      }
+    }
+    function dressPhoneMenu() {
+      const actions = document.querySelectorAll('.card-cf-actions-tip .js-cf-actions-item[data-type="phone"][data-widget]');
+      for (const action of actions) {
+        if (action.textContent.trim() !== "Написать через BeChat") continue;
+        if (!action.dataset.bechatPhone) {
+          const mark = document.createElement("span");
+          mark.className = "bechat-phone-mark";
+          mark.innerHTML = badge;
+          action.querySelector(".tips-icon-container")?.replaceWith(mark);
+          action.dataset.bechatPhone = "true";
+        }
+        const phone = normalized(action.dataset.value);
+        const key = location.pathname + "/" + phone;
+        if (!/^\+[1-9]\d{6,14}$/.test(phone) || !feed?.isConnected || !authorizedFrames.has(feed)) continue;
+        const cached = menuChoices.get(key);
+        const group = action.nextElementSibling?.classList.contains("bechat-phone-choices") ? action.nextElementSibling : null;
+        if (cached?.until > Date.now()) {
+          if (group || !cached.channels.length) continue;
+          const rows = document.createElement("div");
+          rows.className = "bechat-phone-choices";
+          for (const channel of cached.channels) {
+            const [color, path] = channelMarks[channel];
+            const row = document.createElement("button");
+            row.type = "button";
+            row.className = "tips-item bechat-phone-choice";
+            row.innerHTML = '<span class="bechat-phone-mark"><svg viewBox="0 0 24 24" aria-hidden="true" fill="' + color + '" fill-rule="evenodd"><path d="' + path + '"/></svg></span>';
+            row.append("Написать в " + channel);
+            row.addEventListener("click", event => {
+              event.stopPropagation();
+              menuSelection = { phone, channel };
+              action.click();
+              if (menuSelection) { menuSelection = null; show("phone", phone, channel); }
+            });
+            rows.append(row);
+          }
+          action.after(rows);
+        } else if ((pendingMenu.get(key) || 0) <= Date.now()) {
+          if (group) group.remove();
+          if (pendingMenu.size > 30) pendingMenu.clear();
+          pendingMenu.set(key, Date.now()+2500);
+          feed.contentWindow.postMessage({type:"bechat:menu:channels", phone}, new URL(feed.src).origin);
+        }
       }
     }
     function source(context) {
@@ -200,6 +257,15 @@ define(["jquery"], function ($) {
       if (panel && event.source===panel.querySelector("iframe")?.contentWindow &&
           event.origin===new URL(panel.querySelector("iframe").src).origin && message?.type==="bechat:panel:close") {leave();return;}
       if (feed?.isConnected && event.source === feed.contentWindow && event.origin === new URL(feed.src).origin) {
+        if (message?.type === "bechat:menu:channels:result" && Array.isArray(message.channels)) {
+          const key = location.pathname + "/" + message.phone;
+          if (!pendingMenu.has(key)) return;
+          pendingMenu.delete(key);
+          if (menuChoices.size > 30) menuChoices.clear();
+          menuChoices.set(key,{channels:[...new Set(message.channels.filter(channel=>Object.hasOwn(channelMarks,channel)))],until:Date.now()+10000});
+          dressPhoneMenu();
+          return;
+        }
         if(message?.type==="bechat:feed:history" && message.lead===feed.dataset.lead && Array.isArray(message.items)){
           const seen=new Set();
           history=message.items.filter(m=>m && !seen.has(m.id) && seen.add(m.id) && Number.isFinite(Date.parse(m.at))).map(m=>({...m,when:civil(Date.parse(m.at))})).sort((a,b)=>a.when-b.when);
@@ -242,7 +308,9 @@ define(["jquery"], function ($) {
         return;
       }
       if (originFrame && message?.type==="bechat:sso:active" && String(message.uid)===currentUID()) {
-        authorizedFrames.set(originFrame,String(message.uid)); return;
+        authorizedFrames.set(originFrame,String(message.uid));
+        if (originFrame === feed) dressPhoneMenu();
+        return;
       }
       if (originFrame && message?.type==="bechat:sso:delegated") {
         const p=delegated.get(message.nonce);
@@ -468,6 +536,7 @@ define(["jquery"], function ($) {
     }
     function mountFeed() {
       dressCaption();
+      dressPhoneMenu();
       const match = location.pathname.match(/^\/leads\/detail\/(\d+)/);
       const parent = match && document.querySelector(".js-card-feed .notes-wrapper__scroller-inner");
       if (feed && (!parent || feed.parentNode !== parent || feed.dataset.lead !== match[1])) {
@@ -510,11 +579,11 @@ define(["jquery"], function ($) {
       panel.style.top=top+"px";
       panel.style.left=(innerWidth-edge>=510 ? Math.max(0,edge) : 0)+"px";
     }
-    function show(target, value) {
+    function show(target, value, channel = "") {
       const settings=target==="settings";
       const phone=target==="phone" ? normalized(value) : "";
       if (target === "phone" && (!/^\+[1-9]\d{6,14}$/.test(phone) || !location.pathname.startsWith("/leads/detail/"))) return;
-      const contextKey=location.pathname+"#"+phone;
+      const contextKey=location.pathname+"#"+phone+"#"+channel;
       if (panel && panelPath===contextKey) {
         const frame=panel.querySelector("iframe");
         if(settings)frame.contentWindow.postMessage({type:"bechat:panel:settings"},new URL(frame.src).origin);
@@ -533,7 +602,7 @@ define(["jquery"], function ($) {
       close.addEventListener("click",leave);
       const content=frame(true)[0];
       if(settings){const url=new URL(content.src);url.searchParams.set("open","settings");content.src=url.href;}
-      if(phone){const url=new URL(content.src);url.searchParams.set("phone",phone);content.src=url.href;}
+      if(phone){const url=new URL(content.src);url.searchParams.set("phone",phone);if(channel)url.searchParams.set("channel",channel);content.src=url.href;}
       content.style.cssText+=";grid-row:1;grid-column:1;min-width:0;display:block;box-sizing:border-box";
       panel.append(content,close);
       document.body.append(panel);
@@ -561,7 +630,12 @@ define(["jquery"], function ($) {
       init: function () {
         widgetStyles();dressCaption();
         if (location.pathname.startsWith("/leads/detail/") && typeof self.add_action === "function")
-          self.add_action("phone", data => show("phone", data?.value));
+          self.add_action("phone", data => {
+            const phone = normalized(data?.value);
+            const channel = menuSelection?.phone === phone ? menuSelection.channel : "";
+            menuSelection = null;
+            show("phone", phone, channel);
+          });
         $(document).off("change"+ns,".js-card-fields :input").on("change"+ns,".js-card-fields :input",invalidateCard);
         window.addEventListener("message", onIdentity);
         if (location.pathname.startsWith("/leads/detail/")) {
@@ -597,6 +671,7 @@ define(["jquery"], function ($) {
       },
       destroy: function () {
         observer?.disconnect();clearTimeout(cardTimer);
+        menuChoices.clear();pendingMenu.clear();menuSelection=null;
         document.querySelectorAll(".bechat-contact-photos").forEach(el=>el.remove());
         resetHistory();
         feed?.remove();

@@ -7,7 +7,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
-import { createPersonal } from "../server/personal.mjs";
+import { corporateOwner, createPersonal } from "../server/personal.mjs";
 
 test("pairing, private messages, revocation and shared-account isolation", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "bechat-personal-"));
@@ -123,4 +123,15 @@ test("pairing, private messages, revocation and shared-account isolation", async
       "new",
     );
   }
+  await a.connect({ login: corporateOwner }, { channel:"MAX" });
+  processes.at(-1).send({ type:"ready", identity:"113", label:"Corporate" });
+  const account = a.pick(corporateOwner, "MAX");
+  assert.equal(a.setCorporateMember(account, "21", true), true);
+  assert.equal(a.setCorporateMember(account, "22", true), true);
+  assert.equal(a.setCorporateMember(account, "21", true), false);
+  assert.equal(a.setCorporateMember(account, "21", false), true);
+  assert.deepEqual(a.corporateMembers(account), ["22"]);
+  assert.equal(a.choices({ login:"amo:21", uid:"21" }, true).length, 0);
+  assert.equal(a.choices({ login:"amo:22", uid:"22" }, false).length, 0);
+  assert.equal(a.choices({ login:"amo:22", uid:"22" }, true)[0].id, account);
 });

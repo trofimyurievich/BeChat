@@ -217,13 +217,20 @@ export function createPersonal(db, onMessage, options = {}) {
             .finally(() => child.kill());
           return;
         }
+        db.prepare(
+          "UPDATE direct_accounts SET external=?,label=?,status='online' WHERE id=? AND status!='removed'",
+        ).run(external, String(event.label || external).slice(0, 160), a.id);
+        try { options.restoreChats?.({ ...current, external }); }
+        catch {
+          set(a.id, "offline");
+          live.error = "Не удалось восстановить историю. BeChat попробует снова.";
+          child.kill();
+          return;
+        }
         clearTimeout(expire);
         live.online = true;
         live.prompt = null;
         live.vkState = null;
-        db.prepare(
-          "UPDATE direct_accounts SET external=?,label=?,status='online' WHERE id=? AND status!='removed'",
-        ).run(external, String(event.label || external).slice(0, 160), a.id);
       } else if (event.type === "history_complete" && live.online) {
         live.historyError = "";
         db.prepare("UPDATE direct_accounts SET history=0,history_version=1 WHERE id=?").run(a.id);
@@ -460,6 +467,14 @@ export function createPersonal(db, onMessage, options = {}) {
     const shared = db.prepare("SELECT a.id,a.channel,a.label FROM direct_accounts a JOIN corporate_members m ON a.id=m.account WHERE a.owner=? AND a.status='online' AND m.uid=?").all(corporateOwner, String(u.uid));
     return [...personal, ...shared.map(item => ({ ...item, corporate: true }))];
   }
+  function setCorporateMember(id, uid, enabled) {
+    const account = row(id);
+    if (account?.owner !== corporateOwner || !account.external || (enabled && account.status !== "online"))
+      fail(409, "Сначала подключите общий аккаунт.");
+    const statement = enabled ? "INSERT OR IGNORE INTO corporate_members VALUES(?,?)" :
+      "DELETE FROM corporate_members WHERE account=? AND uid=?";
+    return db.prepare(statement).run(id, uid).changes > 0;
+  }
   function permitsCorporate(uid, account) {
     const a = row(account);
     return a?.owner === corporateOwner && Boolean(a.external && db.prepare("SELECT 1 FROM corporate_members WHERE uid=? AND account=?").get(String(uid),account));
@@ -519,7 +534,7 @@ export function createPersonal(db, onMessage, options = {}) {
     connect,
     answer,
     vkCallback,
-    corporateMembers, assignCorporate, choices, permitsCorporate,
+    corporateMembers, assignCorporate, setCorporateMember, choices, permitsCorporate,
     hasPersonal(owner, id) { const account = row(id); return Boolean(account?.owner === owner && account.external); },
     async profile(owner, channel) {
       const account = owned(owner, channel);

@@ -12,8 +12,16 @@ async function publishContactPhotos() {
   } catch {}
 }
 window.addEventListener("message",event=>{
-  if (!dealFeedMode || event.source!==parent || event.origin!==window.BECHAT_CONFIG?.crmOrigin ||
-      event.data?.type!=="bechat:contacts" || !Array.isArray(event.data.contacts)) return;
+  if (!dealFeedMode || event.source!==parent || event.origin!==window.BECHAT_CONFIG?.crmOrigin) return;
+  if (event.data?.type==="bechat:menu:channels") {
+    const phone=event.data.phone;
+    if (!token || !/^\+[1-9]\d{6,14}$/.test(phone || "")) return;
+    void api("deal-channels?"+new URLSearchParams({phone})).then(({channels})=>{
+      parent.postMessage({type:"bechat:menu:channels:result",phone,channels}, event.origin);
+    }).catch(()=>{});
+    return;
+  }
+  if (event.data?.type!=="bechat:contacts" || !Array.isArray(event.data.contacts)) return;
   receivedContacts=true;leadIdentities=event.data.leadFields||{};
   contactList=event.data.contacts.slice(0,100);
   publishContactPhotos();

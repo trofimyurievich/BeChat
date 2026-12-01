@@ -25,6 +25,7 @@ const esc = (s) =>
   );
 const ctx = new URLSearchParams(location.search);
 const dealMode = ["leads","contacts"].includes(ctx.get("entity")) && /^[1-9]\d{0,15}$/.test(ctx.get("entityId") || "");
+const requestedChannel = dealMode && ["Telegram","WhatsApp","MAX","ВКонтакте","SMS"].includes(ctx.get("channel")) ? ctx.get("channel") : "";
 function dealParams() {
   if (!dealMode) return {};
   const phone = ctx.get("phone");
@@ -232,6 +233,7 @@ let refreshGeneration = 0, historyLimit = 100, knownRevision = "";
 async function refresh() {
   const generation = ++refreshGeneration;
   const params = new URLSearchParams({view:dealFeedMode?"feed":"inbox",active,limit:String(historyLimit)});
+  if (requestedChannel) params.set("channel",requestedChannel);
   if (dealFeedMode && feedParams.get("timeline")==="1") params.set("timeline","1");
   if (query.trim()) params.set("q",query.trim());
   const s = await api("state?"+params);
@@ -249,8 +251,9 @@ async function refresh() {
   serverChannels = s.channels;
   crm = s.crm;
   crmOrigin = s.crmOrigin || "";
-  state = { chats: s.chats, templates: s.templates, sharedSms: s.sharedSms, options:s.options || [] };
-  if (!c()) active = s.selected || state.chats[0]?.id || "";
+  const channelMatches = item => !requestedChannel || item.channel === requestedChannel;
+  state = { chats: s.chats.filter(channelMatches), templates: s.templates, sharedSms: s.sharedSms, options:(s.options || []).filter(channelMatches) };
+  if (!c()) active = state.chats.find(chat=>chat.id===s.selected)?.id || state.chats[0]?.id || "";
 }
 async function patch(fields) {
   if (!editable()) throw Error("Требуются права менеджера");
@@ -276,7 +279,7 @@ function renderRail() {
 function renderList() {
   const counts = state.chats.filter((x) => !x.archived),
     titles = { inbox: "Входящие", pinned: "Закреплённые", archive: "Архив" };
-  $("#listtitle").textContent = dealMode ? "Диалоги сделки" : titles[folder];
+  $("#listtitle").textContent = dealMode ? requestedChannel || "Диалоги сделки" : titles[folder];
   $("#crumb").textContent = dealMode ? "Сделка amoCRM" : titles[folder];
   $("#tabs").innerHTML = [
     ["all", "Все", counts.length],

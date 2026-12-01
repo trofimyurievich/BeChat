@@ -1,5 +1,6 @@
 import { crmLinks, telegramName } from "./crm-links.mjs";
 import { crmId, dealReader, matchesDeal, phoneNumber, recipientChoices } from "./deal-access.mjs";
+import { restoreMaxChats } from "./max-reconnect.mjs";
 import { makeCard, cardPages, cardAnnouncement } from "./cards.mjs";
 import { searchGifs, getAnimation, normalizeVoice, voiceText } from "./media.mjs";
 import { createReadReceipts } from "./receipts.mjs";
@@ -154,9 +155,12 @@ function listenChanges(login,since,res) {
 function normalPhone(value) {
   try { return smsCore.normalize(value); } catch { return ""; }
 }
-const accounts = createPersonal(db, (value) =>
-  transaction(() => ingest(value)),
-);
+const accounts = createPersonal(db, (value) => transaction(() => ingest(value)), {
+  restoreChats(account) {
+    const updated = transaction(() => restoreMaxChats(db, account));
+    for (const id of updated) signal(id);
+  },
+});
 const loadDeal = dealReader(readEntity);
 async function loadCardFor(u, type, id, phone = "") {
   if (env.AMO_TOKEN) return loadDeal(u, type, id, phone);
@@ -947,7 +951,7 @@ async function route(req, res) {
     return json(res, { service: "BeChat", status: "live" });
   if (path === "/healthz" && method === "GET") {
     if (!one("SELECT 1 AS healthy")?.healthy) bad(503, "База недоступна");
-    return json(res, { service: "BeChat", version: "1.3.0", status: "ok" });
+    return json(res, { service: "BeChat", version: "1.3.1", status: "ok" });
   }
   if (path==="/internal/analytics" && method==="GET") {
     if(!equal(env.BECHAT_ANALYTICS_TOKEN, req.headers.authorization?.replace(/^Bearer /,"")))bad(404,"Страница недоступна");
@@ -988,6 +992,14 @@ async function route(req, res) {
       await accounts.answer(corporateOwner, input.channel, input.answer);
     } else if (input.op === "disconnect" && account.id) {
       await accounts.remove(corporateOwner, account.id);
+    } else if (input.op === "employee-access" && account.id && account.id === input.accountId) {
+      const uid = String(input.uid ?? "");
+      const employee = crmId(uid) && one("SELECT login FROM amo_staff WHERE uid=?", uid);
+      if (!employee || typeof input.enabled !== "boolean") bad(400, "Выберите сотрудника amoCRM.");
+      if (accounts.setCorporateMember(account.id, uid, input.enabled)) {
+        revisions.set(employee.login, ++sequence);
+        for (const notify of listeners) notify();
+      }
     } else if (input.op === "assign" && account.id === input.accountId) {
       if (!Array.isArray(input.uids) || input.uids.length > 200) bad(400, "Выберите сотрудников");
       const uids = [...new Set(input.uids.map(String))];
@@ -1107,6 +1119,11 @@ async function route(req, res) {
       return json(res, smsService.overview(u.role === "founder"));
     if (path === "/api/sms" && method === "POST")
       return json(res, smsService.manage(u, parse(await readBody(req))));
+    if (path === "/api/deal-channels" && method === "GET") {
+      if (context?.type !== "leads" || !context.phone) bad(400, "Выберите номер в сделке");
+      const options = accountOptions(u, await card());
+      return json(res, { channels: [...new Set(options.filter(option => option.recipients.length).map(option => option.channel))] });
+    }
     if (path === "/api/deal-timeline" && method === "GET") {
       const lead=url.searchParams.get("lead"), after=Number(url.searchParams.get("after")||0);
       if (!/^[1-9]\d*$/.test(lead||"") || !Number.isSafeInteger(after) || after<0)
@@ -1133,14 +1150,15 @@ async function route(req, res) {
           run("INSERT OR IGNORE INTO analytics_visits VALUES(?,?)",u.uid,day);
       }
       const deal = await card();
+      const requestedChannel = deal ? url.searchParams.get("channel") : null;
       const dealsByChat=automaticLinks.dealsFor(u.login);
       const rows = many("SELECT * FROM chats ORDER BY rowid DESC")
-        .filter((r) => canSee(u, r, deal))
+        .filter((r) => (!requestedChannel || r.channel===requestedChannel) && canSee(u, r, deal))
         .map((r) => ({ r, m: metadata(r) }));
       const compact = url.searchParams.get("view")==="inbox", feedOnly = url.searchParams.get("view")==="feed";
       const requested = url.searchParams.get("active");
       const activeId = rows.find(({m})=>m.id===requested)?.m.id || rows[0]?.m.id;
-      const options = deal && !feedOnly ? accountOptions(u, deal) : [];
+      const options = deal && !feedOnly ? accountOptions(u, deal).filter(item=>!requestedChannel || item.channel===requestedChannel) : [];
       if(!feedOnly){
         const selected=rows.find(({m})=>m.id===activeId)?.r;
         requestPresence(selected);
@@ -1473,7 +1491,7 @@ async function route(req, res) {
           crmOrigin: authSettings.crm,
           accountId:authSettings.tenant,
           serviceOrigin: authSettings.origin,
-          version: "1.3.0",
+          version: "1.3.1",
         }) +
         ";",
     );
