@@ -35,6 +35,7 @@ import {
   signature,
   amoPost,
   readEntity,
+  readStaff,
   importMessage,
 } from "./amo.mjs";
 const env = process.env,
@@ -951,7 +952,7 @@ async function route(req, res) {
     return json(res, { service: "BeChat", status: "live" });
   if (path === "/healthz" && method === "GET") {
     if (!one("SELECT 1 AS healthy")?.healthy) bad(503, "База недоступна");
-    return json(res, { service: "BeChat", version: "1.3.1", status: "ok" });
+    return json(res, { service: "BeChat", version: "1.3.2", status: "ok" });
   }
   if (path==="/internal/analytics" && method==="GET") {
     if(!equal(env.BECHAT_ANALYTICS_TOKEN, req.headers.authorization?.replace(/^Bearer /,"")))bad(404,"Страница недоступна");
@@ -969,8 +970,17 @@ async function route(req, res) {
     const secret = env.BECHAT_ANALYTICS_TOKEN;
     const key = secret && createHmac("sha256", secret).update("bechat:corporate-channels:v1").digest("hex");
     if (!equal(key, req.headers.authorization?.replace(/^Bearer /, ""))) bad(404, "Страница недоступна");
+    const roster = await readStaff();
+    const checkedAt = Math.floor(Date.now()/1000);
+    const logins = new Map(many(`SELECT u.uid,u.name,u.login,EXISTS(
+      SELECT 1 FROM auth_sessions s WHERE s.uid=u.uid AND s.until>?) AS active FROM amo_staff u`, checkedAt)
+      .map(row => [row.uid,row]));
+    const staff = (roster || Array.from(logins.values())).map(person => ({
+      uid: person.uid, name: person.name || logins.get(person.uid)?.name || "",
+      status: person.eligible === false ? "inactive" : logins.get(person.uid)?.active ? "active" : logins.has(person.uid) ? "expired" : "new",
+    })).sort((a,b)=>a.name.localeCompare(b.name,"ru"));
     const snapshot = () => ({
-      staff: many("SELECT uid,name FROM amo_staff ORDER BY name COLLATE NOCASE,uid"),
+      staff, crm:crmOrigin, rosterChecked: Boolean(roster),
       sms: smsService.overview(true),
       accounts: accounts.list(corporateOwner)
         .filter(a => ["WhatsApp","MAX","Telegram"].includes(a.channel))
@@ -994,10 +1004,10 @@ async function route(req, res) {
       await accounts.remove(corporateOwner, account.id);
     } else if (input.op === "employee-access" && account.id && account.id === input.accountId) {
       const uid = String(input.uid ?? "");
-      const employee = crmId(uid) && one("SELECT login FROM amo_staff WHERE uid=?", uid);
+      const employee = crmId(uid) && staff.find(person => person.uid === uid && (!input.enabled || person.status !== "inactive"));
       if (!employee || typeof input.enabled !== "boolean") bad(400, "Выберите сотрудника amoCRM.");
-      if (accounts.setCorporateMember(account.id, uid, input.enabled)) {
-        revisions.set(employee.login, ++sequence);
+      if (accounts.setCorporateMember(account.id, uid, input.enabled) && logins.has(uid)) {
+        revisions.set(logins.get(uid).login, ++sequence);
         for (const notify of listeners) notify();
       }
     } else if (input.op === "assign" && account.id === input.accountId) {
@@ -1491,7 +1501,7 @@ async function route(req, res) {
           crmOrigin: authSettings.crm,
           accountId:authSettings.tenant,
           serviceOrigin: authSettings.origin,
-          version: "1.3.1",
+          version: "1.3.2",
         }) +
         ";",
     );

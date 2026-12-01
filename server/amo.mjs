@@ -54,6 +54,36 @@ async function readEntity(type, id, userId, withRelations) {
   if (res.status === 204) throw Object.assign(Error("Карточка недоступна в amoCRM"), {http:404});
   return res.json();
 }
+let cachedStaff = null, loadingStaff = null;
+function readStaff() {
+  if (!env.AMO_TOKEN || !crmOrigin) return Promise.resolve(null);
+  if (cachedStaff?.expires > Date.now()) return Promise.resolve(cachedStaff.users);
+  if (loadingStaff) return loadingStaff;
+  loadingStaff = (async () => {
+    const users = [];
+    for (let page = 1; page <= 20; page++) {
+      const response = await fetch(crmOrigin + "/api/v4/users?limit=250&page=" + page, {
+        headers: { Authorization: "Bearer " + env.AMO_TOKEN, Accept: "application/json" },
+        redirect: "error", signal: AbortSignal.timeout(6000),
+      });
+      if (!response.ok) throw Error("Список сотрудников недоступен");
+      if (response.status === 204) break;
+      const data = await response.json();
+      if (!Array.isArray(data._embedded?.users)) throw Error("Формат списка сотрудников");
+      for (const user of data._embedded.users) {
+        if (!/^[1-9]\d{0,15}$/.test(String(user.id))) continue;
+        users.push({ uid: String(user.id), name: String(user.name || "").trim().slice(0,160),
+          eligible: user.rights?.is_active !== false && user.rights?.is_free !== true });
+      }
+      if (!data._links?.next) {
+        cachedStaff = { expires: Date.now() + 120000, users };
+        break;
+      }
+    }
+    return users;
+  })().catch(() => cachedStaff?.users || null).finally(() => { loadingStaff = null; });
+  return loadingStaff;
+}
 function importMessage(chat, m) {
   const client = {
     id: chat.id,
@@ -98,5 +128,6 @@ export {
   signature,
   amoPost,
   readEntity,
+  readStaff,
   importMessage,
 };
