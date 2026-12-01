@@ -12,7 +12,6 @@ define(["jquery"], function ($) {
       SMS: ["#adc4ff", "M3 5h18v14H3zm2 2v1l7 5 7-5V7l-7 5z"],
     };
     const menuChoices = new Map(), pendingMenu = new Map();
-    let menuSelection = null;
     function widgetStyles(){
       if(document.getElementById("bechat-widget-style"))return;
       const sheet=document.createElement("style");sheet.id="bechat-widget-style";
@@ -63,7 +62,9 @@ define(["jquery"], function ($) {
           action.querySelector(".tips-icon-container")?.replaceWith(mark);
           action.dataset.bechatPhone = "true";
         }
-        const phone = normalized(action.dataset.value);
+        const field = action.closest(".js-linked-with-actions")?.querySelector("input.control-phone__formatted");
+        const actionPhone = normalized(action.dataset.value);
+        const phone = /^\+[1-9]\d{6,14}$/.test(actionPhone) ? actionPhone : normalized(field?.value);
         const key = location.pathname + "/" + phone;
         if (!/^\+[1-9]\d{6,14}$/.test(phone) || !feed?.isConnected || !authorizedFrames.has(feed)) continue;
         const cached = menuChoices.get(key);
@@ -81,9 +82,7 @@ define(["jquery"], function ($) {
             row.append("Написать в " + channel);
             row.addEventListener("click", event => {
               event.stopPropagation();
-              menuSelection = { phone, channel };
-              action.click();
-              if (menuSelection) { menuSelection = null; show("phone", phone, channel); }
+              show("phone", phone, channel);
             });
             rows.append(row);
           }
@@ -630,12 +629,7 @@ define(["jquery"], function ($) {
       init: function () {
         widgetStyles();dressCaption();
         if (location.pathname.startsWith("/leads/detail/") && typeof self.add_action === "function")
-          self.add_action("phone", data => {
-            const phone = normalized(data?.value);
-            const channel = menuSelection?.phone === phone ? menuSelection.channel : "";
-            menuSelection = null;
-            show("phone", phone, channel);
-          });
+          self.add_action("phone", data => show("phone", data?.value));
         $(document).off("change"+ns,".js-card-fields :input").on("change"+ns,".js-card-fields :input",invalidateCard);
         window.addEventListener("message", onIdentity);
         if (location.pathname.startsWith("/leads/detail/")) {
@@ -671,7 +665,7 @@ define(["jquery"], function ($) {
       },
       destroy: function () {
         observer?.disconnect();clearTimeout(cardTimer);
-        menuChoices.clear();pendingMenu.clear();menuSelection=null;
+        menuChoices.clear();pendingMenu.clear();
         document.querySelectorAll(".bechat-contact-photos").forEach(el=>el.remove());
         resetHistory();
         feed?.remove();
