@@ -1,10 +1,11 @@
 import { crmLinks, telegramName } from "./crm-links.mjs";
+import { crmId, dealReader, matchesDeal, phoneNumber, recipientChoices } from "./deal-access.mjs";
 import { makeCard, cardPages, cardAnnouncement } from "./cards.mjs";
 import { searchGifs, getAnimation, normalizeVoice, voiceText } from "./media.mjs";
 import { createReadReceipts } from "./receipts.mjs";
 import { createAuth, authConfig } from "./auth.mjs";
 import { legacyMedia } from "./accounts.mjs";
-import { createPersonal } from "./personal.mjs";
+import { createPersonal, corporateOwner } from "./personal.mjs";
 import { createSmsService } from "./sms.mjs";
 import smsCore from "../dist/sms-core.js";
 import { get as httpsGet } from "node:https";
@@ -17,7 +18,7 @@ import { mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { resolve, dirname, extname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, createHmac, randomUUID } from "node:crypto";
 import {
   configured,
   waTemplates,
@@ -43,11 +44,11 @@ for (const asset of readdirSync(dist).filter(s=>/\.(html|js|css)$/.test(s)).sort
   uiHash.update(asset).update(readFileSync(resolve(dist,asset)));
 const uiBuild=uiHash.digest("hex").slice(0,16);
 const maxAuthority = await readFile(new URL("./max-root.pem", import.meta.url), "utf8");
-function maxDownload(url, signal) {
+function maxDownload(url, signal, headers) {
   const onMax = url.hostname==="oneme.ru" || url.hostname.endsWith(".oneme.ru") || url.hostname==="max.ru" || url.hostname.endsWith(".max.ru");
-  if (!onMax) return fetch(url,{redirect:"manual",signal});
+  if (!onMax) return fetch(url,{redirect:"manual",signal,headers});
   return new Promise((done,reject) => {
-    const request=httpsGet(url,{signal,ca:[...rootCertificates,maxAuthority]}, response => {
+    const request=httpsGet(url,{signal,headers,ca:[...rootCertificates,maxAuthority]}, response => {
       done(new Response(Readable.toWeb(response),{status:response.statusCode,headers:response.headers}));
     });
     request.once("error",reject);
@@ -130,9 +131,13 @@ setInterval(deliverFeedback,30000).unref();
 const clockId = randomUUID(), revisions = new Map(), listeners = new Set();
 let sequence = 0, sharedRevision = 0;
 function signal(chat) {
-  const row = one("SELECT owner,meta FROM chats WHERE id=?",chat);
+  const row = one("SELECT owner,meta,channel FROM chats WHERE id=?",chat);
   if (!row) return;
-  if (JSON.parse(row.meta).accountId) revisions.set(row.owner,++sequence);
+  if (row.owner === corporateOwner && row.channel !== "SMS") {
+    const accountId = JSON.parse(row.meta).accountId;
+    for (const { login } of many("SELECT s.login FROM corporate_members m JOIN amo_staff s ON s.uid=m.uid WHERE m.account=?", accountId))
+      revisions.set(login, ++sequence);
+  } else if (JSON.parse(row.meta).accountId) revisions.set(row.owner,++sequence);
   else sharedRevision = ++sequence;
   for (const fn of listeners) fn();
 }
@@ -152,17 +157,82 @@ function normalPhone(value) {
 const accounts = createPersonal(db, (value) =>
   transaction(() => ingest(value)),
 );
+const loadDeal = dealReader(readEntity);
+async function loadCardFor(u, type, id, phone = "") {
+  if (env.AMO_TOKEN) return loadDeal(u, type, id, phone);
+  // The widget supplies identifiers for this employee's own conversations.
+  // Only an authoritative CRM read can grant access to a shared account.
+  if (!["leads","contacts"].includes(type) || !crmId(id)) bad(400,"Карточка недоступна");
+  const keys = new Map(automaticLinks.cardKeys(u.login, id).map(key => [key, ""]));
+  if (phone) {
+    const number = phoneNumber(phone);
+    if (!keys.has(number)) return { type, id, keys: new Map(), assigned: false };
+    return { type, id, keys: new Map([[number, ""]]), assigned: false };
+  }
+  return { type, id, keys, assigned: false };
+}
 const roleName = {
   founder: "Учредитель",
   admin: "Администратор",
   manager: "Менеджер",
   observer: "Наблюдатель",
 };
-const canSee = (u, row) =>
-  row &&
-  (JSON.parse(row.meta).accountId
-    ? row.owner === u.login
-    : u.role !== "manager" || u.login === row.owner);
+function canSee(u, row, card) {
+  if (!row) return false;
+  const { accountId } = JSON.parse(row.meta);
+  if (row.owner === corporateOwner && row.channel === "SMS")
+    return Boolean(card?.assigned && matchesDeal(row, card));
+  if (row.owner === corporateOwner)
+    return Boolean(card?.assigned && accountId && accounts.permitsCorporate(u.uid, accountId) && matchesDeal(row, card));
+  if (card) return row.owner === u.login && matchesDeal(row, card)
+    && (accountId ? accounts.hasPersonal(u.login, accountId) : card.assigned && row.channel === "SMS" && Boolean(smsService.active()));
+  return accountId ? row.owner === u.login : u.role !== "manager" || u.login === row.owner;
+}
+
+function cardContext(req, url) {
+  const lead = req.headers["x-bechat-lead"] || url.searchParams.get("lead");
+  const type = lead ? "leads" : url.searchParams.get("entity");
+  const id = lead || url.searchParams.get("entityId");
+  const phone = req.headers["x-bechat-phone"] || url.searchParams.get("phone") || "";
+  return type || id ? { type, id, phone } : null;
+}
+
+function accountOptions(u, deal) {
+  const choices = accounts.choices(u, deal.assigned);
+  if (deal.assigned && smsService.active()) choices.push({ id: "sms", channel: "SMS", label: "Общий SMS-канал" });
+  return choices.map(account => ({ ...account, recipients: recipientChoices(deal, account.channel) }));
+}
+
+async function openDealChat(u, deal, input) {
+  const choices = accountOptions(u, deal).filter(a => a.channel === input.channel);
+  const account = choices.find(a => a.id === input.accountId) || (!input.accountId && choices[0]);
+  if (!account) bad(403, "Этот канал недоступен для сделки");
+  const address = trim(input.peer);
+  const recipient = account.recipients.find(r => r.address === address);
+  if (!recipient) bad(404, "Получатель отсутствует в открытой карточке");
+  if (account.channel === "SMS") {
+    const row = smsService.chatFor(smsService.active(), address, recipient.name, corporateOwner, {phone:address});
+    return visibleChat(row.id, u, deal).id;
+  }
+  const owner = account.corporate ? corporateOwner : u.login;
+  const candidates = many("SELECT * FROM chats WHERE owner=? AND channel=? AND json_extract(meta,'$.accountId')=?", owner, account.channel, account.id);
+  const existing = candidates.find(row => matchesDeal(row, {...deal, keys:new Map([[recipient.key, recipient.name]])}));
+  if (existing) return visibleChat(existing.id, u, deal).id;
+  const peer = await accounts.resolvePeer(account.id, address);
+  if (!accountOptions(u, deal).some(a => a.id === account.id)) bad(403, "Доступ к каналу отозван");
+  return transaction(() => {
+    const row = getChat(account.channel, account.id + ":" + peer, recipient.name, owner, {
+      accountId: account.id, remotePeer: peer,
+    });
+    const meta = JSON.parse(row.meta);
+    if (recipient.key.startsWith("+")) meta.phone ||= recipient.key;
+    if (recipient.key.startsWith("tg:")) meta.username ||= recipient.key.slice(3);
+    saveMeta(row.id, meta);
+    const authorized = visibleChat(row.id, u, deal);
+    signal(row.id);
+    return authorized.id;
+  });
+}
 const requireWrite = (u) => {
   if (u.role === "observer") bad(403, "Доступ только для просмотра");
 };
@@ -301,7 +371,24 @@ function matchMaxCard(owner,lead) {
     }).catch(()=>{maxChecks.set(key,Date.now()+300000);});
   }
 }
-const presenceByChat=new Map();
+const presenceByChat=new Map(), presenceRequested=new Map(), mediaRecoveryRequested=new Map();
+function recoverTelegramMedia(row) {
+  if(row?.channel!=="Telegram")return;
+  const meta=JSON.parse(row.meta),now=Date.now();
+  if(!meta.accountId || !meta.remotePeer || (mediaRecoveryRequested.get(row.id)||0)>now)return;
+  mediaRecoveryRequested.set(row.id,now+3600000);
+  const ids=many("SELECT remote FROM messages WHERE chat=? AND remote IS NOT NULL AND json_extract(body,'$.file') IS NULL AND json_extract(body,'$.text')='[Вложение]' ORDER BY rowid DESC LIMIT 10",row.id)
+    .map(record=>record.remote).filter(value=>/^[1-9]\d{0,10}$/.test(value));
+  if(ids.length)void accounts.recoverTelegramMedia(meta.accountId,meta.remotePeer,ids).catch(()=>{});
+}
+function requestPresence(row) {
+  if(!row || !["Telegram","WhatsApp","ВКонтакте"].includes(row.channel))return;
+  const meta=JSON.parse(row.meta);
+  const now=Date.now();
+  if(!meta.accountId || !meta.remotePeer || (presenceRequested.get(row.id)||0)>now)return;
+  presenceRequested.set(row.id,now+90000);
+  void accounts.watchPresence(meta.accountId,meta.remotePeer).catch(()=>{});
+}
 function ingest(v) {
   if(v.presence) {
     const row=one("SELECT id FROM chats WHERE owner=? AND channel=? AND peer=? AND json_extract(meta,'$.accountId')=?",v.owner,v.channel,v.peer,v.accountId);
@@ -373,6 +460,12 @@ function ingest(v) {
     ),
     meta = JSON.parse(row.meta);
   const saved = one("SELECT * FROM messages WHERE id=? OR (chat=? AND remote=?) LIMIT 1",mid,row.id,v.remoteId);
+  const target = v.reply?.remote && one("SELECT body FROM messages WHERE chat=? AND remote=?", row.id, v.reply.remote);
+  const originalMessage = target && JSON.parse(target.body);
+  const incomingQuote = v.reply && {
+    quote: trim(v.reply.text || originalMessage?.text || originalMessage?.file?.name, 220) || "Сообщение MAX",
+    quoteAuthor: trim(originalMessage?.author || v.reply.author, 120),
+  };
   const attachments = (v.mediaItems||[]).filter(f=>Number.isSafeInteger(f.slot) && f.slot>=0 && f.slot<100).map(f=>{
     const fid=createHash("sha256").update(mid+":"+f.slot).digest("hex"), name=trim(f.name,180)||"Вложение";
     const kind=["photo","video","audio","sticker"].includes(f.kind)?f.kind:"file";
@@ -380,13 +473,27 @@ function ingest(v) {
     run("INSERT OR IGNORE INTO files VALUES(?,?,?,?,?,?,?,?)",fid,row.owner,row.id,name,contentType,Number(f.size)||0,JSON.stringify({provider:"MAX",message:v.remoteId,slot:f.slot}),null);
     return {id:fid,name,kind,mime:contentType,size:Number(f.size)||0};
   });
+  if(v.directFile && !attachments.length && (!saved || !JSON.parse(saved.body).file)){
+    const f=v.directFile;
+    const safeMime=/^(?:image\/(?:jpeg|png|webp|gif|avif)|video\/(?:mp4|webm)|audio\/(?:ogg|mpeg|mp4|aac|opus|wav|webm))$/;
+    const contentType=safeMime.test(f.mime)?f.mime:mime[extname(f.name).toLowerCase()]||"application/octet-stream";
+    const fid=createHash("sha256").update(mid+":direct").digest("hex");
+    run("INSERT OR IGNORE INTO files VALUES(?,?,?,?,?,?,?,?)",fid,row.owner,row.id,f.name,contentType,f.bytes.length,null,f.bytes);
+    attachments.push({id:fid,name:f.name,kind:f.kind,mime:contentType,size:f.bytes.length});
+  }
   if(saved) {
     const original=JSON.parse(saved.body);
+    let changed = false;
+    if (incomingQuote && !original.quote) {
+      Object.assign(original, incomingQuote);
+      changed = true;
+    }
     if(attachments.length && (JSON.stringify(original.files)!==JSON.stringify(attachments) || original.text==="[Вложение MAX]")) {
       original.files=attachments;original.file=attachments[0];
-      if(original.text==="[Вложение MAX]") original.text=v.text||"";
-      update(original); signal(row.id);
+      if(["[Вложение MAX]","[Вложение]"].includes(original.text))original.text=v.text==="[Вложение]"?"":v.text||"";
+      changed = true;
     }
+    if (changed) { update(original); signal(row.id); }
     return;
   }
   if (!v.outgoing && !v.history) meta.unanswered = (meta.unanswered || 0) + 1;
@@ -398,27 +505,13 @@ function ingest(v) {
   const m = {
     id: mid,
     side: v.outgoing ? "out" : "in",
-    text: v.text || "",
+    ...incomingQuote,
+    text: attachments.length && v.text==="[Вложение]" ? "" : v.text || "",
     at: v.at,
     ...(v.outgoing ? { status: readReceipts.forMessage(v.channel,v.peer,v.remoteId,v.at) || "sent" } : {}),
     ...(attachments.length?{files:attachments,file:attachments[0]}:{}),
   };
-  if (v.directFile) {
-    const f = v.directFile,
-      fid = id();
-    run(
-      "INSERT INTO files VALUES(?,?,?,?,?,?,?,?)",
-      fid,
-      row.owner,
-      row.id,
-      f.name,
-      mime[extname(f.name).toLowerCase()] || "application/octet-stream",
-      f.bytes.length,
-      null,
-      f.bytes,
-    );
-    m.file = { id: fid, name: f.name, size: f.bytes.length };
-  }
+
   if (v.media) {
     const f = v.media,
       fid = id();
@@ -447,6 +540,7 @@ function ingest(v) {
   return true;
 }
 const smsService = createSmsService(db, {
+  sharedOwner: corporateOwner,
   getChat,
   put,
   update,
@@ -523,11 +617,24 @@ async function sendMessage(u, row, input, amoId = "") {
       (kind==="photo" && ["image/jpeg","image/png","image/webp"].includes(file.mime)) ||
       (kind==="music" && file.mime.startsWith("audio/")) || (kind==="video" && file.mime.startsWith("video/")) ||
       (["gif","sticker"].includes(kind) && file.mime==="image/gif")))) bad(400,"Неверный формат медиа");
+  const nativeMax = !isNote && row.channel === "MAX" && Boolean(JSON.parse(row.meta).accountId);
+  let quote = trim(input.quote, 220), quoteAuthor = "", replyRemote = "";
+  if (nativeMax && (input.replyTo || quote)) {
+    if (!input.replyTo) bad(409, "Обновите BeChat и заново выберите сообщение для ответа");
+    const previous = one("SELECT remote,body FROM messages WHERE id=? AND chat=?", String(input.replyTo), row.id);
+    const source = previous && JSON.parse(previous.body);
+    if (!source || source.side === "note" || !/^-?\d{1,20}$/.test(previous.remote || ""))
+      bad(409, "Исходное сообщение ещё не доступно в MAX. Дождитесь синхронизации и повторите ответ.");
+    replyRemote = previous.remote;
+    quote = trim(source.text || source.file?.name, 220) || "Вложение";
+    quoteAuthor = trim(source.author || (source.side === "out" ? "Вы" : JSON.parse(row.meta).name), 120);
+  }
   const m = {
     id: mid,
     text:card ? [text,card.title].filter(Boolean).join("\n") : text,
     ...(card ? {card} : {}),
-    quote: trim(input.quote, 220),
+    quote,
+    ...(quoteAuthor ? { quoteAuthor } : {}),
     side: isNote ? "note" : "out",
     author: u.name,
     at: stamp(),
@@ -558,12 +665,12 @@ async function sendMessage(u, row, input, amoId = "") {
   });
   if (isNote) return m;
   try {
-    const quoted = m.quote
+    const quoted = m.quote && !replyRemote
       ? { ...m, text: "❝ " + m.quote + "\n\n" + m.text }
       : m;
     const outbound=card ? {...quoted,text:cardAnnouncement(card,quoted.text,authSettings.origin,row.channel)} : quoted;
     const remote = JSON.parse(row.meta).accountId
-      ? await accounts.send(row, outbound, file)
+      ? await accounts.send(row, outbound, file, replyRemote)
       : await sendProvider(row, outbound, file);
     transaction(() => {
       m.status = "sent";
@@ -657,9 +764,9 @@ function json(res, data, status = 200) {
   });
   res.end(JSON.stringify(data));
 }
-function visibleChat(cid, u) {
+function visibleChat(cid, u, card) {
   const row = one("SELECT * FROM chats WHERE id=?", cid);
-  if (!canSee(u, row)) bad(404, "Диалог недоступен");
+  if (!canSee(u, row, card)) bad(404, "Диалог недоступен");
   return row;
 }
 const mime = {
@@ -688,7 +795,7 @@ const mime = {
   ".js": "text/javascript; charset=utf-8",
   ".css": "text/css; charset=utf-8",
 };
-async function attachmentSource(f,row,res) {
+async function attachmentSource(f,row,res,range="") {
       if(row?.channel==="MAX" && f.remote?.startsWith("{") && JSON.parse(f.remote).provider==="MAX") {
         const value = await accounts.media(row,JSON.parse(f.remote));
         let target;
@@ -701,7 +808,7 @@ async function attachmentSource(f,row,res) {
         for(let n=0;n<4;n++) {
           if(!safe(target)) bad(422,"Адрес вложения не принадлежит хранилищу MAX");
           try {
-            upstream=await maxDownload(target,AbortSignal.any([abort.signal,AbortSignal.timeout(240000)]));
+            upstream=await maxDownload(target,AbortSignal.any([abort.signal,AbortSignal.timeout(240000)]),range?{Range:range}:undefined);
           } catch(error) {
             console.warn("MAX content host:",target.hostname,error.cause?.code||error.name);throw error;
           }
@@ -714,6 +821,8 @@ async function attachmentSource(f,row,res) {
         const source=Readable.fromWeb(upstream.body);
       const size=Number(upstream.headers.get("content-length"));
       if(size>0 && !upstream.headers.get("content-encoding"))source.mediaLength=size;
+      if(upstream.status===206)source.mediaRange=upstream.headers.get("content-range");
+      if(upstream.headers.get("accept-ranges")==="bytes")source.mediaRanges=true;
       return source;
       }
       const bytes = f.bytes
@@ -838,7 +947,7 @@ async function route(req, res) {
     return json(res, { service: "BeChat", status: "live" });
   if (path === "/healthz" && method === "GET") {
     if (!one("SELECT 1 AS healthy")?.healthy) bad(503, "База недоступна");
-    return json(res, { service: "BeChat", version: "1.2.1", status: "ok" });
+    return json(res, { service: "BeChat", version: "1.3.0", status: "ok" });
   }
   if (path==="/internal/analytics" && method==="GET") {
     if(!equal(env.BECHAT_ANALYTICS_TOKEN, req.headers.authorization?.replace(/^Bearer /,"")))bad(404,"Страница недоступна");
@@ -852,13 +961,52 @@ async function route(req, res) {
       connections:many("SELECT a.channel,a.status,s.name FROM direct_accounts a JOIN amo_staff s ON s.login=a.owner WHERE a.status IN ('online','offline') ORDER BY s.name,a.channel"),
     });
   }
+  if (path === "/internal/corporate-channels") {
+    const secret = env.BECHAT_ANALYTICS_TOKEN;
+    const key = secret && createHmac("sha256", secret).update("bechat:corporate-channels:v1").digest("hex");
+    if (!equal(key, req.headers.authorization?.replace(/^Bearer /, ""))) bad(404, "Страница недоступна");
+    const snapshot = () => ({
+      staff: many("SELECT uid,name FROM amo_staff ORDER BY name COLLATE NOCASE,uid"),
+      sms: smsService.overview(true),
+      accounts: accounts.list(corporateOwner)
+        .filter(a => ["WhatsApp","MAX","Telegram"].includes(a.channel))
+        .map(a => ({ ...a, members: a.id ? accounts.corporateMembers(a.id) : [] })),
+    });
+    if (method === "GET") return json(res, snapshot());
+    if (method !== "POST") bad(405, "Требуется POST");
+    const input = parse(await readBody(req, 16384));
+    if (input.op === "sms") {
+      if (!["validate","register","settings"].includes(input.settings?.op)) bad(400, "Выберите настройку SMS");
+      const result = smsService.manage({ role: "founder" }, input.settings);
+      return json(res, input.settings.op === "validate" ? result : snapshot());
+    }
+    if (!["WhatsApp","MAX","Telegram"].includes(input.channel)) bad(400, "Выберите мессенджер");
+    const account = accounts.list(corporateOwner).find(a => a.channel === input.channel);
+    if (input.op === "connect") {
+      await accounts.connect({ login: corporateOwner }, input);
+    } else if (input.op === "answer") {
+      await accounts.answer(corporateOwner, input.channel, input.answer);
+    } else if (input.op === "disconnect" && account.id) {
+      await accounts.remove(corporateOwner, account.id);
+    } else if (input.op === "assign" && account.id === input.accountId) {
+      if (!Array.isArray(input.uids) || input.uids.length > 200) bad(400, "Выберите сотрудников");
+      const uids = [...new Set(input.uids.map(String))];
+      if (uids.some(uid => !crmId(uid) || !one("SELECT 1 FROM amo_staff WHERE uid=?", uid))) bad(400, "Проверьте список сотрудников");
+      accounts.assignCorporate(account.id, uids);
+    } else bad(400, "Неизвестная операция");
+    return json(res, snapshot());
+  }
   if (path.startsWith("/api/")) {
     const u = method==="GET" && path.startsWith("/api/files/") && url.searchParams.has("download")
       ? auth.fileUser(path.slice(11),url.searchParams.get("download")) : auth.current(req);
+    const context = cardContext(req, url);
+    let cardPromise;
+    const card = () => cardPromise ||= context ? loadCardFor(u, context.type, context.id, context.phone) : Promise.resolve(null);
+    const scopedChat = async (id) => visibleChat(id, u, await card());
     if (path.startsWith("/api/voice-text/") && method==="POST") {
       const f=one("SELECT * FROM files WHERE id=?",path.slice("/api/voice-text/".length));
       if(!f || !f.chat)bad(404,"Файл недоступен");
-      const row=visibleChat(f.chat,u);
+      const row=await scopedChat(f.chat);
       if(!(f.mime||"").startsWith("audio/") || f.size>8388608)bad(422,"Выберите голосовое сообщение до 8 МБ");
       const result=await voiceText(f.id,async()=>{
         const src=await attachmentSource(f,row,res);
@@ -909,7 +1057,7 @@ async function route(req, res) {
         .map(r=>({channel:r.channel,src:"data:image/jpeg;base64,"+r.jpeg}))})));
     }
     if (path.startsWith("/api/avatar/") && method==="GET") {
-      const chat=visibleChat(path.slice(12),u);
+      const chat=await scopedChat(path.slice(12));
       const pic=one("SELECT jpeg FROM avatars WHERE chat=?",chat.id);
       if (!pic) bad(404,"Фото недоступно");
       res.writeHead(200,{"Content-Type":"image/jpeg","Cache-Control":"private, no-store"});
@@ -953,6 +1101,8 @@ async function route(req, res) {
         bad(400, "Неизвестное действие");
       }
     }
+    if (path === "/api/account-profile" && method === "GET")
+      return json(res, await accounts.profile(u.login, url.searchParams.get("channel")));
     if (path === "/api/sms" && method === "GET")
       return json(res, smsService.overview(u.role === "founder"));
     if (path === "/api/sms" && method === "POST")
@@ -961,8 +1111,8 @@ async function route(req, res) {
       const lead=url.searchParams.get("lead"), after=Number(url.searchParams.get("after")||0);
       if (!/^[1-9]\d*$/.test(lead||"") || !Number.isSafeInteger(after) || after<0)
         bad(400,"Неверная страница истории");
-      const linked=new Set(many("SELECT chat FROM crm_chat_links WHERE owner=? AND lead=?",u.login,lead).map(r=>r.chat));
-      const chats=many("SELECT * FROM chats").filter(r=>canSee(u,r) && (linked.has(r.id)||String(JSON.parse(r.meta).leadId||"")===lead));
+      const deal=await loadCardFor(u,"leads",lead);
+      const chats=many("SELECT * FROM chats").filter(r=>canSee(u,r,deal));
       const byId=new Map(chats.map(r=>[r.id,metadata(r)]));
       if (!chats.length) return json(res,{items:[],next:null});
       const page=many("SELECT m.rowid AS cursor,m.chat,m.body,v.edited_text FROM messages m LEFT JOIN message_views v ON v.message=m.id AND v.login=? WHERE m.rowid>? AND m.chat IN (SELECT value FROM json_each(?)) AND COALESCE(v.hidden,0)=0 AND json_extract(m.body,'$.side') IN ('in','out') ORDER BY m.rowid LIMIT 251",u.login,after,JSON.stringify([...byId.keys()]));
@@ -971,7 +1121,7 @@ async function route(req, res) {
       const items=page.map(r=>{
         const m=JSON.parse(r.body), c=byId.get(r.chat);
         const files=m.files?.length?m.files:(m.file?[m.file]:[]);
-        return {id:m.id,chat:r.chat,channel:c.channel,name:c.name,side:m.side,at:m.at,status:m.status,
+      return {id:m.id,chat:r.chat,channel:c.channel,name:c.name,side:m.side,at:m.at,status:m.status,
           author:m.side==="out"?(m.author||c.owner):c.name,text:r.edited_text??m.text,files:files.map(f=>f.name)};
       });
       return json(res,{items,next:more?page.at(-1).cursor:null});
@@ -982,21 +1132,20 @@ async function route(req, res) {
         if(!one("SELECT 1 FROM analytics_visits WHERE uid=? AND day=?",u.uid,day))
           run("INSERT OR IGNORE INTO analytics_visits VALUES(?,?)",u.uid,day);
       }
-      const entity = url.searchParams.get("entity"),
-        eid = url.searchParams.get("entityId");
-      const related = new Set(many("SELECT chat FROM crm_chat_links WHERE owner=? AND lead=?",u.login,String(eid||url.searchParams.get("lead")||"")).map(r=>r.chat));
+      const deal = await card();
       const dealsByChat=automaticLinks.dealsFor(u.login);
       const rows = many("SELECT * FROM chats ORDER BY rowid DESC")
-        .filter((r) => canSee(u, r))
-        .map((r) => ({ r, m: metadata(r) }))
-        .filter(
-          ({ m }) =>
-            !entity ||
-            (entity === "leads" && (m.leadId === eid || related.has(m.id))) ||
-            (entity === "contacts" && m.contactId === eid),
-        );
+        .filter((r) => canSee(u, r, deal))
+        .map((r) => ({ r, m: metadata(r) }));
       const compact = url.searchParams.get("view")==="inbox", feedOnly = url.searchParams.get("view")==="feed";
-      const activeId = url.searchParams.get("active") || rows.find(({m})=>related.has(m.id) || m.leadId===url.searchParams.get("lead"))?.m.id || rows[0]?.m.id;
+      const requested = url.searchParams.get("active");
+      const activeId = rows.find(({m})=>m.id===requested)?.m.id || rows[0]?.m.id;
+      const options = deal && !feedOnly ? accountOptions(u, deal) : [];
+      if(!feedOnly){
+        const selected=rows.find(({m})=>m.id===activeId)?.r;
+        requestPresence(selected);
+        recoverTelegramMedia(selected);
+      }
       const size = Math.max(100,Math.min(10000000,Number.parseInt(url.searchParams.get("limit")) || 100));
       const chats = rows.map(({ m }) => {
         const limit = feedOnly && url.searchParams.get("timeline")==="1" ? 0 : feedOnly ? 6 : compact ? (activeId===m.id ? size : 1) : -1;
@@ -1008,7 +1157,7 @@ async function route(req, res) {
         return {
         ...m,
         linkedLeads:dealsByChat.get(m.id)||[],
-        ...(!feedOnly && presenceByChat.has(m.id) && accounts.pick(u.login,m.channel)===m.accountId
+        ...(!feedOnly && presenceByChat.has(m.id)
           ? {presence:presenceByChat.get(m.id)} : {}),
         hasEarlier,
         searchMatch: url.searchParams.get("q") ? !!one("SELECT 1 FROM messages m LEFT JOIN message_views v ON v.message=m.id AND v.login=? WHERE m.chat=? AND COALESCE(v.hidden,0)=0 AND instr(lower(COALESCE(v.edited_text,json_extract(m.body,'$.text'))),lower(?))>0 LIMIT 1",u.login,m.id,trim(url.searchParams.get("q"),200)) : false,
@@ -1018,7 +1167,11 @@ async function route(req, res) {
             const id=original.card.id;
             original.card={kind:original.card.kind,title:original.card.title,href:"/share/"+id+(original.side==="note" ? "?access="+auth.fileLink(req,"card-"+id).split("download=")[1] : "")};
           }
-          for (const file of [original.file,...(original.files||[])]) if(file) file.download=auth.fileLink(req,file.id);
+          for (const file of [original.file,...(original.files||[])]) if(file) {
+            const scope = deal ? (deal.type === "leads" ? {lead:deal.id} : {entity:deal.type,entityId:deal.id}) : {};
+            const extra = new URLSearchParams({ ...scope, ...(context?.phone ? { phone: context.phone } : {}) }).toString();
+            file.download=auth.fileLink(req,file.id)+(extra?"&"+extra:"");
+          }
           return {...original,
           ...(r.edited_text !== null
             ? { text: r.edited_text, edited: true }
@@ -1027,7 +1180,7 @@ async function route(req, res) {
         }),
       }; });
       return json(res, {
-        uiBuild, selected:activeId, revision:revision(u.login), chats,
+        uiBuild, selected:activeId, revision:revision(u.login), chats, options,
         templates: many("SELECT * FROM templates ORDER BY title"),
         sharedSms: smsService.overview(false),
         channels: [
@@ -1054,14 +1207,31 @@ async function route(req, res) {
     if (path.startsWith("/api/files/") && method === "GET") {
       const f = one("SELECT * FROM files WHERE id=?", path.slice(11));
       if (!f || (!f.chat && f.owner !== u.login)) bad(404, "Файл недоступен");
-      const row = f.chat ? visibleChat(f.chat, u) : null;
-      const content=await attachmentSource(f,row,res);
-      const length=Buffer.isBuffer(content)?content.length:content.mediaLength;
-      res.writeHead(200, {
-        ...(Number.isSafeInteger(length)?{"Content-Length":length}:{}),
+      const row = f.chat ? await scopedChat(f.chat) : null;
+      const range=typeof req.headers.range==="string" && /^bytes=(?:\d{1,15}-\d{0,15}|-\d{1,15})$/.test(req.headers.range)?req.headers.range:"";
+      let content=await attachmentSource(f,row,res,range);
+      let size=Buffer.isBuffer(content)?content.length:content.mediaLength, mediaRange=content.mediaRange;
+      const canRange=Buffer.isBuffer(content)||content.mediaRanges||Boolean(mediaRange);
+      if(Buffer.isBuffer(content) && range){
+        const [start,end]=range.slice(6).split("-");
+        const first=start?Number(start):Math.max(0,size-Number(end));
+        const last=start&&end?Math.min(size-1,Number(end)):size-1;
+        if(first>=size||last<first){
+          res.writeHead(416,{"Content-Range":"bytes */"+size});
+          return res.end();
+        }
+        mediaRange="bytes "+first+"-"+last+"/"+size;
+        content=content.subarray(first,last+1);
+        size=content.length;
+      }
+      const inline=url.searchParams.get("inline")==="1" && /^(video\/(mp4|webm)|audio\/(ogg|mpeg|mp4|aac|opus|wav|webm))$/.test(f.mime);
+      res.writeHead(mediaRange?206:200, {
+        ...(Number.isSafeInteger(size)?{"Content-Length":size}:{}),
+        ...(canRange?{"Accept-Ranges":"bytes"}:{}),
+        ...(mediaRange?{"Content-Range":mediaRange}:{}),
         "Content-Type": f.mime || "application/octet-stream",
         "Content-Disposition":
-          "attachment; filename*=UTF-8''" + encodeURIComponent(f.name),
+          (inline?"inline":"attachment")+"; filename*=UTF-8''" + encodeURIComponent(f.name),
         "Cache-Control": "no-store",
       });
       if(Buffer.isBuffer(content))return res.end(content);
@@ -1096,6 +1266,10 @@ async function route(req, res) {
     }
     const v = parse(await readBody(req));
     if (path === "/api/chats" && method === "POST") {
+      if (context || v.entity || v.entityId) {
+        const deal = context ? await card() : await loadCardFor(u, v.entity, String(v.entityId));
+        return json(res, { id: await openDealChat(u, deal, v) });
+      }
       const channel = v.channel,
         name = trim(v.name) || trim(v.peer),
         accountId = accounts.pick(u.login, String(channel));
@@ -1161,8 +1335,10 @@ async function route(req, res) {
     }
     const match = /^\/api\/chats\/([^/]+)(?:\/(messages|tasks))?$/.exec(path);
     if (match) {
-      const row = visibleChat(match[1], u),
+      const row = await scopedChat(match[1]),
         meta = JSON.parse(row.meta);
+      if (row.owner === corporateOwner && (match[2] !== "messages" || v.side === "note" || v.card))
+        bad(403, "Этот вид действия недоступен для общего канала");
       if (match[2] === "messages" && method === "POST")
         return json(res, await sendMessage(u, row, v));
       if (match[2] === "messages" && method === "PATCH") {
@@ -1297,7 +1473,7 @@ async function route(req, res) {
           crmOrigin: authSettings.crm,
           accountId:authSettings.tenant,
           serviceOrigin: authSettings.origin,
-          version: "1.2.1",
+          version: "1.3.0",
         }) +
         ";",
     );

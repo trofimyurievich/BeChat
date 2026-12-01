@@ -151,7 +151,7 @@ async function transmit(p, phone, text, id) {
 }
 function createSmsService(
   db,
-  { getChat, put, update, ingest, importSent, report },
+  { getChat, put, update, ingest, importSent, report, sharedOwner },
 ) {
   const routes = readRoutes(),
     q = (s) => db.prepare(s);
@@ -170,7 +170,7 @@ function createSmsService(
     if (key.length !== 32) throw Error("Восстановите BECHAT_ACCOUNT_KEY");
     routes.set(row.id, unseal(key, row.data));
   }
-  function register(v) {
+  function register(v, validateOnly = false) {
     if (key.length !== 32) fail(503, "Задайте BECHAT_ACCOUNT_KEY на сервере");
     let endpoint;
     try {
@@ -186,9 +186,11 @@ function createSmsService(
       endpoint.protocol !== "https:" ||
       endpoint.username ||
       endpoint.password ||
-      !allowed.includes(endpoint.host)
+      endpoint.hash
     )
-      fail(400, "Укажите HTTPS-шлюз из BECHAT_SMS_HOSTS");
+      fail(400, "Укажите действительный HTTPS-адрес шлюза");
+    const gatewayAllowed = allowed.includes(endpoint.host);
+    if (!gatewayAllowed && !validateOnly) fail(400, "Администратор сервера должен добавить домен шлюза в BECHAT_SMS_HOSTS");
     const p = {
       id: randomUUID(),
       name: String(v.name || "")
@@ -212,10 +214,13 @@ function createSmsService(
       !p.name ||
       !p.credential ||
       p.credential.length > 4000 ||
+      /[\r\n]/.test(p.credential) ||
       !Object.hasOwn(transports, p.transport) ||
       !process.env.PUBLIC_ORIGIN?.startsWith("https://") ||
       (p.transport === "smpp" && !p.username) ||
-      !/^[-a-zA-Z0-9]+$/.test(p.authHeader) ||
+      !/^[-a-zA-Z0-9]{1,80}$/.test(p.authHeader) ||
+      /^(host|content-type|content-length|connection|transfer-encoding|idempotency-key|cookie)$/i.test(p.authHeader) ||
+      !/^[\w-]+(?:\.[\w-]+)*$/.test(p.idPath) ||
       /[\r\n]/.test(p.authPrefix) ||
       (typeof p.payload !== "undefined" &&
         (!p.payload ||
@@ -224,6 +229,14 @@ function createSmsService(
     )
       fail(400, "Проверьте поля подключения и PUBLIC_ORIGIN");
     validateSender(p);
+    if (p.transport === "https" && p.payload) {
+      const fields = JSON.stringify(formatPayload(p.payload, {
+        to: "__BECHAT_DESTINATION__", from: "__BECHAT_SENDER__", text: "__BECHAT_CONTENT__", id: "__BECHAT_ID__",
+      }));
+      if (!fields.includes("__BECHAT_DESTINATION__") || !fields.includes("__BECHAT_CONTENT__"))
+        fail(400, "Добавьте {to} и {text} в значения полей JSON");
+    }
+    if (validateOnly) return { valid: true, gatewayAllowed, carrierVerified: false };
     transaction(() => {
       q("INSERT INTO sms_profiles VALUES(?,?)").run(p.id, seal(key, p));
       q("UPDATE sms_config SET active=?,plan=? WHERE id=1").run(
@@ -491,10 +504,11 @@ function createSmsService(
       if (!v.id || !text || String(v.id).length > 200 || text.length > 16384)
         fail(400, "Некорректное входящее SMS");
       const peer = address(p, phone);
-      chatFor(p, phone);
+      chatFor(p, phone, phone, sharedOwner);
       const fresh = ingest({
         channel: "SMS",
         peer,
+        owner: sharedOwner,
         name: phone,
         text,
         at: new Date().toISOString(),
@@ -559,6 +573,7 @@ function createSmsService(
     if (u.role !== "founder")
       fail(403, "Общим SMS-аккаунтом управляет учредитель");
     if (v.op === "register") return register(v);
+    if (v.op === "validate") return register(v, true);
     if (v.op === "settings") {
       if (
         !Object.hasOwn(senders, v.kind) ||

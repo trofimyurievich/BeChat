@@ -5,7 +5,7 @@ function updateSmsMeter() {
   const meter = $("#sms-meter");
   if (!meter) return;
   const text = ($("#draft")?.value || "").trim(),
-    size = BeChatSms.measure((reply ? "❝ " + reply + "\n\n" : "") + text);
+    size = BeChatSms.measure((reply ? "❝ " + reply.text + "\n\n" : "") + text);
   meter.textContent =
     size.encoding +
     " · Частей SMS: " +

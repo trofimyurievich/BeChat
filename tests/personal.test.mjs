@@ -13,7 +13,8 @@ test("pairing, private messages, revocation and shared-account isolation", async
   const dir = mkdtempSync(join(tmpdir(), "bechat-personal-"));
   const db = new DatabaseSync(":memory:"),
     events = [],
-    processes = [];
+    processes = [],
+    requests = [];
   t.after(() => {
     db.close();
     rmSync(dir, { recursive: true, force: true });
@@ -33,6 +34,7 @@ test("pairing, private messages, revocation and shared-account isolation", async
     child.stdin = new Writable({
       write(chunk, enc, done) {
         const req = JSON.parse(chunk);
+        requests.push(req);
         child.send({
           type: "result",
           request: req.request,
@@ -86,18 +88,24 @@ test("pairing, private messages, revocation and shared-account isolation", async
       remote: "mid-1",
       outgoing: false,
       text: "hello",
+      reply: { remote: "9223372036854771234", text: "original", author: "Sender" },
     });
     const msg = events.at(-1);
     assert.equal(msg.accountId, id);
     assert.equal(msg.owner, own.login);
     assert.equal(msg.peer, id + ":123");
+    assert.deepEqual(msg.reply, channel === "MAX"
+      ? { remote: "9223372036854771234", text: "original", author: "Sender" }
+      : undefined);
     assert.equal(a.pick(other.login, channel), null);
     assert.equal(await a.resolvePeer(id, "123"), "123");
     const chat = {
       owner: own.login,
       meta: JSON.stringify({ accountId: id, remotePeer: "123" }),
     };
-    assert.equal(await a.send(chat, { text: "reply" }, null), "remote-reply");
+    assert.equal(await a.send(chat, { text: "reply" }, null, "9223372036854771234"), "remote-reply");
+    assert.equal(requests.at(-1).text, "reply");
+    assert.equal(requests.at(-1).replyTo, channel === "MAX" ? "9223372036854771234" : undefined);
     await assert.rejects(
       a.send({ ...chat, owner: other.login }, { text: "deny" }, null),
     );

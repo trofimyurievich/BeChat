@@ -28,16 +28,36 @@ def animation_file(data, sticker=False):
                        check=True,timeout=35,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
         return target.read_bytes()
 
-def payload(name, data):
+def payload(name, data, kind=None, mime=None):
     if not data or len(data) > 8 * 1024 * 1024:
         return None
-    return {"name": str(name or "Файл")[:160], "bytes": base64.b64encode(data).decode()}
+    return {"name": str(name or "Файл")[:160], "bytes": base64.b64encode(data).decode(), "kind":kind,"mime":mime}
 
 async def image_bytes(url, domains):
     result = await read_document(url, "avatar", domains)
     return base64.b64decode(result["bytes"]) if result else None
 
 class Telegram(Runtime):
+    async def own_profile(self):
+        from telethon.tl.functions.users import GetFullUserRequest
+        me = await self.client.get_me()
+        name = " ".join(filter(None, (me.first_name, me.last_name)))
+        photo = about = birthday = None
+        try:
+            photo = self.profile_picture(await self.client.download_profile_photo(me, file=bytes), 192)
+        except Exception:
+            pass
+        try:
+            full = (await self.client(GetFullUserRequest(me))).full_user
+            about = full.about
+            date = getattr(full, "birthday", None)
+            if date:
+                birthday = ".".join(str(v) for v in (date.day, date.month, date.year) if v)
+        except Exception:
+            pass
+        return {"name": name, "phone": "+" + me.phone if me.phone else None,
+                "username": me.username, "photo": photo, "about": about, "birthday": birthday}
+
     def presence(self, peer, status):
         from telethon.tl import types
         if isinstance(status, types.UserStatusOnline):
@@ -72,6 +92,18 @@ class Telegram(Runtime):
         if snapshot:
             self.presence(peer.id, peer.status)
 
+    async def recover_media(self, peer, ids):
+        messages=await self.client.get_messages(int(peer),ids=[int(value) for value in ids])
+        for item in messages:
+            if item and item.media:
+                await self.process_message(item,await item.get_chat(),True)
+
+    async def watch_presence(self, peer):
+        from telethon.tl.types import PeerUser, User
+        actor = await self.client.get_entity(PeerUser(int(peer)))
+        if isinstance(actor, User) and not actor.bot and not actor.is_self:
+            self.presence(actor.id, actor.status)
+
     async def start(self):
         from telethon import TelegramClient, events
         from telethon.errors import SessionPasswordNeededError
@@ -102,11 +134,15 @@ class Telegram(Runtime):
             file = None
             if m.file and 0 < (m.file.size or 0) <= 8 * 1024 * 1024:
                 try:
-                    file = payload(m.file.name or ("Вложение" + (m.file.ext or "")), await m.download_media(file=bytes))
+                    kind = ("sticker" if m.sticker else "gif" if m.gif else "photo" if m.photo else
+                            "video" if m.video else "audio" if m.voice else "music" if m.audio else "file")
+                    file = payload(m.file.name or ("Вложение" + (m.file.ext or "")),
+                                   await m.download_media(file=bytes), kind, m.file.mime_type)
                 except Exception:
                     pass
             message(peer.id, m.id, " ".join(x for x in [peer.first_name,peer.last_name] if x),
                     m.raw_text or ("[Вложение]" if m.media else ""), m.out, m.date, historical, file)
+        self.process_message=process
         @c.on(events.Raw(UpdateUserStatus))
         async def status_changed(update):
             if update.user_id in self.profiles:
@@ -177,6 +213,47 @@ class Telegram(Runtime):
             await self.client.log_out()
 
 class WhatsApp(Runtime):
+    async def own_profile(self):
+        info = await self.client.get_me()
+        picture = None
+        try:
+            avatar = await self.client.get_profile_picture(info.JID)
+            picture = await image_bytes(avatar.URL, ("whatsapp.net","whatsapp.com","fbcdn.net"))
+        except Exception:
+            pass
+        return {"name": info.PushName, "phone": "+" + info.JID.User if info.JID.Server == "s.whatsapp.net" else None,
+                "photo": self.profile_picture(picture, 192)}
+
+    @staticmethod
+    async def media(client, msg):
+        fields = {
+            "imageMessage": ("photo", "Фотография", ".jpg"),
+            "videoMessage": ("video", "Видео", ".mp4"),
+            "audioMessage": ("audio", "Аудио", ".ogg"),
+            "stickerMessage": ("sticker", "Стикер", ".webp"),
+            "documentMessage": ("file", "Документ", ""),
+        }
+        for field,(kind,name,ext) in fields.items():
+            if not msg.HasField(field):
+                continue
+            item = getattr(msg,field)
+            caption = getattr(item,"caption","")
+            mime = getattr(item,"mimetype","")
+            filename = getattr(item,"fileName","") or name+ext
+            if field == "videoMessage" and getattr(item,"gifPlayback",False):
+                kind = "gif"
+            if field == "audioMessage" and not getattr(item,"PTT",False):
+                kind = "music"
+            size = getattr(item,"fileLength",0)
+            if size > 8*1024*1024 or (not size and field!="stickerMessage"):
+                return caption or filename,None
+            try:
+                data = await client.download_any(msg)
+            except Exception:
+                return caption or filename,None
+            return caption,payload(filename,data,kind,mime)
+        return "",None
+
     async def contact(self, jid, name):
         peer = jid.User + ("@lid" if jid.Server == "lid" else "")
         if peer in self.profiles:
@@ -190,9 +267,15 @@ class WhatsApp(Runtime):
             pass
         self.profile(peer, name, jid.User if jid.Server == "s.whatsapp.net" else None, picture)
 
+    async def watch_presence(self, peer):
+        from neonize.utils.jid import build_jid
+        user, _, domain = peer.partition("@")
+        if user.isdigit() and domain in ("","lid","s.whatsapp.net"):
+            await self.client.subscribe_presence(build_jid(user,domain or "s.whatsapp.net"))
+
     async def start(self):
         from neonize.aioze.client import NewAClient
-        from neonize.aioze.events import ConnectedEv, MessageEv, LoggedOutEv, HistorySyncEv, ReceiptEv
+        from neonize.aioze.events import ConnectedEv, MessageEv, LoggedOutEv, HistorySyncEv, ReceiptEv, PresenceEv
         c = self.client = NewAClient(str(self.dir/"whatsapp.db"))
         @c.qr
         async def show(client, code):
@@ -221,22 +304,30 @@ class WhatsApp(Runtime):
             peer = chat.User + ("@lid" if chat.Server == "lid" else "")
             msg = item.Message
             text = msg.conversation or msg.extendedTextMessage.text
-            attachment = None
-            for field in ("documentMessage","imageMessage","videoMessage","audioMessage"):
-                if not msg.HasField(field):
-                    continue
-                m = getattr(msg, field)
-                text = getattr(m,"caption","") or text
-                if 0 < m.fileLength <= 8*1024*1024:
-                    try:
-                        attachment = payload(getattr(m,"fileName","") or "Вложение", await client.download_any(msg))
-                    except Exception:
-                        pass
-                text = text or "[Вложение]"
-                break
+            caption,attachment = await self.media(client,msg)
+            text = caption or text
             message(peer,item.Info.ID,item.Info.Pushname if not source.IsFromMe else peer,
                     text,source.IsFromMe,item.Info.Timestamp,False,attachment)
             await self.contact(chat, item.Info.Pushname if not source.IsFromMe else None)
+        @c.event(PresenceEv)
+        async def presence_changed(client, event):
+            jid = getattr(event,"From")
+            if jid.Server not in ("s.whatsapp.net","lid") or not jid.User:
+                return
+            if jid.Server == "lid":
+                try:
+                    pn = await client.get_pn_from_lid(jid)
+                    if pn.User:
+                        jid = pn
+                except Exception:
+                    pass
+            peer = jid.User + ("@lid" if jid.Server == "lid" else "")
+            seen = int(event.LastSeen)
+            if seen > 10**12:
+                seen //= 1000
+            kind = ("offline" if seen > 0 else "hidden") if event.Unavailable else "online"
+            emit("presence",peer=peer,kind=kind,at=seen if event.Unavailable else int(time.time())+90)
+
         @c.event(ReceiptEv)
         async def receive_receipt(client, event):
             src = event.MessageSource
@@ -275,15 +366,11 @@ class WhatsApp(Runtime):
                 for entry in conv.messages:
                     item = entry.message
                     text = item.message.conversation or item.message.extendedTextMessage.text
-                    if not text:
-                        for field in ("documentMessage", "imageMessage", "videoMessage", "audioMessage", "stickerMessage", "locationMessage", "contactMessage"):
-                            if item.message.HasField(field):
-                                media = getattr(item.message, field)
-                                text = getattr(media, "caption", "") or getattr(media, "fileName", "") or "[Вложение WhatsApp]"
-                                break
+                    caption,attachment = await self.media(client,item.message)
+                    text = caption or text
                     if item.key.fromMe and item.status in (3,4,5):
                         emit("receipt", peer=peer, remote=item.key.ID, status="delivered" if item.status == 3 else "read")
-                    message(peer,item.key.ID,getattr(conv,"name","") or peer,text,item.key.fromMe,item.messageTimestamp,True)
+                    message(peer,item.key.ID,getattr(conv,"name","") or peer,text,item.key.fromMe,item.messageTimestamp,True,attachment)
             if event.Data.progress == 100:
                 emit("history_complete")
         await c.connect()
@@ -325,6 +412,19 @@ class WhatsApp(Runtime):
             await self.client.logout()
 
 class Max(Runtime):
+    async def own_profile(self):
+        me = self.client.me.contact
+        first = next(iter(getattr(me, "names", None) or []), None)
+        name = first and (getattr(first, "name", None) or " ".join(filter(None, (getattr(first, "first_name", None), getattr(first, "last_name", None)))))
+        picture = None
+        try:
+            url = getattr(me, "base_url", None) or getattr(me, "base_raw_url", None)
+            if url:
+                picture = await image_bytes(url, MAX_DOMAINS)
+        except Exception:
+            pass
+        return {"name": name, "phone": str(getattr(me, "phone", None) or ""), "photo": self.profile_picture(picture, 192)}
+
     @staticmethod
     def media_info(item):
         kind = str(getattr(item.type, "value", item.type)).upper()
@@ -435,8 +535,14 @@ class Max(Runtime):
                     if label:
                         extra.append(str(label))
             text = "\n".join(x for x in [m.text,*extra] if x)
+            reply = None
+            link = m.link
+            if link and link.type == "REPLY" and link.chat_id in (None, chat.id) and link.message.id is not None:
+                source = link.message
+                who = "Вы" if source.sender == c.me.contact.id else chat.title or "Собеседник MAX"
+                reply = {"remote": str(source.id), "text": (source.text or "Вложение")[:220], "author": who}
             message(chat.id,m.id,chat.title or "Собеседник MAX",text or ("[Событие MAX]" if m.attaches and not media else ""),
-                    m.sender == c.me.contact.id,m.time,historical,media=media)
+                    m.sender == c.me.contact.id,m.time,historical,media=media,reply=reply)
         @c.on_presence()
         async def presence_changed(event, client):
             if not self.active:
@@ -455,7 +561,9 @@ class Max(Runtime):
         @c.on_start()
         async def started(client):
             me = client.me.contact
-            self.ready(me.id, str(me.id))
+            first = next(iter(me.names or []), None)
+            name = first and (first.name or " ".join(filter(None, (first.first_name, first.last_name))))
+            self.ready(me.id, name or str(me.id))
             async def collect():
                 seen = set()
                 async def dialog(chat):
@@ -538,7 +646,8 @@ class Max(Runtime):
             raise ValueError("personal dialog required")
         return str(chat.id)
 
-    async def send(self, peer, text, file):
+    async def send(self, peer, text, file, *, reply_to=None):
+        options = {"reply_to": int(reply_to)} if reply_to is not None else {}
         if file:
             from pymax import File, Video, Voice
             data = base64.b64decode(file["bytes"],validate=True)
@@ -553,9 +662,9 @@ class Max(Runtime):
                 value = Video(raw=await asyncio.to_thread(animation_file,data),name="animation.mp4")
             else:
                 value = File(raw=data,name=file["name"])
-            msg = await self.client.send_message(int(peer),text or None,attachments=[value])
+            msg = await self.client.send_message(int(peer),text or None,attachments=[value],**options)
         else:
-            msg = await self.client.send_message(int(peer),text)
+            msg = await self.client.send_message(int(peer),text,**options)
         return str(msg.id)
 
     async def logout(self):

@@ -80,6 +80,8 @@ test("real HTTP server authenticates CRM employees in widget, web and iOS and is
       stdio: ["ignore", "pipe", "pipe"],
     },
   );
+  let diagnostics = "";
+  child.stderr.setEncoding("utf8").on("data", chunk => { diagnostics += chunk; });
   t.after(async () => {
     if (child.exitCode === null && child.signalCode === null) {
       child.kill();
@@ -90,7 +92,7 @@ test("real HTTP server authenticates CRM employees in widget, web and iOS and is
   await Promise.race([
     once(child.stdout, "data"),
     once(child, "exit").then(() => {
-      throw Error("server exited");
+      throw Error("server exited: " + diagnostics);
     }),
   ]);
   const base = "http://127.0.0.1:" + port;
@@ -179,6 +181,17 @@ test("real HTTP server authenticates CRM employees in widget, web and iOS and is
         403,
       );
   }
+  const video=Buffer.from("0123456789");
+  const uploaded=await fetch(base+"/api/files",{method:"POST",headers:{...auth(accounts[31]),"X-Filename":"sample.mp4"},body:video});
+  assert.equal(uploaded.status,200);
+  const filePath="/api/files/"+(await uploaded.json()).id;
+  const partial=await req(filePath+"?inline=1","GET",undefined,{...auth(accounts[31]),Range:"bytes=2-5"});
+  assert.equal(partial.status,206);
+  assert.equal(partial.headers.get("Content-Range"),"bytes 2-5/10");
+  assert.match(partial.headers.get("Content-Disposition"),/^inline/);
+  assert.equal(await partial.text(),"2345");
+  assert.equal((await req(filePath,"GET",undefined,{...auth(accounts[31]),Range:"bytes=99-"})).status,416);
+  assert.equal((await req(filePath,"GET",undefined,auth(accounts[32]))).status,404);
   assert.equal(
     (
       await req(
@@ -199,6 +212,9 @@ test("real HTTP server authenticates CRM employees in widget, web and iOS and is
   const seed = new DatabaseSync(join(dir, "test.db"));
   const privateChat = randomUUID();
   const privateFile = randomUUID();
+  const personalAccount = randomUUID();
+  seed.prepare("INSERT INTO direct_accounts(id,owner,channel,status,history,external) VALUES(?,?,?,'offline',1,?)")
+    .run(personalAccount, "amo:501:33", "Telegram", "1234");
   seed
     .prepare("INSERT INTO chats VALUES(?,?,?,?,?)")
     .run(
@@ -208,7 +224,7 @@ test("real HTTP server authenticates CRM employees in widget, web and iOS and is
       "amo:501:33",
       JSON.stringify({
         name: "Personal chat",
-        accountId: randomUUID(),
+        accountId: personalAccount,
         remotePeer: "123",
       }),
     );
@@ -266,7 +282,7 @@ test("real HTTP server authenticates CRM employees in widget, web and iOS and is
   assert.equal((await linkChat(31)).status, 404);
   assert.equal((await ok("/api/deal-dialogs","GET",undefined,auth(accounts[33])))[0].id, privateChat);
   assert.equal((await linkChat(33)).status, 200);
-  assert.equal((await ok("/api/state?entity=leads&entityId=456","GET",undefined,auth(accounts[33]))).chats[0].id, privateChat);
+  assert.equal((await ok("/api/state?entity=leads&entityId=456","GET",undefined,auth(accounts[33]))).chats.length, 0);
   assert.equal((await ok("/api/state?entity=leads&entityId=457","GET",undefined,auth(accounts[33]))).chats.length, 0);
   assert.equal((await ok("/api/state?entity=leads&entityId=456","GET",undefined,auth(accounts[31]))).chats.length, 0);
   for (const uid of [31, 32, 33, 34]) {

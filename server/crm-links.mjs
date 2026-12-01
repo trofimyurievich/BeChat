@@ -9,7 +9,7 @@ export function telegramName(value) {
   return /^[a-z][a-z0-9_]{2,31}$/.test(text)?text:"";
 }
 function phone(value){try{return smsCore.normalize(value);}catch{return "";}}
-function chatKeys(row) {
+export function chatKeys(row) {
   const m=JSON.parse(row.meta),p=phone(m.phone||m.smsNumber) ||
     (row.channel==="WhatsApp" && /^\d+(?:(?::\d+)?@s\.whatsapp\.net)?$/.test(m.remotePeer||row.peer)?phone((m.remotePeer||row.peer).split(/[:@]/)[0]):"");
   const tg=row.channel==="Telegram"?telegramName(m.username):"";
@@ -99,6 +99,10 @@ export function crmLinks(db,signal) {
     }
     return byChat;
   }
+  function cardKeys(owner, lead) {
+    return sql("SELECT DISTINCT phone FROM crm_contact_numbers WHERE owner=? AND lead=? UNION SELECT DISTINCT phone FROM crm_search_numbers WHERE owner=? AND lead=?")
+      .all(owner, lead, owner, lead).map(row => row.phone);
+  }
   function unresolvedMaxNumbers(owner,lead,account) {
     const chats=sql("SELECT json_extract(meta,'$.phone') AS number FROM chats WHERE owner=? AND channel='MAX' AND json_extract(meta,'$.accountId')=?").all(owner,account);
     const known=new Set(chats.map(chat=>phone(chat.number)));
@@ -116,5 +120,5 @@ export function crmLinks(db,signal) {
     sql("UPDATE chats SET meta=? WHERE id=?").run(data,row.id);
     reconcile({...row,meta:data});
   }
-  return {card,search,due,reconcile,dealsFor,unresolvedMaxNumbers,verifiedMaxPeer};
+  return {card,search,due,reconcile,dealsFor,cardKeys,unresolvedMaxNumbers,verifiedMaxPeer};
 }

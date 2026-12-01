@@ -38,11 +38,11 @@ async function amoPost(path, data) {
   if (!r.ok) throw Error("amoCRM HTTP " + r.status);
   return r.text();
 }
-async function readEntity(type, id, userId) {
+async function readEntity(type, id, userId, withRelations) {
   if (!id || !env.AMO_TOKEN || !crmOrigin) return null;
   if (!/^[1-9]\d*$/.test(String(id)) || !/^[1-9]\d*$/.test(String(userId)))
     throw Error("Некорректный ID amoCRM");
-  const res = await fetch(crmOrigin + "/api/v4/" + type + "/" + id, {
+  const res = await fetch(crmOrigin + "/api/v4/" + type + "/" + id + (withRelations ? "?with=" + encodeURIComponent(withRelations) : ""), {
     headers: {
       Authorization: "Bearer " + env.AMO_TOKEN,
       "X-Context-User-ID": String(userId),
@@ -50,7 +50,8 @@ async function readEntity(type, id, userId) {
     signal: AbortSignal.timeout(12000),
   });
   if (!res.ok)
-    throw Error("Не удалось открыть запись amoCRM · HTTP " + res.status);
+    throw Object.assign(Error("Не удалось открыть карточку amoCRM"), {http:[403,404].includes(res.status)?404:503});
+  if (res.status === 204) throw Object.assign(Error("Карточка недоступна в amoCRM"), {http:404});
   return res.json();
 }
 function importMessage(chat, m) {

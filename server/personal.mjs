@@ -5,6 +5,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createInterface } from "node:readline";
 
+export const corporateOwner = "bechat:corporate";
 const kinds = ["Telegram", "WhatsApp", "MAX", "ВКонтакте"];
 const worker = fileURLToPath(new URL("../personal/worker.py", import.meta.url));
 function fail(status, message) {
@@ -39,6 +40,7 @@ export function createPersonal(db, onMessage, options = {}) {
   if (!db.prepare("PRAGMA table_info(direct_accounts)").all().some(c => c.name === "history_version"))
     db.exec("ALTER TABLE direct_accounts ADD COLUMN history_version INTEGER NOT NULL DEFAULT 0; UPDATE direct_accounts SET history=1 WHERE status!='removed'");
   db.exec("CREATE TABLE IF NOT EXISTS personal_code_limits (key TEXT PRIMARY KEY, until INTEGER NOT NULL)");
+  db.exec("CREATE TABLE IF NOT EXISTS corporate_members (account TEXT REFERENCES direct_accounts(id), uid TEXT NOT NULL, PRIMARY KEY(account,uid))");
   const row = (id) =>
     db
       .prepare("SELECT * FROM direct_accounts WHERE id=? AND status!='removed'")
@@ -70,7 +72,6 @@ export function createPersonal(db, onMessage, options = {}) {
         id: a?.id,
         label: a?.label || "",
         method: a?.auth_method || "qr",
-        preferQr: channel==="MAX" && a?.status==="failed" && a.auth_method==="phone",
         ready: a?.status === "online",
         status: a?.status || "new",
         description:
@@ -233,9 +234,9 @@ export function createPersonal(db, onMessage, options = {}) {
         const peer = String(event.peer || "");
         if (peer && peer.length <= 150) onMessage({receipt:true,channel:a.channel,accountId:a.id,owner:a.owner,
           peer:a.id+":"+peer,basis:event.basis,position:event.position,remoteId:String(event.remote||"").slice(0,220),status:event.status});
-      } else if (event.type === "presence" && live.online && ["Telegram","MAX"].includes(a.channel)) {
+      } else if (event.type === "presence" && live.online && ["Telegram","MAX","WhatsApp","ВКонтакте"].includes(a.channel)) {
         const peer=String(event.peer||"");
-        if (/^-?\d{1,24}$/.test(peer)) onMessage({
+        if (/^-?\d{1,24}(?:@lid)?$/.test(peer)) onMessage({
           presence:true, channel:a.channel, accountId:a.id, owner:a.owner,
           peer:a.id+":"+peer, kind:event.kind, at:event.at,
         });
@@ -257,6 +258,8 @@ export function createPersonal(db, onMessage, options = {}) {
           event.file.bytes.length <= 11200000
             ? {
                 name: String(event.file.name || "Файл").slice(0, 180),
+                kind: ["photo","video","sticker","gif","audio","music"].includes(event.file.kind)?event.file.kind:"file",
+                mime: String(event.file.mime||"").split(";")[0].toLowerCase(),
                 bytes: Buffer.from(event.file.bytes, "base64"),
               }
             : null;
@@ -269,6 +272,8 @@ export function createPersonal(db, onMessage, options = {}) {
           peer: a.id + ":" + peer,
           name: String(event.name || peer).slice(0, 200),
           text: String(event.text || "").slice(0, 16000),
+          ...(a.channel === "MAX" && typeof event.reply?.remote === "string" && /^-?\d{1,20}$/.test(event.reply.remote)
+            ? { reply: { remote: event.reply.remote, text: String(event.reply.text || "").slice(0,220), author: String(event.reply.author || "").slice(0,120) } } : {}),
           outgoing: !!event.outgoing,
           history: !!event.history,
           at: Number.isFinite(Date.parse(event.at))
@@ -288,8 +293,9 @@ export function createPersonal(db, onMessage, options = {}) {
           CodeRejected: "MAX отклонил введённые коды. Начните новую попытку по номеру.",
           CodeExpired: "Срок действия SMS-кода истёк. Запросите новый код по номеру.",
           NoProfile: "MAX не нашёл зарегистрированный профиль для этого номера. Проверьте номер.",
-          ConfirmationIncomplete: "MAX не завершил вход по номеру. Попробуйте подключиться по QR-коду.",
-          ConfirmationDenied: "MAX отклонил вход по номеру. Выберите вход по QR-коду и отсканируйте его в приложении MAX.",
+          ConfirmationIncomplete: "MAX не завершил вход. Проверьте раздел «Безопасность → Пароль для входа» в активной сессии MAX.",
+          LoginPasswordRequired: "MAX требует пароль для входа. Установите его в активной сессии MAX в разделе «Безопасность» и запросите код снова.",
+          ConfirmationDenied: "MAX отклонил вход по номеру. Проверьте вход по номеру в web.max.ru и настройки пароля в действующей сессии.",
           ApiError: "MAX отклонил запрос подключения. Выбранный способ входа сохранён.",
           RateLimit: "MAX временно ограничил попытки входа. Повторите позже.",
           PasswordAttemptsExceededError: "Мессенджер отклонил пароль двухэтапной проверки.",
@@ -379,7 +385,11 @@ export function createPersonal(db, onMessage, options = {}) {
     if (a.status === "code" && live?.prompt?.digits && value.length!==live.prompt.digits)
       fail(400,"Введите все цифры из SMS");
     set(a.id, "confirming");
-    await request(live, "answer", { answer: value });
+    try { await request(live, "answer", { answer: value }); }
+    catch (error) {
+      if (running.get(a.id) === live && row(a.id)?.status === "confirming") set(a.id, a.status);
+      throw error;
+    }
     return list(owner);
   }
   async function vkCallback(params) {
@@ -427,6 +437,33 @@ export function createPersonal(db, onMessage, options = {}) {
       rmSync(join(directory, id), { recursive: true, force: true });
     return list(owner);
   }
+  function corporateMembers(id) {
+    return db.prepare("SELECT uid FROM corporate_members WHERE account=? ORDER BY uid").all(id).map(entry => entry.uid);
+  }
+  function assignCorporate(id, uids) {
+    const account = row(id);
+    if (account?.owner !== corporateOwner || !account.external) fail(404, "Подключите корпоративный аккаунт.");
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      db.prepare("DELETE FROM corporate_members WHERE account=?").run(id);
+      const add = db.prepare("INSERT INTO corporate_members VALUES(?,?)");
+      for (const uid of uids) add.run(id, uid);
+      db.exec("COMMIT");
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+  function choices(u, corporate = false) {
+    const personal = list(u.login).filter(item => item.ready).map(({ id, channel, label }) => ({ id, channel, label }));
+    if (!corporate) return personal;
+    const shared = db.prepare("SELECT a.id,a.channel,a.label FROM direct_accounts a JOIN corporate_members m ON a.id=m.account WHERE a.owner=? AND a.status='online' AND m.uid=?").all(corporateOwner, String(u.uid));
+    return [...personal, ...shared.map(item => ({ ...item, corporate: true }))];
+  }
+  function permitsCorporate(uid, account) {
+    const a = row(account);
+    return a?.owner === corporateOwner && Boolean(a.external && db.prepare("SELECT 1 FROM corporate_members WHERE uid=? AND account=?").get(String(uid),account));
+  }
   function pick(owner, channel) {
     const a = owned(owner, channel);
     return a?.status === "online" ? a.id : null;
@@ -438,7 +475,7 @@ export function createPersonal(db, onMessage, options = {}) {
     if (!target || target.length > 150) fail(400, "Диалог недоступен");
     return target;
   }
-  async function send(chat, m, file) {
+  async function send(chat, m, file, replyRemote = "") {
     const meta = JSON.parse(chat.meta),
       a = row(meta.accountId),
       live = a && running.get(a.id);
@@ -453,6 +490,7 @@ export function createPersonal(db, onMessage, options = {}) {
         {
           peer: meta.remotePeer,
           text: m.text,
+          ...(a.channel === "MAX" && replyRemote ? { replyTo: replyRemote } : {}),
           file: file
             ? {
                 name: file.name, kind:m.file?.kind, duration:m.file?.duration,
@@ -481,9 +519,32 @@ export function createPersonal(db, onMessage, options = {}) {
     connect,
     answer,
     vkCallback,
+    corporateMembers, assignCorporate, choices, permitsCorporate,
+    hasPersonal(owner, id) { const account = row(id); return Boolean(account?.owner === owner && account.external); },
+    async profile(owner, channel) {
+      const account = owned(owner, channel);
+      if (!account?.external || !running.get(account.id)?.online)
+        fail(409, "Подключите этот профиль, чтобы открыть его данные");
+      const value = await request(running.get(account.id), "own_profile", {}, 12000);
+      const profile = { name: account.label, channel };
+      for (const [field, limit] of Object.entries({ name:160, phone:30, username:100, birthday:32, about:480 })) {
+        if (typeof value?.[field] === "string" && value[field].trim()) profile[field] = value[field].trim().slice(0,limit);
+      }
+      if (typeof value?.photo === "string" && value.photo.length <= 110000 && /^[A-Za-z0-9+/=]+$/.test(value.photo))
+        profile.photo = "data:image/jpeg;base64," + value.photo;
+      return profile;
+    },
     remove,
     pick,
     resolvePeer,
+    recoverTelegramMedia(id,peer,ids) {
+      const live=running.get(id);
+      return live?.online?request(live,"recover_media",{peer,ids},30000):Promise.resolve();
+    },
+    watchPresence(id,peer) {
+      const live=running.get(id);
+      return live?.online?request(live,"presence",{peer},8000):Promise.resolve();
+    },
     identifyMax(id,phone) {return request(running.get(id),"identify_max",{peer:phone},6000);},
     async media(chat, ref) {
       const meta=JSON.parse(chat.meta), a=row(meta.accountId);

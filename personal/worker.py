@@ -27,14 +27,14 @@ def qr(value):
     image.save(data, format="PNG")
     emit("prompt", mode="qr", image=base64.b64encode(data.getvalue()).decode())
 
-def message(peer, remote, name, text, outgoing, when, history=False, attachment=None, media=None):
+def message(peer, remote, name, text, outgoing, when, history=False, attachment=None, media=None, reply=None):
     if peer is None or remote is None or not (text or attachment or media):
         return
     if isinstance(when, (int, float)):
         when = datetime.fromtimestamp(when / (1000 if when > 10**11 else 1), timezone.utc)
     at = when.astimezone(timezone.utc).isoformat() if isinstance(when, datetime) else None
     emit("message", peer=str(peer), remote=str(remote), name=str(name or peer)[:200],
-         text=str(text or "")[:16000], outgoing=bool(outgoing), at=at, history=history, file=attachment, media=media)
+         text=str(text or "")[:16000], outgoing=bool(outgoing), at=at, history=history, file=attachment, media=media, reply=reply)
 
 class Runtime:
     def __init__(self, directory, recent):
@@ -66,20 +66,24 @@ class Runtime:
                 emit("history_error", reason=type(exc).__name__)
                 await asyncio.sleep(35)
 
-    def profile(self, peer, name=None, phone=None, picture=None, username=None, user_id=None):
+    @staticmethod
+    def profile_picture(picture, size=80):
         from PIL import Image, ImageOps
         photo = None
         if picture:
             try:
                 with Image.open(io.BytesIO(picture)) as im:
                     if im.width * im.height <= 20000000:
-                        thumb = ImageOps.fit(im.convert("RGB"), (80, 80))
+                        thumb = ImageOps.fit(im.convert("RGB"), (size, size))
                         data = io.BytesIO()
                         thumb.save(data, format="JPEG", quality=80)
                         photo = base64.b64encode(data.getvalue()).decode()
             except (ValueError, OSError, Image.DecompressionBombError):
                 pass
-        emit("profile", peer=str(peer), name=name, phone=str(phone or ""), photo=photo, **({"username": username} if username is not None else {}),
+        return photo
+
+    def profile(self, peer, name=None, phone=None, picture=None, username=None, user_id=None):
+        emit("profile", peer=str(peer), name=name, phone=str(phone or ""), photo=self.profile_picture(picture), **({"username": username} if username is not None else {}),
              **({"userId": str(user_id)} if user_id is not None else {}))
 
 
@@ -116,12 +120,19 @@ async def run():
                     result = True
                 elif op == "resolve" and worker.active:
                     result = await worker.resolve(data["peer"])
+                elif op == "own_profile" and worker.active:
+                    result = await worker.own_profile()
                 elif op == "identify_max" and worker.active:
                     result = await worker.identify_max(data["peer"])
+                elif op == "recover_media" and worker.active:
+                    result = await worker.recover_media(data["peer"],data["ids"])
+                elif op == "presence" and worker.active:
+                    result = await worker.watch_presence(data["peer"])
                 elif op == "media" and worker.active:
                     result = await worker.media_url(data["peer"],data["messageId"],data["slot"])
                 elif op == "send" and worker.active:
-                    result = await worker.send(data["peer"], data["text"], data.get("file"))
+                    options = {"reply_to": data["replyTo"]} if kind == "MAX" and data.get("replyTo") else {}
+                    result = await worker.send(data["peer"], data["text"], data.get("file"), **options)
                 elif op == "logout":
                     try:
                         await asyncio.wait_for(worker.logout(), 6)

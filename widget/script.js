@@ -217,6 +217,23 @@ define(["jquery"], function ($) {
         }
       }
       const originFrame=[...frames].find(el=>el.isConnected && el.contentWindow===event.source && event.origin===new URL(el.src).origin);
+      if(originFrame && message?.type==="bechat:crm:lead-names" && Array.isArray(message.ids)){
+        const ids=[...new Set(message.ids)].filter(id=>/^[1-9]\d{0,15}$/.test(id)).slice(0,30);
+        const source=event.source, destination=event.origin;
+        void (async()=>{
+          const names={};
+          for(let i=0;i<ids.length;i+=4){
+            await Promise.all(ids.slice(i,i+4).map(async id=>{
+              try {
+                const lead=await crmGet("/api/v4/leads/"+id);
+                if(String(lead.id)===id && typeof lead.name==="string")names[id]=lead.name.slice(0,240);
+              } catch {}
+            }));
+          }
+          if(originFrame.isConnected)source.postMessage({type:"bechat:crm:lead-names:result",names},destination);
+        })();
+        return;
+      }
       if (originFrame===feed && originFrame && message?.type==="bechat:crm:find") {
         const source=event.source,dest=event.origin,key=message.key||message.phone;
         if(!/^(?:\+[1-9]\d{6,14}|tg:[a-z][a-z0-9_]{2,31}|(?:maxid|tgid):[1-9]\d{0,18})$/.test(key||""))return;
@@ -459,7 +476,7 @@ define(["jquery"], function ($) {
         feed.remove();
         feed = null;
       }
-      if (panel && location.pathname!==panelPath) leave();
+      if (panel && !panelPath?.startsWith(location.pathname+"#")) leave();
       if (feed) { requestPhotos(); putPhotos(); if(history.length)scheduleHistory(); }
       if (!parent || feed || !source(true)) return;
       contactSignature="";refreshedAt=0;cachedCard=null;lastContacts=[];photosById.clear();
@@ -493,16 +510,19 @@ define(["jquery"], function ($) {
       panel.style.top=top+"px";
       panel.style.left=(innerWidth-edge>=510 ? Math.max(0,edge) : 0)+"px";
     }
-    function show(target) {
+    function show(target, value) {
       const settings=target==="settings";
-      if (panel && panelPath===location.pathname) {
+      const phone=target==="phone" ? normalized(value) : "";
+      if (target === "phone" && (!/^\+[1-9]\d{6,14}$/.test(phone) || !location.pathname.startsWith("/leads/detail/"))) return;
+      const contextKey=location.pathname+"#"+phone;
+      if (panel && panelPath===contextKey) {
         const frame=panel.querySelector("iframe");
         if(settings)frame.contentWindow.postMessage({type:"bechat:panel:settings"},new URL(frame.src).origin);
         frame.focus();return;
       }
       leave();
       opener=document.activeElement;
-      panelPath=location.pathname;
+      panelPath=contextKey;
       panel=document.createElement("section");
       panel.id="bechat-panel";
       panel.setAttribute("aria-label","Переписка BeChat");
@@ -513,6 +533,7 @@ define(["jquery"], function ($) {
       close.addEventListener("click",leave);
       const content=frame(true)[0];
       if(settings){const url=new URL(content.src);url.searchParams.set("open","settings");content.src=url.href;}
+      if(phone){const url=new URL(content.src);url.searchParams.set("phone",phone);content.src=url.href;}
       content.style.cssText+=";grid-row:1;grid-column:1;min-width:0;display:block;box-sizing:border-box";
       panel.append(content,close);
       document.body.append(panel);
@@ -539,6 +560,8 @@ define(["jquery"], function ($) {
       },
       init: function () {
         widgetStyles();dressCaption();
+        if (location.pathname.startsWith("/leads/detail/") && typeof self.add_action === "function")
+          self.add_action("phone", data => show("phone", data?.value));
         $(document).off("change"+ns,".js-card-fields :input").on("change"+ns,".js-card-fields :input",invalidateCard);
         window.addEventListener("message", onIdentity);
         if (location.pathname.startsWith("/leads/detail/")) {

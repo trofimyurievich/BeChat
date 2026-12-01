@@ -83,8 +83,35 @@ async function openPersonalAccounts() {
           chIcon(a.channel),
         ),
       )
-      .join("") + settingsNav(),
+      .join("") + actionRow("profiles", "Мои профили", "Фото и данные подключённых мессенджеров", "chat") + settingsNav(),
   );
+}
+let profileRequest = 0;
+async function openMessengerProfiles(channel = "") {
+  const run = ++profileRequest;
+  const rows = await api("accounts");
+  if (run !== profileRequest) return;
+  const selected = rows.find(row => row.channel === channel) || rows.find(row => row.ready) || rows[0];
+  const controls = '<nav class="profile-channel-nav" aria-label="Мессенджеры">' + rows.map(row =>
+    '<button type="button" class="actionlink" data-setting="profile:'+esc(row.channel)+'" aria-pressed="'+(row.channel === selected.channel)+'">'+
+    icon(chIcon(row.channel))+" "+esc(row.channel)+'</button>').join("")+"</nav>";
+  const draw = (body) => modal("Мой профиль", controls+'<section class="messenger-profile">'+body+'</section>'+settingsNav(),"messenger-profile");
+  const state = accountsLabel => '<div class="profile-banner"><strong>'+esc(selected.channel)+'</strong><p role="status">'+esc(accountsLabel)+'</p></div>';
+  if (!selected.ready) return draw(state(selected.description) + actionRow("account:"+selected.channel, "Открыть подключение", "", chIcon(selected.channel)));
+  draw(state("Загружаем профиль…"));
+  try {
+    const data = await api("account-profile?" + new URLSearchParams({channel:selected.channel}));
+    if (run !== profileRequest || activeModal !== "messenger-profile") return;
+    const picture = data.photo ? '<img class="profile-image" src="'+esc(data.photo)+'" width="92" height="92" alt="">' :
+      '<span class="profile-image profile-placeholder">'+icon(chIcon(selected.channel))+'</span>';
+    const details = [[data.phone, "Телефон"], [data.username && "@"+data.username, "Имя пользователя"],
+      [data.birthday, "День рождения"], [data.about, "О себе"]].filter(([value]) => value);
+    draw('<div class="profile-banner">'+picture+'<h3>'+esc(data.name)+'</h3><span>'+icon(chIcon(selected.channel))+
+      ' '+esc(selected.channel)+' · Подключён</span></div><dl>'+details.map(([value, name]) =>
+      '<div><dt>'+esc(name)+'</dt><dd>'+esc(value)+'</dd></div>').join("")+'</dl>');
+  } catch (error) {
+    if (run === profileRequest && activeModal === "messenger-profile") draw(state(error.message));
+  }
 }
 const pairingHints = {
   Telegram:
@@ -202,14 +229,14 @@ async function openAccount(channel, update = false) {
   }
   const method = $("#modalbody select[name=method]");
   if (method) {
-    method.value=a.method==="phone" && !a.preferQr?"phone":"qr";
+    method.value=a.method==="phone" || a.status==="new"?"phone":"qr";
     method.onchange = () => {
     const phone = $("#modalbody input[name=phone]");
     const usePhone = method.value === "phone";
     phone.disabled = !usePhone;
     phone.required = usePhone;
     $("#pair-phone-wrap").style.display = usePhone ? "" : "none";
-    $("#modalbody .pair-form > p").textContent=usePhone ? "Введите номер, к которому привязан профиль MAX. Затем введите код из SMS." : pairingHints[channel];
+    $("#modalbody .pair-form > p").textContent=usePhone ? "Введите номер профиля. Код может прийти в MAX, по SMS или звонком. Для действующей сессии MAX может попросить установить пароль для входа." : pairingHints[channel];
     if (usePhone && document.activeElement===method) phone.focus();
     };
     method.onchange();
@@ -251,6 +278,7 @@ document.addEventListener("click", (e) => {
       return openPersonalAccounts();
     }
     if (op === "my-polls") return showMyPolls();
+    if (op === "profiles" || op === "profile") return openMessengerProfiles(channel);
     if (op === "account") return openAccount(channel);
     if (op === "disconnect") {
       const a = (await api("accounts")).find((x) => x.channel === channel);

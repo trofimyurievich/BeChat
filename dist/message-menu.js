@@ -223,7 +223,7 @@ window.beChatMessageMenu = (() => {
               let blob;
               {
                 const res = await fetch(
-                  "/api/files/" + encodeURIComponent(f.id),
+                  scopedPath("/api/files/" + encodeURIComponent(f.id)),
                   { headers: { Authorization: "Bearer " + token } },
                 );
                 if (!res.ok) throw Error("Не удалось получить вложение");
@@ -275,7 +275,7 @@ window.beChatMessageMenu = (() => {
       }
       if (action === "reply") {
         note = false;
-        reply = preview(m).slice(0, 220);
+        reply = replyDraft(m);
         renderCompose();
         $("#draft")?.focus();
       }

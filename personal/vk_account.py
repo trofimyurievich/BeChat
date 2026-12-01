@@ -11,8 +11,32 @@ from aiohttp import ClientSession, ClientTimeout
 from cryptography.fernet import Fernet
 from worker import Runtime, emit, message
 from attachments import MAX_SIZE, VK_DOMAINS, allowed, read_document
+from clients import image_bytes
 
 class VK(Runtime):
+    async def own_profile(self):
+        me = (await self.api("users.get", fields="photo_200,screen_name,about,bdate"))[0]
+        picture = None
+        try:
+            if me.get("photo_200"):
+                picture = await image_bytes(me["photo_200"], VK_DOMAINS)
+        except Exception:
+            pass
+        return {"name": " ".join(filter(None, (me.get("first_name"), me.get("last_name")))),
+                "username": me.get("screen_name"), "about": me.get("about"),
+                "birthday": me.get("bdate"), "photo": self.profile_picture(picture, 192)}
+
+    async def watch_presence(self, peer):
+        users = await self.api("users.get",user_ids=peer,fields="online,last_seen")
+        if not users or str(users[0].get("id")) != peer:
+            return
+        user=users[0]
+        if user.get("online"):
+            emit("presence",peer=peer,kind="online",at=int(time.time())+90)
+        else:
+            last_seen=(user.get("last_seen") or {}).get("time")
+            emit("presence",peer=peer,kind="offline" if last_seen else "hidden",at=last_seen)
+
     async def start(self):
         self.http = ClientSession(timeout=ClientTimeout(total=25))
         self.app = os.environ["VK_APP_ID"]

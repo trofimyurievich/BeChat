@@ -31,7 +31,7 @@ const BeChatMedia = (() => {
         if(!res.ok) throw Error(value.error||"Не удалось загрузить вложение");
         message.upload={...value,kind:message.kind==="voice"?"audio":message.kind};
       }
-      await api("chats/"+encodeURIComponent(message.chat)+"/messages","POST",{id:message.id,file:message.upload,text:message.caption||"",quote:message.quote||""});
+      await api("chats/"+encodeURIComponent(message.chat)+"/messages","POST",{id:message.id,file:message.upload,text:message.caption||"",...replyFields(message.quote)});
       if(active===message.chat && reply===message.quote) reply=null;
     } finally {sendingMedia=false;}
   }

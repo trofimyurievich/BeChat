@@ -24,6 +24,17 @@ const esc = (s) =>
       ],
   );
 const ctx = new URLSearchParams(location.search);
+const dealMode = ["leads","contacts"].includes(ctx.get("entity")) && /^[1-9]\d{0,15}$/.test(ctx.get("entityId") || "");
+function dealParams() {
+  if (!dealMode) return {};
+  const phone = ctx.get("phone");
+  return {entity:ctx.get("entity"), entityId:ctx.get("entityId"), ...(phone ? {phone} : {})};
+}
+function scopedPath(path) {
+  if (!dealMode) return path;
+  const params = new URLSearchParams(dealParams());
+  return path + (path.includes("?") ? "&" : "?") + params;
+}
 const sid = () =>
   crypto.randomUUID?.() ||
   String(Date.now()) + Math.random().toString(36).slice(2);
@@ -86,6 +97,51 @@ function form(action, body, label = "Сохранить") {
   return `<form data-form="${action}">${body}<button class="primary" type="submit">${label}</button></form>`;
 }
 const photos = new Map();
+let threadChat="";
+const threadItems=new WeakMap();
+const stableThreadMarkup=value=>value.replace(/(\?download=)[A-Za-z0-9_.-]+/g,"$1");
+function paintThread(element, chatId, html) {
+  const template=document.createElement("template");
+  template.innerHTML=html;
+  if(threadChat!==chatId){
+    threadChat=chatId;
+    element.replaceChildren(...template.content.children);
+    for(const node of element.children)threadItems.set(node,stableThreadMarkup(node.outerHTML));
+    return true;
+  }
+  const current=new Map([...element.children].map((node,index)=>[node.dataset.mid||("#"+index+":"+node.className),node]));
+  let cursor=element.firstElementChild, changed=false;
+  [...template.content.children].forEach((incoming,index)=>{
+    const key=incoming.dataset.mid||("#"+index+":"+incoming.className);
+    const existing=current.get(key);
+    const fingerprint=stableThreadMarkup(incoming.outerHTML);
+    const same=existing && threadItems.get(existing)===fingerprint;
+    const node=same?existing:incoming;
+    if(same){
+      const oldLinks=existing.querySelectorAll("a[href*='?download=']");
+      incoming.querySelectorAll("a[href*='?download=']").forEach((link,i)=>{
+        if(oldLinks[i]?.getAttribute("href")!==link.getAttribute("href"))oldLinks[i]?.setAttribute("href",link.getAttribute("href"));
+      });
+      const videos=existing.querySelectorAll("video.chat-video");
+      incoming.querySelectorAll("video.chat-video").forEach((video,i)=>{
+        const player=videos[i],src=video.getAttribute("src");
+        if(!player || !src)return;
+        player.dataset.latestSrc=src;
+        if(player.error && src!==player.getAttribute("src"))player.src=src;
+      });
+    } else {
+      threadItems.set(node,fingerprint);
+      if(existing && existing===cursor)cursor=cursor.nextElementSibling;
+      existing?.remove();
+      changed=true;
+    }
+    if(node!==cursor){element.insertBefore(node,cursor);changed=true;}
+    cursor=node.nextElementSibling;
+    current.delete(key);
+  });
+  for(const stale of current.values()){stale.remove();changed=true;}
+  return changed;
+}
 const thumbnails=new Map();
 const thumbnailObserver=new IntersectionObserver(entries=>{
   for(const entry of entries) {
@@ -98,18 +154,21 @@ const thumbnailObserver=new IntersectionObserver(entries=>{
       if(src){img.onerror=()=>img.parentElement?.classList.add("unavailable");img.src=src;}
       else img.parentElement?.classList.add("unavailable");
     });
-    if(thumbnails.size>100) {const key=thumbnails.keys().next().value;thumbnails.get(key).then(src=>URL.revokeObjectURL(src));thumbnails.delete(key);}
+    if(thumbnails.size>100){
+      const displayed=new Set([...document.querySelectorAll("img[data-photo][src]")].map(node=>node.dataset.photo));
+      const key=[...thumbnails.keys()].find(key=>key!==fid && !displayed.has(key));
+      if(key){thumbnails.get(key).then(src=>URL.revokeObjectURL(src));thumbnails.delete(key);}
+    }
   }
 });
 
 function paintPhotos() {
-  thumbnailObserver.disconnect();
-  for(const img of document.querySelectorAll("img[data-photo]")) thumbnailObserver.observe(img);
+  for(const img of document.querySelectorAll("img[data-photo]:not([src])")) thumbnailObserver.observe(img);
   for (const node of document.querySelectorAll("img[data-avatar]")) {
     const chat = state.chats.find(x=>x.id===node.dataset.avatar);
     if (!chat?.avatarVersion || !token) continue;
     const key=chat.id+":"+chat.avatarVersion;
-    if (!photos.has(key)) photos.set(key,fetch("/api/avatar/"+encodeURIComponent(chat.id),{headers:{Authorization:"Bearer "+token}})
+    if (!photos.has(key)) photos.set(key,fetch(scopedPath("/api/avatar/"+encodeURIComponent(chat.id)),{headers:{Authorization:"Bearer "+token}})
       .then(r=>{if(!r.ok) throw Error(); return r.blob();}).then(blob=>URL.createObjectURL(blob))
       .catch(()=>{photos.delete(key); return "";}));
     photos.get(key).then(src=>{if(src && node.isConnected){node.src=src;node.hidden=false;}});
@@ -149,7 +208,7 @@ async function api(path, method = "GET", data) {
     throw Error("Требуется вход через amoCRM");
   }
   const requestToken=token;
-  const res = await fetch("/api/" + path, {
+  const res = await fetch(scopedPath("/api/" + path), {
     method,
     headers: {
       "Content-Type": "application/json",
@@ -173,8 +232,6 @@ let refreshGeneration = 0, historyLimit = 100, knownRevision = "";
 async function refresh() {
   const generation = ++refreshGeneration;
   const params = new URLSearchParams({view:dealFeedMode?"feed":"inbox",active,limit:String(historyLimit)});
-  if (ctx.get("entity")==="leads") params.set("lead",ctx.get("entityId"));
-  if (dealFeedMode) { params.set("entity","leads"); params.set("entityId",ctx.get("entityId")); }
   if (dealFeedMode && feedParams.get("timeline")==="1") params.set("timeline","1");
   if (query.trim()) params.set("q",query.trim());
   const s = await api("state?"+params);
@@ -192,7 +249,7 @@ async function refresh() {
   serverChannels = s.channels;
   crm = s.crm;
   crmOrigin = s.crmOrigin || "";
-  state = { chats: s.chats, templates: s.templates, sharedSms: s.sharedSms };
+  state = { chats: s.chats, templates: s.templates, sharedSms: s.sharedSms, options:s.options || [] };
   if (!c()) active = s.selected || state.chats[0]?.id || "";
 }
 async function patch(fields) {
@@ -219,8 +276,8 @@ function renderRail() {
 function renderList() {
   const counts = state.chats.filter((x) => !x.archived),
     titles = { inbox: "Входящие", pinned: "Закреплённые", archive: "Архив" };
-  $("#listtitle").textContent = titles[folder];
-  $("#crumb").textContent = titles[folder];
+  $("#listtitle").textContent = dealMode ? "Диалоги сделки" : titles[folder];
+  $("#crumb").textContent = dealMode ? "Сделка amoCRM" : titles[folder];
   $("#tabs").innerHTML = [
     ["all", "Все", counts.length],
     ["unanswered", "Без ответа", counts.filter((x) => x.unanswered).length],
@@ -263,7 +320,21 @@ function renderList() {
             .join("")
       : "";
   };
-  const assistant = folder==="archive" ? "" : '<button class="chatrow feedback-entry" data-act="feedback"><span class="avatar">'+icon("chat")+'</span><span class="rowtext"><span class="rowhead"><b>Обратная связь BeChat</b>'+icon("pin")+'</span><span class="rowdesc">Сообщить об ошибке или предложить идею</span></span></button>';
+  const assistant = '<button class="chatrow feedback-entry" data-act="feedback"><span class="avatar">'+icon("chat")+'</span><span class="rowtext"><span class="rowhead"><b>Обратная связь BeChat</b>'+icon("pin")+'</span><span class="rowdesc">Сообщить об ошибке или предложить идею</span></span></button>';
+  if (dealMode) {
+    const options = (state.options || []).flatMap((a, index) => a.recipients.map((r, recipient) => {
+      if (state.chats.some(chat => (chat.accountId || "sms") === a.id &&
+          (chat.phone === r.address || (r.key.startsWith("tg:") && String(chat.username || "").toLowerCase() === r.key.slice(3))))) return "";
+      return '<button class="chatrow deal-start" type="button" data-option="'+index+'" data-recipient="'+recipient+'"><span class="avatar">' +
+        icon(chIcon(a.channel))+'</span><span class="rowtext"><span class="rowhead"><b>'+esc(a.channel+(a.corporate ? " · общий" : ""))+
+        '</b></span><span class="rowdesc">'+esc(r.address)+(a.label ? " · "+esc(a.label) : "")+'</span></span></button>';
+    })).join("");
+    $("#tabs").innerHTML = "";
+    $("#chatlist").innerHTML = (list(true,"Закреплённые") + list(false,"Переписка") +
+      (options ? '<div class="sectioncap">Начать переписку</div>'+options : "")) ||
+      '<p class="quickempty">Для этой карточки пока нет доступного канала. Проверьте контакты и подключения.</p>';
+    return;
+  }
   $("#chatlist").innerHTML =
     assistant + list(true, "Закреплённые") +
       list(false, folder === "archive" ? "В архиве" : "Все диалоги") ||
@@ -273,22 +344,28 @@ function messageFiles(m) {
   return m.files?.length ? m.files : m.file ? [m.file] : [];
 }
 function isPicture(file) {
-  return ["photo","sticker","gif"].includes(file.kind) ||
+  return (["photo","sticker","gif"].includes(file.kind) && !/^video\//.test(file.mime||"") && !/\.tgs$/i.test(file.name)) ||
     ((!file.kind || file.kind==="file") && /\.(?:jpe?g|png|webp|gif)$/i.test(file.name));
 }
 function saveControl(file) {
   const label="Скачать "+esc(file.name);
-  return file.download ? '<a class="icon file-download" href="'+esc(file.download)+'" download="'+esc(file.name)+'" title="'+label+'" aria-label="'+label+'">'+icon("download")+'</a>' :
-    '<button class="icon file-download" data-download="'+esc(file.id)+'" title="'+label+'" aria-label="'+label+'">'+icon("download")+'</button>';
+  return '<button type="button" class="icon file-download" data-download="'+esc(file.id)+'" title="'+label+'" aria-label="'+label+'">'+icon("download")+'</button>';
 }
 function fileHtml(m) {
-  const files=messageFiles(m), pictures=files.filter(isPicture);
+  const files=messageFiles(m);
+  const isVideo=file=>file.kind==="video" || /^(video\/mp4|video\/webm)$/.test(file.mime||"");
+  const pictures=files.filter(file=>isPicture(file)||isVideo(file));
   const media=pictures.map(file=>{
+    if(isVideo(file)){
+      const loop=file.kind==="gif"||file.kind==="sticker";
+      const source=file.download?' src="'+esc(file.download+"&inline=1")+'"':"";
+      return '<div class="picture-tile"><video class="chat-video" playsinline preload="'+(loop?"none":"metadata")+'" '+(loop?"muted loop controls":"controls")+source+' aria-label="'+esc(file.name)+'"></video>'+saveControl(file)+'</div>';
+    }
     const label=file.kind==="gif"?"Открыть GIF":file.kind==="sticker"?"Открыть стикер":"Открыть фотографию";
     return '<div class="picture-tile"><button type="button" class="picture-open" data-file="'+esc(file.id)+'" aria-label="'+label+'">'+
       '<img class="bechat-photo" data-photo="'+esc(file.id)+'" alt="'+esc(file.name)+'"><span class="picture-fallback">'+icon("file")+label+'</span></button>'+saveControl(file)+'</div>';
   }).join("");
-  const documents=files.filter(f=>!isPicture(f)).map(f=>{
+  const documents=files.filter(f=>!pictures.includes(f)).map(f=>{
     if(BeChatVoice.isVoice(f)) return BeChatVoice.markup(f,m.side==="in");
     const kind=["video","audio","music"].includes(f.kind)?f.kind:previewType(f);
     const label=({video:"Видео",audio:"Голосовое",music:"Музыка"})[kind] || (kind || f.name.split(".").at(-1)).toUpperCase();
@@ -318,7 +395,7 @@ function threadHtml(x) {
           prior = d;
           sep = `<div class="day">${d === dayKey(Date.now()) ? "Сегодня, " : ""}${date(m.at)}</div>`;
         }
-        return `${sep}<div class="msg ${esc(m.side)}" data-mid="${esc(m.id)}"><div tabindex="0" aria-haspopup="dialog" class="bubble ${messageFiles(m).some(isPicture) ? "filebubble picture-bubble" : m.file ? "filebubble" : ""} ${searchTerm && m.text.toLowerCase().includes(searchTerm.toLowerCase()) ? "hit" : ""}">${m.side === "note" ? "<small>Внутренняя заметка</small><br>" : ""}${m.quote ? `<div class="replyquote">${esc(m.quote)}</div>` : ""}${messageContent(m)}${m.reaction ? `<button type="button" class="message-reaction" title="Реакция в BeChat" aria-label="Снять реакцию ${esc(m.reaction)}">${esc(m.reaction)}</button>` : ""}<span class="meta">${x.channel === "SMS" && m.side === "out" ? esc(BeChatSms.labels[m.status] || m.status) + " · " : ""}${m.edited ? "изменено · " : ""}${time(m.at)} ${m.side === "out" ? (deliveryLabel[m.status] && x.channel !== "SMS" ? '<span class="delivery-state '+esc(m.status)+'">'+deliveryLabel[m.status]+'</span>' : "") + icon(m.status === "read" || m.status === "delivered" ? "checks" : ["sending", "queued", "scheduled", "unknown", "demo"].includes(m.status) ? "clock" : ["failed", "cancelled", "expired"].includes(m.status) ? "close" : "check") : ""}${x.channel !== "SMS" && ["failed", "unknown", "sending"].includes(m.status) ? { failed: "Ошибка", unknown: "Статус уточняется", sending: "Отправляется" }[m.status] : ""}</span></div></div>`;
+        return `${sep}<div class="msg ${esc(m.side)}" data-mid="${esc(m.id)}"><div tabindex="0" aria-haspopup="dialog" class="bubble ${messageFiles(m).some(isPicture) ? "filebubble picture-bubble" : m.file ? "filebubble" : ""} ${searchTerm && m.text.toLowerCase().includes(searchTerm.toLowerCase()) ? "hit" : ""}">${m.side === "note" ? "<small>Внутренняя заметка</small><br>" : ""}${m.quote ? `<div class="replyquote">${m.quoteAuthor ? '<strong>'+esc(m.quoteAuthor)+'</strong>' : ""}${esc(m.quote)}</div>` : ""}${messageContent(m)}${m.reaction ? `<button type="button" class="message-reaction" title="Реакция в BeChat" aria-label="Снять реакцию ${esc(m.reaction)}">${esc(m.reaction)}</button>` : ""}<span class="meta">${x.channel === "SMS" && m.side === "out" ? esc(BeChatSms.labels[m.status] || m.status) + " · " : ""}${m.edited ? "изменено · " : ""}${time(m.at)} ${m.side === "out" ? (deliveryLabel[m.status] && x.channel !== "SMS" ? '<span class="delivery-state '+esc(m.status)+'">'+deliveryLabel[m.status]+'</span>' : "") + icon(m.status === "read" || m.status === "delivered" ? "checks" : ["sending", "queued", "scheduled", "unknown", "demo"].includes(m.status) ? "clock" : ["failed", "cancelled", "expired"].includes(m.status) ? "close" : "check") : ""}${x.channel !== "SMS" && ["failed", "unknown", "sending"].includes(m.status) ? { failed: "Ошибка", unknown: "Статус уточняется", sending: "Отправляется" }[m.status] : ""}</span></div></div>`;
       })
       .join("") || '<p class="quickempty">Здесь появятся сообщения диалога</p>'
   );
@@ -328,7 +405,12 @@ function refreshPresence() {
   clearTimeout(presenceTimer);
   const label=$("#chat-presence");
   const presence=c()?.presence;
-  if(!label || !presence)return;
+  if(!label)return;
+  if(!presence){
+    label.textContent=c()?.channel==="SMS"?"":"Статус недоступен";
+    label.hidden=!label.textContent;
+    return;
+  }
   const now=Date.now(), at=presence.at*1000;
   const online=presence.kind==="online" && at>now;
   let value={
@@ -351,8 +433,8 @@ function refreshPresence() {
     }
     presenceTimer=setTimeout(refreshPresence,60000);
   }
-  label.textContent=value;
-  label.hidden=!value;
+  label.textContent=value||"Статус недоступен";
+  label.hidden=false;
   label.classList.toggle("online",online);
 }
 function renderHead() {
@@ -372,19 +454,33 @@ function renderCompose() {
   if (BeChatMedia.preserve(active,note) || BeChatAttachments.preserve(active,note)) return;
   const draft = draftBag()[active] || "";
   $("#composer").innerHTML =
-    `<div class="composewrap"><div class="composeactions"><button class="actionlink ${!note ? "sel" : ""}" data-act="message">${icon("chat")}Сообщение</button><button class="actionlink ${note ? "sel" : ""}" data-act="note">${icon("lock")}Заметка</button><button class="actionlink last" data-act="templates">${icon("bolt")}Шаблоны</button></div>${attachment || reply ? `<div class="attached">${icon(attachment ? "attach" : "reply")}${esc(attachment?.name || reply)}${btn("clearattach", "close", "Убрать")}</div>` : ""}<div class="composebox">${c().channel === "SMS" && !note ? btn("sms-time", "clock", "Запланировать SMS") : btn("attach", "attach", "Прикрепить файл")}<textarea id="draft" aria-label="Текст сообщения" placeholder="${note ? "Заметка для коллег…" : "Написать сообщение…"}" maxlength="4000">${esc(draft)}</textarea>${btn("emoji", "smile", "Эмодзи")}${btn("send", "send", note ? "Сохранить заметку" : "Отправить", "icon send")}</div>${c().channel === "SMS" && !note ? '<div class="sms-meter" id="sms-meter"></div>' : ""}</div>`;
+    `<div class="composewrap"><div class="composeactions"><button class="actionlink ${!note ? "sel" : ""}" data-act="message">${icon("chat")}Сообщение</button><button class="actionlink ${note ? "sel" : ""}" data-act="note">${icon("lock")}Заметка</button><button class="actionlink last" data-act="templates">${icon("bolt")}Шаблоны</button></div>${attachment || reply ? `<div class="attached">${icon(attachment ? "attach" : "reply")}${esc(attachment?.name || reply?.text)}${btn("clearattach", "close", "Убрать")}</div>` : ""}<div class="composebox">${c().channel === "SMS" && !note ? btn("sms-time", "clock", "Запланировать SMS") : btn("attach", "attach", "Прикрепить файл")}<textarea id="draft" aria-label="Текст сообщения" placeholder="${note ? "Заметка для коллег…" : "Написать сообщение…"}" maxlength="4000">${esc(draft)}</textarea>${btn("emoji", "smile", "Эмодзи")}${btn("send", "send", note ? "Сохранить заметку" : "Отправить", "icon send")}</div>${c().channel === "SMS" && !note ? '<div class="sms-meter" id="sms-meter"></div>' : ""}</div>`;
   const clip = $('#composer [data-act="attach"]');
   if (clip) { clip.setAttribute("aria-haspopup","menu"); clip.setAttribute("aria-expanded","false"); }
   BeChatMedia.mount();
   updateSmsMeter();
 }
+const knownDealTitles=new Map(), requestedDealTitles=new Set();
+window.addEventListener("message",event=>{
+  if(event.source!==parent || event.origin!==window.BECHAT_CONFIG?.crmOrigin ||
+      event.data?.type!=="bechat:crm:lead-names:result")return;
+  for(const [id,name] of Object.entries(event.data.names||{}))
+    if(requestedDealTitles.has(id) && typeof name==="string" && name.trim())knownDealTitles.set(id,name.slice(0,240));
+  if(detailsOpen && !feedbackOpen)renderDetails();
+});
 function dealCards(chat) {
   const current=ctx.get("entity")==="leads"?ctx.get("entityId"):null;
   const ids=[...new Set([...(chat.linkedLeads||[]),chat.leadId].filter(id=>/^[1-9]\d{0,15}$/.test(String(id))).map(String))];
   if(!ids.length) return '<small class="deal-empty">По данным контакта пока нет совпадения в amoCRM.</small>';
   ids.sort((a,b)=>Number(b===current)-Number(a===current));
+  const unresolved=ids.filter(id=>!requestedDealTitles.has(id) && !chat.linkedLeadNames?.[id]).slice(0,30);
+  if(embeddedCRM && window.BECHAT_CONFIG?.crmOrigin && unresolved.length){
+    for(const id of unresolved)requestedDealTitles.add(id);
+    parent.postMessage({type:"bechat:crm:lead-names",ids:unresolved},window.BECHAT_CONFIG.crmOrigin);
+  }
   return ids.map(id=>{
-    const title=String(chat.leadId)===id && chat.deal ? chat.deal : "Сделка №"+id;
+    const title=knownDealTitles.get(id)||chat.linkedLeadNames?.[id]||
+      (String(chat.leadId)===id && chat.deal ? chat.deal : "Сделка №"+id);
     return crmOrigin ? '<a class="dealbox" href="'+esc(crmOrigin)+'/leads/detail/'+id+'" target="_blank" rel="noopener"><strong>'+esc(title)+'</strong><span class="dealfoot">Открыть в amoCRM '+icon("external")+'</span></a>' : '<div class="dealbox"><strong>'+esc(title)+'</strong></div>';
   }).join("");
 }
@@ -424,6 +520,7 @@ function render(scroll = true) {
   if (dealFeedMode) { renderDealFeed(); return; }
   renderRail();
   renderList();
+  if(feedbackOpen)return;
   renderHead();
   document.querySelector(".pinbar")?.remove();
   const pm = c()?.messages.find((m) => m.id === c()?.pinMessage);
@@ -434,19 +531,25 @@ function render(scroll = true) {
     );
   const el = $("#thread"),
     pos = el.scrollTop;
-  el.innerHTML = c()
-    ? threadHtml(c())
-    : '<p class="quickempty">Выберите диалог или начните новый</p>';
+  const changed=paintThread(el,active,c()?threadHtml(c()):'<p class="quickempty">Выберите диалог или начните новый</p>');
   renderCompose();
   renderDetails();
-  if (scroll) el.scrollTop = el.scrollHeight;
-  else el.scrollTop = pos;
-  BeChatVoice.mount();
+  if(changed){
+    el.scrollTop=scroll?el.scrollHeight:pos;
+    BeChatVoice.mount();
+  }
   window.beChatMessageMenu?.sync();
   syncMotion();
   paintPhotos();
 }
+function replyDraft(message) {
+  return { id: message.id, text: (message.text || message.file?.name || "Вложение").slice(0, 220) };
+}
+function replyFields(draft) {
+  return draft ? { quote: draft.text, replyTo: draft.id } : {};
+}
 function openChat(id) {
+  feedbackOpen=false;
   BeChatAttachments.close();
   BeChatMedia.cancel();
   if(active!==id)BeChatVoice.stop();
@@ -501,7 +604,7 @@ function templateForm(id) {
 
 async function attachmentBlob(file, signal) {
   {
-    const response = await fetch("/api/files/" + encodeURIComponent(file.id), {
+    const response = await fetch(scopedPath("/api/files/" + encodeURIComponent(file.id)), {
       headers: { Authorization: "Bearer " + token },
       signal,
     });
@@ -560,13 +663,13 @@ async function send() {
     id: attempt.id,
     side: isNote ? "note" : "out",
     text: txt,
-    quote: q || "",
+    ...replyFields(q),
     at: new Date().toISOString(),
     status: "sent",
     ...(x.channel === "SMS" && !isNote
       ? {
           status: "queued",
-          sms: BeChatSms.measure(q ? "❝ " + q + "\n\n" + txt : txt),
+          sms: BeChatSms.measure(q ? "❝ " + q.text + "\n\n" + txt : txt),
           smsAt: smsSchedule[active] || undefined,
         }
       : {}),
@@ -608,20 +711,35 @@ async function send() {
     if ($("#draft")) $("#draft").disabled = false;
   }
 }
+let feedbackOpen=false, feedbackSequence=0;
 async function showFeedback(kind="") {
-  modal("Обратная связь BeChat",'<p class="minor">Загружаем историю…</p>',"feedback");
+  feedbackOpen=true;
+  const sequence=++feedbackSequence;
+  BeChatAttachments.close();
+  BeChatMedia.cancel();
+  BeChatVoice.stop();
+  document.body.classList.add("chat-open");
+  document.querySelector(".pinbar")?.remove();
+  document.querySelector(".threadsearch")?.remove();
+  $("#details").className="details closed";
+  $("#chathead").innerHTML=btn("feedback-back","back","К диалогам","icon mobileback")+
+    '<span class="idbutton"><span class="avatar">'+icon("chat")+'</span><span><strong>Обратная связь BeChat</strong><span class="chantext">Бот</span></span></span>';
+  const el=$("#thread");
+  paintThread(el,"feedback",'<p class="quickempty">Загружаем историю…</p>');
+  $("#composer").innerHTML="";
   const {items}=await api("feedback");
-  if(activeModal!=="feedback")return;
+  if(!feedbackOpen || sequence!==feedbackSequence)return;
   const history=items.map(item=>'<div class="feedback-out"><span>'+esc(item.body)+'</span><small>'+
     (item.kind==="bug"?"Ошибка":"Идея")+' · '+esc(time(item.at))+' · '+(item.delivered?"Доставлено":"В очереди")+'</small></div>').join("");
   const actions='<div class="feedback-actions">'+modalBtn("feedback-bug","chat","Сообщить об ошибке")+modalBtn("feedback-idea","plus","Предложить идею")+'</div>';
-  const composer=kind?form("feedback-"+kind,'<label class="formfield"><span>'+(kind==="bug"?"Что произошло?":"Что можно улучшить?")+'</span><textarea name="body" required maxlength="2200" rows="4" placeholder="Напишите сообщение…"></textarea></label>','Отправить'):"";
-  modal("Обратная связь BeChat",'<div class="feedback-thread"><div class="feedback-in">Привет! Выберите, что хотите отправить команде BeChat.</div>'+history+'</div>'+actions+composer,"feedback");
-  const thread=$(".feedback-thread");
-  thread.scrollTop=thread.scrollHeight;
+  const composer=kind?form("feedback-"+kind,'<label class="formfield"><span>'+(kind==="bug"?"Что произошло?":"Что можно улучшить?")+'</span><textarea name="body" required maxlength="2200" rows="2" placeholder="Напишите сообщение…"></textarea></label>','Отправить'):"";
+  paintThread(el,"feedback",'<div class="feedback-dialog"><div class="feedback-in">Привет! Выберите, что хотите отправить команде BeChat.</div>'+history+'</div>');
+  $("#composer").innerHTML='<div class="feedback-composer">'+actions+composer+'</div>';
+  el.scrollTop=el.scrollHeight;
 }
 async function handle(act) {
   if(act==="feedback")return showFeedback();
+  if(act==="feedback-back"){feedbackOpen=false;document.body.classList.remove("chat-open");render();return;}
   if(act==="feedback-bug"||act==="feedback-idea")return showFeedback(act.slice(9));
   if (act === "earlier") {
     const el=$("#thread"), height=el.scrollHeight, top=el.scrollTop;
@@ -634,6 +752,7 @@ async function handle(act) {
     return;
   }
   if (["inbox", "archive", "pinned"].includes(act)) {
+    feedbackOpen=false;
     folder = act;
     tab = "all";
     query = "";
@@ -727,6 +846,10 @@ async function handle(act) {
     return;
   }
   if (act === "new") {
+    if (dealMode) {
+      $("#chatlist")?.querySelector(".deal-start")?.focus();
+      return;
+    }
     const channels = chatChannels();
     if (!editable()) throw Error("Требуются права менеджера");
     if (!channels.length) return openPersonalAccounts();
@@ -1054,6 +1177,19 @@ document.addEventListener("click", (e) =>
     if (!target) return;
     if (!token && !target.closest("#modal")) {showAmoLogin(); if(embeddedCRM) await beginSignIn(); return;}
     const a = target.dataset;
+    if (a.option !== undefined) {
+      if (!editable() || target.disabled) return;
+      const option = state.options?.[Number(a.option)];
+      const recipient = option?.recipients[Number(a.recipient)];
+      if (!recipient) return;
+      target.disabled = true;
+      try {
+        const { id } = await api("chats", "POST", {accountId:option.id,channel:option.channel,peer:recipient.address});
+        await refresh();
+        openChat(id);
+      } finally { target.disabled = false; }
+      return;
+    }
     if (a.act) return handle(a.act);
     if (a.chat) return openChat(a.chat);
     if (a.tab) {
@@ -1066,8 +1202,15 @@ document.addEventListener("click", (e) =>
       closeModal();
       return;
     }
-    if (a.file || a.download)
-      return activateAttachment(a.file || a.download, target, !!a.download);
+    if(a.download){
+      if(target.disabled)return;
+      target.disabled=true;
+      target.setAttribute("aria-busy","true");
+      try {await activateAttachment(a.download,target,true);}
+      finally {target.disabled=false;target.removeAttribute("aria-busy");}
+      return;
+    }
+    if(a.file)return activateAttachment(a.file,target);
     if (a.edit) return templateForm(a.edit);
     if (a.template && c() && editable()) {
       const t = state.templates.find((t) => t.id === a.template);
@@ -1097,8 +1240,9 @@ document.addEventListener("click", (e) =>
       return;
     }
     if (a.quote) {
-      const m = c().messages.find((m) => m.id === a.quote);
-      reply = (m.text || m.file?.name || "").slice(0, 220);
+      const m = c()?.messages.find((m) => m.id === a.quote);
+      if (!m || m.side === "note") return;
+      reply = replyDraft(m);
       closeModal();
       renderCompose();
       $("#draft").focus();
@@ -1134,7 +1278,7 @@ document.addEventListener("input", (e) => {
   }
   if (e.target.id === "threadq") {
     searchTerm = e.target.value;
-    $("#thread").innerHTML = threadHtml(c());
+    paintThread($("#thread"),active,threadHtml(c()));
     BeChatVoice.mount();
     const hits = document.querySelectorAll(".hit");
     document.querySelector(".resultsinfo").textContent = searchTerm
@@ -1199,8 +1343,8 @@ document.addEventListener("dblclick", (e) => {
   const id = e.target.closest("[data-mid]")?.dataset.mid;
   if (!id || !editable()) return;
   const m = c().messages.find((z) => z.id === id);
-  if (m.side === "note") return;
-  reply = (m.text || m.file?.name || "").slice(0, 220);
+  if (!m || m.side === "note") return;
+  reply = replyDraft(m);
   renderCompose();
   $("#draft")?.focus();
 });
@@ -1218,7 +1362,7 @@ async function boot() {
       const old = JSON.stringify(state), focused=document.activeElement?.id==="draft";
       const position=focused ? $("#draft").selectionStart : 0;
       await refresh();
-      if (old!==JSON.stringify(state)) {
+      if(!feedbackOpen && old!==JSON.stringify(state)){
         render(bottom);
         if (focused && $("#draft")) {$("#draft").focus(); $("#draft").setSelectionRange(position,position);}
       }

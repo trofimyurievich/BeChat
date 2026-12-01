@@ -627,6 +627,7 @@ kbd {
   font-size: 12px;
   margin-bottom: 5px;
 }
+.replyquote strong { display: block; margin-bottom: 2px; }
 .composewrap {
   padding: 12px clamp(12px, 1.7vw, 26px) 16px;
   border-top: 1px solid var(--line);
@@ -1098,7 +1099,8 @@ dialog > header {
   .wordmark strong {
     font-size: 21px;
   }
-  .composewrap {
+  .replyquote strong { display: block; margin-bottom: 2px; }
+.composewrap {
     padding-bottom: max(10px, env(safe-area-inset-bottom));
   }
   .brandby {
@@ -1561,11 +1563,11 @@ form[data-form="new"] .primary:active {
 @media (prefers-reduced-motion:reduce) {.chat-scroll {transition:none}}
 @media (forced-colors:active) {.chat-scroll {display:none}.chatlist-wrap .chatlist {scrollbar-width:auto}.chatlist-wrap .chatlist::-webkit-scrollbar {display:initial}}
 
-.picture-bubble {min-width:0; width:fit-content; padding:4px}
+.picture-bubble {min-width:0; width:fit-content; padding:2px}
 .picture-grid {display:grid;grid-template-columns:minmax(0,1fr);gap:3px;max-width:100%;white-space:normal}
 .picture-tile {position:relative;min-width:0}
 .picture-open {display:block;width:fit-content;max-width:100%;padding:0;border:0;border-radius:10px;overflow:hidden;background:var(--shade);cursor:zoom-in;color:var(--ink)}
-.picture-open img {display:block;width:auto;height:auto;max-width:min(100%,360px);max-height:min(45vh,360px);object-fit:contain}
+.picture-open img {display:block;width:auto;height:auto;max-width:min(100%,320px);max-height:min(40vh,310px);object-fit:contain}
 .picture-open img:not([src]) {width:135px;height:95px;color:transparent}
 .picture-grid.album {width:min(350px,100%);grid-template-columns:repeat(2,minmax(0,1fr))}
 .picture-grid.album .picture-open {width:100%;height:100%}
@@ -1588,3 +1590,58 @@ form[data-form="new"] .primary:active {
 .feedback-actions {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;margin:12px 0}
 .feedback-actions button {min-width:0}
 #modalbody textarea[name="body"] {width:100%;resize:vertical;background:var(--shade);border:1px solid var(--line);border-radius:9px;color:inherit;padding:10px}
+
+.feedback-dialog {display:flex;flex-direction:column;gap:10px;padding:10px 4px}
+.feedback-composer {margin:0 16px 14px}
+.feedback-composer .feedback-actions {margin:6px 0}
+.feedback-composer form {display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:end;gap:10px}
+.feedback-composer textarea {width:100%;background:var(--shade);border:1px solid var(--line);border-radius:10px;padding:10px;color:inherit}
+
+.chat-video {display:block;width:100%;min-height:100px;max-height:340px;border-radius:12px;background:var(--shade);object-fit:contain}
+
+.feedback-entry {position:sticky;top:0;z-index:2;background:var(--nav);margin-bottom:6px}
+
+.picture-tile .file-download {z-index:1;display:grid;place-items:center;opacity:.86;pointer-events:auto}
+.picture-tile .file-download:disabled {opacity:.54;cursor:progress}
+.profile-channel-nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .4rem 1rem;
+  border-bottom: 1px solid var(--line);
+}
+.profile-channel-nav .actionlink {
+  min-height: 36px;
+  padding: .3rem .1rem;
+  display: inline-flex;
+  gap: .4rem;
+  align-items: center;
+  background: none;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  color: var(--muted);
+}
+.profile-channel-nav .actionlink[aria-pressed="true"] {
+  border-bottom-color: var(--accent);
+  color: var(--ink);
+}
+.profile-banner {
+  display: grid;
+  place-items: center;
+  gap: .45rem;
+  text-align: center;
+  padding: 1.3rem .6rem;
+  background: radial-gradient(ellipse at 50% 25%, color-mix(in srgb, var(--accent) 18%, transparent), transparent 68%);
+}
+.profile-banner :is(h3,p), .messenger-profile dl, .messenger-profile dd { margin: 0; }
+.profile-banner span { display: inline-flex; gap: .35rem; align-items: center; }
+.profile-image {
+  width: 92px;
+  height: 92px;
+  object-fit: cover;
+  border-radius: 50%;
+}
+.profile-banner .profile-placeholder { display: grid; place-items: center; background: var(--surface); }
+.messenger-profile dl > div { padding: .55rem 0; border-top: 1px solid var(--line); }
+.messenger-profile dt { color: var(--muted); font-size: .82em; margin-bottom: .15rem; }
+.messenger-profile dd { overflow-wrap: anywhere; white-space: pre-wrap; }
