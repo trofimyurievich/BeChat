@@ -4,9 +4,11 @@ import { mkdirSync, rmSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createInterface } from "node:readline";
+import messageContent from "../dist/message-content.js";
 
 export const corporateOwner = "bechat:corporate";
 const kinds = ["Telegram", "WhatsApp", "MAX", "ВКонтакте"];
+const replyId={Telegram:/^\d{1,10}$/,MAX:/^-?\d{1,20}$/,WhatsApp:/^[0-9a-f]{20,40}$/i};
 const worker = fileURLToPath(new URL("../personal/worker.py", import.meta.url));
 function fail(status, message) {
   throw Object.assign(new Error(message), { http: status, definite: true });
@@ -279,7 +281,9 @@ export function createPersonal(db, onMessage, options = {}) {
           peer: a.id + ":" + peer,
           name: String(event.name || peer).slice(0, 200),
           text: String(event.text || "").slice(0, 16000),
-          ...(a.channel === "MAX" && typeof event.reply?.remote === "string" && /^-?\d{1,20}$/.test(event.reply.remote)
+          formats:event.formats,
+          content:event.content,
+          ...(typeof event.reply?.remote === "string" && replyId[a.channel]?.test(event.reply.remote)
             ? { reply: { remote: event.reply.remote, text: String(event.reply.text || "").slice(0,220), author: String(event.reply.author || "").slice(0,120) } } : {}),
           outgoing: !!event.outgoing,
           history: !!event.history,
@@ -504,7 +508,9 @@ export function createPersonal(db, onMessage, options = {}) {
         "send",
         {
           peer: meta.remotePeer,
-          text: m.text,
+          text: a.channel==="WhatsApp" ? messageContent.whatsApp(m.text,m.formats) : m.text,
+          formats: m.formats || [],
+          ...(m.nativeCard ? {nativeCard:true} : {}),
           ...(a.channel === "MAX" && replyRemote ? { replyTo: replyRemote } : {}),
           file: file
             ? {
@@ -552,7 +558,7 @@ export function createPersonal(db, onMessage, options = {}) {
     remove,
     pick,
     resolvePeer,
-    recoverTelegramMedia(id,peer,ids) {
+    recoverHistory(id,peer,ids) {
       const live=running.get(id);
       return live?.online?request(live,"recover_media",{peer,ids},30000):Promise.resolve();
     },

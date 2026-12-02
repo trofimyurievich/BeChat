@@ -14,18 +14,20 @@
 
 ## 2. Загрузите релиз
 
-Скачайте архив **BeChat-Server-1.5.0.zip** с GitHub. Передайте его на VPS через файловый менеджер с SFTP или командой `scp BeChat-Server-1.5.0.zip пользователь@адрес-сервера:~/`. Своё имя и IP возьмите из панели Timeweb. [Актуальный релиз](https://github.com/trofimyurievich/BeChat/releases/latest)
+Скачайте архив **BeChat-Server-1.6.0.zip** с GitHub. Передайте его на VPS через файловый менеджер с SFTP или командой `scp BeChat-Server-1.6.0.zip пользователь@адрес-сервера:~/`. Своё имя и IP возьмите из панели Timeweb. [Актуальный релиз](https://github.com/trofimyurievich/BeChat/releases/latest)
 
 Подключитесь по SSH. Следующие команды выполняются **на VPS** в каталоге вашего пользователя.
 
 ```bash
 mkdir -p ~/bechat
 cd ~/bechat
-unzip ~/BeChat-Server-1.5.0.zip
+unzip ~/BeChat-Server-1.6.0.zip
 docker compose version
 ```
 
 После распаковки в этой папке должны лежать `compose.yaml`, `Dockerfile`, `widget.zip` и каталог `deploy`. Сборка контейнера устанавливает библиотеки личных клиентов Telegram, WhatsApp и MAX. Если Docker Compose отсутствует, установите Docker Engine с плагином Compose для своей версии Linux или попросите администратора хостинга сделать это. [Установка Docker Engine](https://docs.docker.com/engine/install/)
+
+Просмотр книг XLS, XLSX, XLSM, XLSB и совместимых форматов выполняет сервис `workbook` из `compose.yaml`. Он принимает запросы через локальный сокет, работает без сети и открывает книгу с отключёнными макросами и обновлением внешних ссылок. Сервис формирует PDF-представление листов с помощью LibreOffice Calc.
 
 ## 3. Заполните настройки входа
 

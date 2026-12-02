@@ -1,3 +1,11 @@
+import messageContent from "../dist/message-content.js";
+
+function telegramEntities(text, ranges) {
+  const types={bold:"bold",italic:"italic",underline:"underline",strike:"strikethrough",link:"text_link",mono:"code"};
+  return messageContent.formats(text,ranges,"Telegram").map(r=>({
+    type:types[r.type],offset:r.start,length:r.end-r.start,...(r.url?{url:r.url}:{}),
+  }));
+}
 const env = process.env;
 const configured = {
   Telegram: Boolean(env.TG_TOKEN && env.TG_WEBHOOK_SECRET),
@@ -41,18 +49,20 @@ async function sendProvider(chat, m, file, account = env) {
   if (account === env && !configured[chat.channel])
     throw Object.assign(Error("Канал не настроен"), { definite: true });
   if (chat.channel === "Telegram") {
+    const entities=telegramEntities(m.text,m.formats);
     if (file) {
       const fd = new FormData();
       fd.append("chat_id", chat.peer);
       fd.append("document", new Blob([file.bytes]), file.name);
       if (m.text) fd.append("caption", m.text);
+      if (entities.length) fd.append("caption_entities",JSON.stringify(entities));
       return String(
         (await remote(tg("sendDocument"), { method: "POST", body: fd })).result
           .message_id,
       );
     }
     return String(
-      (await post(tg("sendMessage"), { chat_id: chat.peer, text: m.text }))
+      (await post(tg("sendMessage"), { chat_id: chat.peer, text: m.text, ...(entities.length?{entities}:{}) }))
         .result.message_id,
     );
   }
@@ -61,6 +71,7 @@ async function sendProvider(chat, m, file, account = env) {
     recipient_type: "individual",
     to: chat.peer,
   };
+  const body=messageContent.whatsApp(m.text,m.formats);
   let message;
   if (m.template) {
     const preset = waTemplates.find((x) => x.name === m.template);
@@ -84,10 +95,10 @@ async function sendProvider(chat, m, file, account = env) {
       document: {
         id,
         filename: file.name,
-        ...(m.text ? { caption: m.text } : {}),
+        ...(body ? { caption: body } : {}),
       },
     };
-  } else message = { type: "text", text: { body: m.text } };
+  } else message = { type: "text", text: { body } };
   return (
     await post(
       graph(account.WA_PHONE_ID + "/messages"),

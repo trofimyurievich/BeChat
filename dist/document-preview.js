@@ -1,7 +1,7 @@
 "use strict";
 function previewType(file) {
   const ext = file.name?.split(".").at(-1).toLowerCase();
-  if (["pdf", "docx"].includes(ext)) return ext;
+  if (["pdf","docx","xls","xlsx","xlsm","xlsb","xlt","xltx","xltm","ods","csv"].includes(ext)) return ext;
   return (
     {
       "application/pdf": "pdf",
@@ -15,6 +15,8 @@ const reader = document.querySelector("#file-preview"),
   paperTray = document.querySelector("#viewer-content"),
   notice = document.querySelector("#viewer-status"),
   pageInput = document.querySelector("#viewer-page");
+const bookControls=document.querySelector("#workbook-controls"),
+  sheetPicker=document.querySelector("#workbook-sheet"), sheetSearch=document.querySelector("#workbook-search");
 let opened = null;
 function currentPreview(session) {
   return opened === session && reader.open;
@@ -59,6 +61,10 @@ function disposePreview() {
   paperTray.replaceChildren();
   paperTray.removeAttribute("style");
   paperTray.className = "";
+  bookControls.hidden=true;
+  sheetPicker.replaceChildren();
+  sheetSearch.reset();
+  sheetSearch.querySelector("output").textContent="";
   document.querySelector("#viewer-password").reset();
   s.opener?.focus({ preventScroll: true });
 }
@@ -100,6 +106,18 @@ async function openDocument(file, opener) {
   reader.showModal();
   document.querySelector("#viewer-close").focus();
   try {
+    const workbook=/^(xls[xmb]?|xlt[xm]?|ods|csv)$/.test(kind);
+    if(workbook) {
+      const response=await fetch(scopedPath("/api/workbook/"+encodeURIComponent(file.id)),{
+        headers:{Authorization:"Bearer "+token},signal:s.abort.signal,
+      });
+      if(!response.ok)throw Error((await response.json()).error || "Не удалось открыть таблицу");
+      const header=(response.headers.get("x-workbook-sheets")||"").replaceAll("-","+").replaceAll("_","/");
+      s.sheetNames=JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(header),char=>char.charCodeAt(0))));
+      const bytes=await response.arrayBuffer();
+      if(currentPreview(s))await openPdf(s,bytes);
+      return;
+    }
     s.blob = await attachmentBlob(file, s.abort.signal);
     if (!currentPreview(s)) return;
     const bytes = await s.blob.arrayBuffer();
@@ -187,6 +205,7 @@ async function openPdf(s, bytes) {
   };
   const doc = await loading.promise;
   if (!currentPreview(s)) return;
+  if(s.sheetNames) return openWorkbook(s,doc,pdfjs);
   const first = await doc.getPage(1);
   if (!currentPreview(s)) return;
   const base = first.getViewport({ scale: 96 / 72 });
@@ -349,6 +368,88 @@ async function openPdf(s, bytes) {
     { passive: true, signal: s.abort.signal },
   );
 }
+async function openWorkbook(s,doc,pdfjs) {
+  const canvas=document.createElement("canvas"), highlight=document.createElement("div"), paper=document.createElement("section");
+  paper.className="workbook-page";
+  highlight.className="workbook-hit";
+  highlight.hidden=true;
+  paper.append(canvas,highlight);
+  paperTray.replaceChildren(paper);
+  bookControls.hidden=false;
+  for(let n=1;n<=doc.numPages;n++){
+    const option=document.createElement("option");option.value=String(n);
+    option.textContent=s.sheetNames[n-1]||"Лист "+n;
+    sheetPicker.append(option);
+  }
+  const count=doc.numPages, result=sheetSearch.querySelector("output");
+  let serial=0,task=null,mode="fit",page,view,zoom=1,match=0,found=[],lastQuery="",index;
+  const dispose=s.cleanup;
+  s.cleanup=()=>{task?.cancel();dispose();};
+  async function draw(n, keepSearch=false) {
+    const generation=++serial;
+    task?.cancel();
+    task=null;
+    try {
+      const current=await doc.getPage(n);
+      if(!currentPreview(s) || generation!==serial)return;
+      page=current;
+      if(!keepSearch) {
+        index=null;found=[];match=0;lastQuery="";
+        highlight.hidden=true;result.textContent="";
+      }
+      const base=page.getViewport({scale:96/72});
+      zoom=mode==="fit"?Math.min(1.35,Math.max(.14,(scrollPane.clientWidth-24)/base.width)):mode;
+      view=page.getViewport({scale:zoom*96/72});
+      const density=Math.min(devicePixelRatio||1,2,8192/Math.max(view.width,view.height),
+        Math.sqrt(8500000/(view.width*view.height)));
+      paper.style.width=Math.ceil(view.width)+"px";
+      paper.style.height=Math.ceil(view.height)+"px";
+      canvas.width=Math.max(1,Math.floor(view.width*density));
+      canvas.height=Math.max(1,Math.floor(view.height*density));
+      task=page.render({canvas,canvasContext:canvas.getContext("2d"),viewport:view,transform:[density,0,0,density,0,0]});
+      await task.promise;
+      if(!currentPreview(s) || generation!==serial)return;
+      sheetPicker.value=String(n);
+      if(!keepSearch)scrollPane.scrollTo(0,0);
+      readerState(s,n,count,zoom);
+      if(found.length)reveal();
+    } catch (error) {
+      if (currentPreview(s) && generation===serial && error.name!=="RenderingCancelledException")readerNotice("Не удалось показать этот лист");
+    }
+  }
+  function reveal(){
+    const hit=found[match], coords=pdfjs.Util.transform(view.transform,hit.transform);
+    const height=Math.max(3,Math.hypot(coords[2],coords[3]));
+    highlight.style.cssText="left:"+coords[4]+"px;top:"+(coords[5]-height)+"px;width:"+Math.max(3,hit.width*view.scale)+"px;height:"+height+"px";
+    highlight.hidden=false;
+    scrollPane.scrollTo(Math.max(0,coords[4]-scrollPane.clientWidth*.3),Math.max(0,coords[5]-scrollPane.clientHeight*.3));
+    result.textContent=(match+1)+" из "+found.length;
+  }
+  s.goto=n=>draw(n);
+  s.setZoom=value=>{mode=value;void draw(s.page,true);};
+  s.find=async function(query){
+    if(!page)return;
+    const generation=serial;
+    if(query===lastQuery && found.length) {
+      match=(match+1)%found.length;
+      reveal();
+      return;
+    }
+    const local=index || (await page.getTextContent()).items;
+    if(!currentPreview(s) || serial!==generation)return;
+    index=local;lastQuery=query;
+    found=query?index.filter(v=>v.str?.toLocaleLowerCase("ru").includes(query)):[];
+    match=0;
+    if(found.length)reveal();
+    else {highlight.hidden=true;result.textContent=query?"Совпадений нет":"";}
+  };
+  await draw(1);
+}
+sheetPicker.addEventListener("change",()=>opened?.goto?.(Number(sheetPicker.value)));
+sheetSearch.addEventListener("submit",event=>{
+  event.preventDefault();
+  guarded(()=>opened?.find?.(sheetSearch.elements.query.value.trim().toLocaleLowerCase("ru")));
+});
 reader.addEventListener("close", disposePreview);
 document.querySelector("#viewer-close").onclick = () => reader.close();
 document.querySelector("#viewer-download").onclick = (e) => {

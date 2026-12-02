@@ -43,6 +43,14 @@ def main():
     output = args.out.resolve()
     output.mkdir(parents=True, exist_ok=True)
     widget = bundle((name.removeprefix("widget/"), data) for name, data in files("widget"))
+    public_entries = dict((name.removeprefix("widget/"), data) for name, data in files("widget"))
+    manifest = json.loads(public_entries["manifest.json"])
+    manifest["locations"].append("widget_page")
+    manifest["left_menu"] = {
+        "bechat": {"title":"advanced.title", "icon":"images/bechat.svg", "sort":{"after":"leads"}},
+    }
+    public_entries["manifest.json"] = json.dumps(manifest, ensure_ascii=False, indent=2).encode()
+    public = bundle(public_entries.items())
     entries = [(name, (ROOT / name).read_bytes()) for name in TOP]
     for directory in ("server", "dist", "deploy", "docs", "tests", "personal"):
         entries.extend(files(directory))
@@ -52,7 +60,7 @@ def main():
         entries.append(("dist/downloads/BeChat-SMS.apk", args.apk.read_bytes()))
     entries.append(("widget.zip", widget))
     server = bundle(entries)
-    for name, data in [("widget.zip", widget), (f"BeChat-Server-{VERSION}.zip", server)]:
+    for name, data in [("widget.zip", widget), ("widget-public.zip", public), (f"BeChat-Server-{VERSION}.zip", server)]:
         with ZipFile(io.BytesIO(data)) as check:
             assert check.testzip() is None
         (output / name).write_bytes(data)

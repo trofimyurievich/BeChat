@@ -90,6 +90,7 @@ function clearIdentity() {
   render();
 }
 function showAmoLogin(message = "") {
+  finishBrandLoading();
   if (typeof dealFeedMode!=="undefined" && dealFeedMode) return loginProblem(message);
   document.body.classList.remove("bechat-auth-pending");
   modal(
@@ -129,6 +130,7 @@ async function acceptSession(value) {
   }
   closeModal();
   render();
+  finishBrandLoading();
   if (phoneMode) void openPhoneChat();
   if (embeddedCRM && !dealFeedMode && ctx.get("open")==="settings") await handle("settings");
   widgetRetries=0;
@@ -310,4 +312,20 @@ async function bootIdentity() {
     }
   }
   showAmoLogin();
+}
+const loadingStart=performance.now();
+const loadingStep=setTimeout(()=>{
+  const step=document.getElementById("bechat-loading-step");
+  if(step)step.hidden=false;
+},5000);
+function finishBrandLoading(){
+  const loader=document.getElementById("bechat-loading");
+  if(!loader || loader.dataset.finishing)return;
+  clearTimeout(loadingStep);
+  loader.dataset.finishing="1";
+  const animated=!matchMedia("(prefers-reduced-motion: reduce)").matches && motion;
+  setTimeout(()=>{
+    loader.classList.add("finish");
+    setTimeout(()=>loader.remove(),animated?450:0);
+  },animated?Math.max(0,1000-(performance.now()-loadingStart)):0);
 }

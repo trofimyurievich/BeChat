@@ -25,6 +25,8 @@ const esc = (s) =>
   );
 const ctx = new URLSearchParams(location.search);
 const dealMode = ["leads","contacts"].includes(ctx.get("entity")) && /^[1-9]\d{0,15}$/.test(ctx.get("entityId") || "");
+const workspaceMode = !dealMode && window.parent!==window && ctx.get("workspace")==="1";
+let workspaceScope = "mine";
 const requestedChannel = dealMode && ["Telegram","WhatsApp","MAX","ВКонтакте","SMS"].includes(ctx.get("channel")) ? ctx.get("channel") : "";
 const phoneMode = dealMode && ctx.get("mode") === "phone" && /^\+[1-9]\d{6,14}$/.test(ctx.get("phone") || "");
 const requestedSender = phoneMode ? ctx.get("account") || "" : "";
@@ -34,9 +36,11 @@ function dealParams() {
   const phone = ctx.get("phone");
   return {entity:ctx.get("entity"), entityId:ctx.get("entityId"), ...(phone ? {phone} : {})};
 }
-function scopedPath(path) {
-  if (!dealMode) return path;
-  const params = new URLSearchParams(dealParams());
+function scopedPath(path, chat) {
+  const isChatRequest = /^\/api\/(chats\/|avatar\/|voice-text\/|files\/|workbook\/|feedback$)/.test(path);
+  const lead = workspaceMode && isChatRequest ? (chat || c())?.currentDeal : "";
+  const params = new URLSearchParams(dealMode ? dealParams() : lead ? {lead} : {});
+  if (!params.size) return path;
   return path + (path.includes("?") ? "&" : "?") + params;
 }
 const sid = () =>
@@ -44,12 +48,12 @@ const sid = () =>
   String(Date.now()) + Math.random().toString(36).slice(2);
 const profile = { name: "", role: "" };
 let token = "",
-  state = { chats: [], templates: [] },
+  state = { chats: [], templates: [], options:[] },
   active = "",
   folder = "inbox",
   tab = "all",
   query = "",
-  detailsOpen = !phoneMode && innerWidth > 1180,
+  detailsOpen = false,
   note = false,
   attachment = null,
   reply = null,
@@ -64,6 +68,7 @@ let token = "",
   busy = 0;
 const modeDrafts = {}, drafts = {}, noteDrafts = {},
   draftBag = (internal=note) => internal ? noteDrafts : drafts,
+  formatDrafts = new Map(), draftKey = () => active+"|"+String(note),
   attempts = {},
   editable = () => profile.role !== "Наблюдатель" && !c()?.readOnly;
 try {
@@ -73,7 +78,9 @@ try {
 const c = () => state.chats.find((x) => x.id === active);
 const chIcon = channel => ({ SMS:"mail", WhatsApp:"whatsapp", Telegram:"telegram", MAX:"max", "ВКонтакте":"vk" })[channel] || "chat";
 const messengerMark = channel => '<span class="avatar messenger-mark ' + chIcon(channel) + '" aria-hidden="true">' +
-  icon(chIcon(channel)) + '</span>';
+  channelBadge(channel) + '</span>';
+const channelAssets={Telegram:"telegram",WhatsApp:"whatsapp",MAX:"max","ВКонтакте":"vk"};
+const channelBadge = channel => channelAssets[channel] ? '<img class="channel-badge" alt="" src="/assets/channels/'+channelAssets[channel]+'.png">' : icon(chIcon(channel));
 const time = (t) =>
   new Date(t).toLocaleTimeString("ru-RU", {
     hour: "2-digit",
@@ -167,19 +174,14 @@ function paintPhotos() {
     const chat = state.chats.find(x=>x.id===node.dataset.avatar);
     if (!chat?.avatarVersion || !token) continue;
     const key=chat.id+":"+chat.avatarVersion;
-    if (!photos.has(key)) photos.set(key,fetch(scopedPath("/api/avatar/"+encodeURIComponent(chat.id)),{headers:{Authorization:"Bearer "+token}})
+    if (!photos.has(key)) photos.set(key,fetch(scopedPath("/api/avatar/"+encodeURIComponent(chat.id),chat),{headers:{Authorization:"Bearer "+token}})
       .then(r=>{if(!r.ok) throw Error(); return r.blob();}).then(blob=>URL.createObjectURL(blob))
       .catch(()=>{photos.delete(key); return "";}));
     photos.get(key).then(src=>{if(src && node.isConnected){node.src=src;node.hidden=false;}});
   }
 }
 function avatar(x, badge = false) {
-  const chars = x.name
-    .split(" ")
-    .map((n) => n[0])
-    .slice(0, 2)
-    .join("");
-  return `<span class="avatar">${esc(chars)}${x.avatarVersion ? '<img hidden alt="" data-avatar="'+esc(x.id)+'" style="position:absolute;inset:0;width:100%;height:100%;border-radius:50%;object-fit:cover">' : ""}${badge ? `<i class="chan">${icon(chIcon(x.channel))}</i>` : ""}</span>`;
+  return `<span class="avatar contact-avatar">${channelBadge(x.channel)}${x.avatarVersion ? '<img hidden alt="" class="contact-photo" data-avatar="'+esc(x.id)+'">' : ""}${badge && x.avatarVersion ? `<i class="chan">${channelBadge(x.channel)}</i>` : ""}</span>`;
 }
 function toast(msg) {
   $("#toast").textContent = msg;
@@ -227,10 +229,12 @@ async function api(path, method = "GET", data) {
   }
   return val;
 }
-let refreshGeneration = 0, historyLimit = 100, knownRevision = "";
+let refreshGeneration = 0, historyLimit = 100, aroundMessage = "", knownRevision = "";
 async function refresh() {
   const generation = ++refreshGeneration;
   const params = new URLSearchParams({view:dealFeedMode?"feed":phoneMode?"direct":"inbox",active,limit:String(historyLimit)});
+  if (workspaceMode) params.set("workspace",workspaceScope);
+  if (active && aroundMessage) params.set("around",aroundMessage);
   if (requestedChannel) params.set("channel",requestedChannel);
   if (dealFeedMode && feedParams.get("timeline")==="1") params.set("timeline","1");
   if (query.trim()) params.set("q",query.trim());
@@ -250,7 +254,7 @@ async function refresh() {
   crm = s.crm;
   crmOrigin = s.crmOrigin || "";
   const channelMatches = item => !requestedChannel || item.channel === requestedChannel;
-  state = { chats: s.chats.filter(channelMatches), templates: s.templates, sharedSms: s.sharedSms, options:(s.options || []).filter(channelMatches) };
+  state = { chats: s.chats.filter(channelMatches), templates: s.templates, sharedSms:s.sharedSms, options:(s.options || []).filter(channelMatches), team:s.team };
   if (!c()) active = state.chats.find(chat=>chat.id===s.selected)?.id || state.chats[0]?.id || "";
 }
 let phonePanel = {}, openingPhone = false;
@@ -297,22 +301,21 @@ async function patch(fields) {
 }
 function renderRail() {
   $("#railmain").innerHTML = [
-    ["inbox", "chat", "Входящие"],
-    ["pinned", "pin", "Закреплённые"],
+    ["inbox", "chat", "Чаты"],
     ["archive", "archive", "Архив"],
-    ["templates", "templates", "Шаблоны"],
-    ["channels", "network", "Каналы связи"],
   ]
-    .map(([act, ico, l]) =>
-      btn(act, ico, l, "navbtn" + (folder === act ? " sel" : "")),
-    )
+    .map(([act, ico, label])=>`<button class="navbtn${folder===act?" sel":""}" data-act="${act}">${icon(ico)}<span>${label}</span></button>`)
     .join("");
 }
 function renderList() {
   const counts = state.chats.filter((x) => !x.archived),
     titles = { inbox: "Входящие", pinned: "Закреплённые", archive: "Архив" };
-  $("#listtitle").textContent = dealMode ? requestedChannel || "Диалоги сделки" : titles[folder];
-  $("#crumb").textContent = dealMode ? "Сделка amoCRM" : titles[folder];
+  $("#listtitle").textContent = dealMode ? requestedChannel || "Диалоги сделки" : folder==="archive" ? titles.archive : workspaceMode ? "Переписки по сделкам" : titles[folder];
+  $('.heading [data-act="new"]').hidden=dealMode || workspaceMode;
+  const scopes=$("#workspace-tabs");
+  scopes.hidden=!workspaceMode || !state.team;
+  scopes.innerHTML=scopes.hidden?"":[["mine","Мои чаты"],["team","Чаты команды"]].map(([value,label])=>
+    `<button type="button" class="tab${value===workspaceScope?" sel":""}" data-scope="${value}" aria-pressed="${value===workspaceScope}">${label}</button>`).join("");
   $("#tabs").innerHTML = [
     ["all", "Все", counts.length],
     ["unanswered", "Без ответа", counts.filter((x) => x.unanswered).length],
@@ -352,32 +355,40 @@ function renderList() {
               const m = x.messages.at(-1);
               const description = dealMode
                 ? [x.phone || x.smsNumber || (x.username ? "@"+x.username : ""),x.channel].filter(Boolean).join(" · ")
-                : (x.simId ? x.smsSender + " · " : "") + (m?.side === "out" ? (x.readOnly ? "" : "Вы: ") : m?.side === "note" ? "Заметка: " : "") + (m?.text || m?.file?.name || "Новый диалог");
-              return `<button class="chatrow ${x.id === active ? "sel" : ""}" data-chat="${esc(x.id)}">${dealMode ? messengerMark(x.channel) : avatar(x, true)}<span class="rowtext"><span class="rowhead"><b>${esc(x.name)}</b><time>${m ? (dayKey(m.at) === dayKey(Date.now()) ? time(m.at) : date(m.at)) : ""}</time></span><span class="rowdesc"><span class="snip">${esc(description)}</span>${x.unanswered ? `<span class="count">${Number(x.unanswered)}</span>` : ""}</span></span></button>`;
+                : (x.simId ? x.smsSender + " · " : "") + (m?.side === "out" ? (x.readOnly ? "" : "Вы: ") : m?.side === "note" ? "Заметка: " : "") + (m?.text || m?.file?.name || m?.content?.[0]?.title || "Нет сообщений");
+              return `<button class="chatrow ${x.id === active ? "sel" : ""}" data-chat="${esc(x.id)}">${avatar(x,true)}<span class="rowtext"><span class="rowhead"><b>${esc(x.name)}</b><time>${m ? (dayKey(m.at) === dayKey(Date.now()) ? time(m.at) : date(m.at)) : ""}</time></span><span class="rowdesc"><span class="snip">${esc(description)}</span>${x.unanswered ? `<span class="count">${Number(x.unanswered)}</span>` : ""}</span>${workspaceMode ? '<small class="row-deal">'+esc(x.currentDealName||"")+(workspaceScope==="team" && x.responsibleName ? ' · '+esc(x.responsibleName) : '')+'</small>' : ""}</span></button>`;
             })
             .join("")
       : "";
   };
-  const assistant = '<button class="chatrow feedback-entry" data-act="feedback"><span class="avatar">'+icon("chat")+'</span><span class="rowtext"><span class="rowhead"><b>Обратная связь BeChat</b>'+icon("pin")+'</span><span class="rowdesc">Сообщить об ошибке или предложить идею</span></span></button>';
+  const assistant = '<button class="chatrow feedback-entry '+(feedbackOpen?"sel":"")+'" data-act="feedback"><span class="avatar feedback-avatar"><img src="/bechat-mark.svg" alt=""></span><span class="rowtext"><span class="rowhead"><b>Обратная связь BeChat</b>'+icon("pin")+'</span><span class="rowdesc">Сообщить об ошибке или предложить идею</span></span></button>';
   if (dealMode) {
-    const options = (state.options || []).flatMap((a, index) => a.recipients.map((r, recipient) => {
-      if (state.chats.some(chat => (chat.accountId || chat.simId || "sms") === a.id &&
-          ((chat.phone || chat.smsNumber) === r.address || (r.key.startsWith("tg:") && String(chat.username || "").toLowerCase() === r.key.slice(3))))) return "";
-      const sender = a.channel + (a.label ? " · " + a.label : "");
-      return '<button class="chatrow deal-start" type="button" title="'+esc(sender)+'" aria-label="'+esc(r.name+" · "+r.address+" · "+sender)+'" data-option="'+index+'" data-recipient="'+recipient+'">' +
-        messengerMark(a.channel)+'<span class="rowtext"><span class="rowhead"><b>'+esc(r.name || r.address)+
-        '</b></span><span class="rowdesc"><span class="snip">'+esc(r.address+" · "+a.channel)+'</span></span></span></button>';
-    })).join("");
+    const contacts=new Map();
+    state.options.forEach((account, option)=>account.recipients.forEach((recipient,index)=>{
+      if (state.chats.some(chat=>(chat.accountId||chat.simId||"sms")===account.id &&
+          ((chat.phone||chat.smsNumber)===recipient.address || (recipient.key.startsWith("tg:") && String(chat.username||"").toLowerCase()===recipient.key.slice(3))))) return;
+      const key=recipient.contactId||recipient.name||recipient.key;
+      if (!contacts.has(key)) contacts.set(key,{name:recipient.name||recipient.address,channels:new Map()});
+      const channels=contacts.get(key).channels, addressKey=account.channel+"/"+recipient.address;
+      if (!channels.has(addressKey)) channels.set(addressKey,[]);
+      channels.get(addressKey).push({account,recipient,option,index});
+    }));
+    const options=[...contacts.values()].map(({name,channels})=>
+      '<div class="deal-recipient"><strong>'+esc(name)+'</strong>'+[...channels.values()].map(choices=>{
+        const {account,recipient,option,index}=choices[0];
+        const attr=choices.length===1 ? 'data-option="'+option+'" data-recipient="'+index+'"' :
+          'data-senders="'+esc(choices.map(choice=>choice.option+":"+choice.index).join(","))+'"';
+        return '<button class="deal-start" type="button" '+attr+'>'+channelBadge(account.channel)+'<span>'+esc(account.channel)+'</span><small>'+esc(recipient.address)+'</small></button>';
+      }).join("")+'</div>').join("");
     $("#tabs").innerHTML = "";
-    $("#chatlist").innerHTML = (list(true,"Закреплённые") + list(false,"Переписка") +
+    $("#chatlist").innerHTML = assistant + ((list(true,"Закреплённые") + list(false,"Переписка") +
       (options ? '<div class="sectioncap">Начать переписку</div>'+options : "")) ||
-      '<p class="quickempty">Для этой карточки пока нет доступного канала. Проверьте контакты и подключения.</p>';
+      '<p class="quickempty">У этой сделки пока нет доступных переписок.</p>');
     return;
   }
   $("#chatlist").innerHTML =
-    assistant + list(true, "Закреплённые") +
-      list(false, folder === "archive" ? "В архиве" : "Все диалоги") ||
-    '<p class="quickempty">Диалогов пока нет</p>';
+    assistant + ((list(true,"Закреплённые")+list(false,folder==="archive"?"В архиве":query.trim()?"Результаты поиска":"Переписка")) ||
+    '<p class="quickempty">Диалогов пока нет</p>');
 }
 function messageFiles(m) {
   return m.files?.length ? m.files : m.file ? [m.file] : [];
@@ -390,11 +401,22 @@ function saveControl(file) {
   const label="Скачать "+esc(file.name);
   return '<button type="button" class="icon file-download" data-download="'+esc(file.id)+'" title="'+label+'" aria-label="'+label+'">'+icon("download")+'</button>';
 }
+function fileIcon(file) {
+  const ext=file.name.split(".").at(-1).toLowerCase();
+  const type={
+    doc:"docx",docx:"docx",odt:"docx",rtf:"rtf",xls:"xlsx",xlsx:"xlsx",xlsm:"xlsx",xlsb:"xlsx",
+    xlt:"xlsx",xltx:"xlsx",xltm:"xlsx",ods:"xlsx",csv:"csv",ppt:"pptx",pptx:"pptx",odp:"pptx",
+    pdf:"pdf",txt:"txt",log:"txt",md:"txt",zip:"zip",rar:"zip","7z":"zip",gz:"zip",html:"html",htm:"html",
+  }[ext] || (file.mime?.startsWith("audio/")?"audio":file.mime?.startsWith("video/")?"video":"");
+  return type ? '<img class="type-icon" src="/assets/file-types/'+type+'.svg" alt="" width="27" height="30">' :
+    '<span class="type-icon type-generic" aria-hidden="true">'+esc(/^[a-z0-9]{1,5}$/.test(ext)?ext.toUpperCase():"ФАЙЛ")+'</span>';
+}
 function fileHtml(m) {
   const files=messageFiles(m);
   const isVideo=file=>file.kind==="video" || /^(video\/mp4|video\/webm)$/.test(file.mime||"");
-  const pictures=files.filter(file=>isPicture(file)||isVideo(file));
+  const pictures=files.filter(file=>isPicture(file)||isVideo(file)||/\.tgs$/i.test(file.name));
   const media=pictures.map(file=>{
+    if(/\.tgs$/i.test(file.name))return '<div class="picture-tile"><button type="button" class="picture-open sticker-open" data-file="'+esc(file.id)+'" aria-label="Открыть стикер"><span data-sticker="'+esc(file.id)+'"></span></button>'+saveControl(file)+'</div>';
     if(isVideo(file)){
       const loop=file.kind==="gif"||file.kind==="sticker";
       const source=file.download?' src="'+esc(file.download+"&inline=1")+'"':"";
@@ -409,7 +431,7 @@ function fileHtml(m) {
     const kind=["video","audio","music"].includes(f.kind)?f.kind:previewType(f);
     const label=({video:"Видео",audio:"Голосовое",music:"Музыка"})[kind] || (kind || f.name.split(".").at(-1)).toUpperCase();
     const details=f.size ? " · "+Math.max(1,Math.round(f.size/1024))+" КБ" : "";
-    const content=icon(f.kind==="audio"?"mic":"file")+'<span><b>'+esc(f.name)+'</b><small>'+esc(label+details)+'</small></span>';
+    const content=fileIcon(f)+'<span><b>'+esc(f.name)+'</b><small>'+esc(label+details)+'</small></span>';
     const card=f.download && !kind ? '<a class="filecard" href="'+esc(f.download)+'" download="'+esc(f.name)+'" title="Скачать файл">'+content+'</a>' :
       '<button class="filecard" data-file="'+esc(f.id)+'" title="'+(kind?"Открыть предпросмотр":"Скачать файл")+'">'+content+'</button>';
     return '<div class="attachment-row">'+card+(kind?saveControl(f):"")+'</div>';
@@ -418,47 +440,199 @@ function fileHtml(m) {
 }
 function messageContent(m) {
   const attachments=fileHtml(m);
-  if(m.card?.href) return '<div class="message-caption">'+esc(m.text)+'</div><a class="card-open" target="_blank" rel="noopener noreferrer" href="'+esc(m.card.href)+'">'+esc(({poll:"Открыть опрос",tasks:"Открыть список задач",article:"Читать статью"})[m.card.kind])+'</a>';
-  const caption=m.text ? '<div class="message-caption">'+esc(m.text)+'</div>' : "";
-  return messageFiles(m).some(isPicture) ? attachments+caption : caption+attachments;
+  const placeholder={"[Событие MAX]":"Событие из истории MAX","[Вложение]":"Вложение из истории","[Вложение MAX]":"Вложение из истории MAX"};
+  const text=placeholder[m.text]||m.text;
+  const caption=text ? '<div class="message-caption">'+formattedText(text,m.formats,true,m.id===matchId?searchTerm:"")+'</div>' : "";
+  if(m.card?.href) return caption+'<a class="card-open" target="_blank" rel="noopener noreferrer" href="'+esc(m.card.href)+'">'+esc(({poll:"Открыть опрос",tasks:"Открыть список задач",article:"Читать статью"})[m.card.kind])+'</a>';
+  return (messageFiles(m).some(isPicture) ? attachments+caption : caption+attachments) +
+    BeChatText.content(m.content).map(nativeCard).join("");
+}
+function nativeCard(item) {
+  const coordinates="latitude" in item ? item.latitude.toFixed(5)+", "+item.longitude.toFixed(5) : "";
+  const point=coordinates ? "https://www.openstreetmap.org/?mlat="+item.latitude+"&mlon="+item.longitude+"#map=16/"+item.latitude+"/"+item.longitude : "";
+  const duration=item.duration ? Math.floor(item.duration/60)+":"+String(Math.round(item.duration%60)).padStart(2,"0") : "";
+  return '<section class="native-content '+item.kind+'"><strong>'+esc(item.title)+'</strong>'+
+    (item.detail||duration ? '<small>'+esc([item.detail,duration].filter(Boolean).join(" · "))+'</small>' : "")+
+    (item.options ? '<ul>'+item.options.map(value=>'<li>'+esc(value.text)+(value.votes===undefined?"":'<span>'+value.votes+'</span>')+'</li>').join("")+'</ul>' : "")+
+    (point||item.url?'<a class="actionlink" href="'+esc(point||item.url)+'" target="_blank" rel="noopener noreferrer">'+(point?esc(coordinates):"Открыть ссылку")+' '+icon("external")+'</a>':"")+
+    '</section>';
+}
+const spanTags={bold:"strong",italic:"em",underline:"u",strike:"s",mono:"code"};
+function formattedText(text,ranges,interactive=false,highlight="") {
+  const {spans,signals}=BeChatText.annotate(text,ranges);
+  const hits=[];
+  if(highlight?.trim()) {
+    const needle=highlight.trim().toLocaleLowerCase("ru"),haystack=text.toLocaleLowerCase("ru");
+    for(let i=haystack.indexOf(needle);i>=0 && hits.length<100;i=haystack.indexOf(needle,i+needle.length))
+      hits.push({start:i,end:i+needle.length,type:"hit"});
+  }
+  const markup=(a,b)=>{
+    const all=[...spans,...hits].filter(r=>r.start<b&&a<r.end);
+    const cuts=[a,...new Set(all.flatMap(r=>[r.start,r.end]).filter(pos=>a<pos&&pos<b)),b].sort((x,y)=>x-y);
+    return cuts.slice(1).map((end,i)=>{
+      const start=cuts[i];
+      let out=esc(text.slice(start,end));
+      for (const type of new Set(all.filter(r=>r.start<=start&&end<=r.end).map(r=>r.type))) {
+        const tag=type==="hit"?"mark":spanTags[type];
+        if(tag)out="<"+tag+">"+out+"</"+tag+">";
+      }
+      return out;
+    }).join("");
+  };
+  let html="", cursor=0;
+  for (const range of signals) {
+    if(range.start<cursor)continue;
+    html+=markup(cursor,range.start);
+    const label=markup(range.start,range.end);
+    if (range.type==="date") html+='<span class="msg-date">'+label+'</span>';
+    else if (!interactive) html+='<span class="msg-date">'+label+'</span>';
+    else {
+      const address=esc(range.url),domain=esc(new URL(range.url).hostname);
+      html+='<span class="message-link"><button type="button" class="link-copy" data-copy-link="'+address+'"'+
+        (range.custom?' data-link-domain="'+domain+'"':'')+'>'+label+'</button><a class="link-visit" href="'+address+
+        '" target="_blank" rel="noopener noreferrer" hidden>Открыть сайт '+icon("external")+'</a></span>';
+    }
+    cursor=range.end;
+  }
+  return html+markup(cursor,text.length);
+}
+let linkHoverTimer, linkHover;
+function hideLinkDomain() {
+  clearTimeout(linkHoverTimer);
+  linkHover?.querySelector(".link-domain")?.remove();
+  linkHover=null;
+}
+document.addEventListener("pointerover",event=>{
+  const button=event.target.closest("[data-link-domain]");
+  if (!button || event.pointerType!=="mouse" || linkHover===button)return;
+  hideLinkDomain();
+  linkHover=button;
+  linkHoverTimer=setTimeout(()=>{
+    if(linkHover!==button || !button.isConnected || !button.matches(":hover"))return;
+    const text=document.createElement("small");
+    text.className="link-domain";
+    text.setAttribute("role","tooltip");
+    text.textContent=button.dataset.linkDomain;
+    button.append(text);
+  },1200);
+});
+document.addEventListener("pointerout",event=>{
+  if(linkHover && !linkHover.contains(event.relatedTarget))hideLinkDomain();
+});
+async function copyMessageLink(button) {
+  const value=button.dataset.copyLink;
+  try { await navigator.clipboard.writeText(value); }
+  catch {
+    const input=document.createElement("textarea");
+    input.className="clipboard-target";input.value=value;
+    document.body.append(input);input.select();
+    const copied=document.execCommand("copy");
+    input.remove();button.focus({preventScroll:true});
+    if(!copied)throw Error("Не удалось скопировать ссылку");
+  }
+  button.nextElementSibling.hidden=false;
+  toast("Ссылка скопирована");
 }
 const deliveryLabel = {sent:"Отправлено",delivered:"Доставлено",read:"Прочитано"};
 function threadHtml(x) {
   let prior = "";
   return (x.hasEarlier ? '<button class="actionlink" data-act="earlier">Загрузить более ранние сообщения</button>' : "") + (
     x.messages
-      .map((m) => {
+      .map((m,index) => {
         let sep = "";
         const d = dayKey(m.at);
         if (d !== prior) {
           prior = d;
           sep = `<div class="day">${d === dayKey(Date.now()) ? "Сегодня, " : ""}${date(m.at)}</div>`;
         }
-        return `${sep}<div class="msg ${esc(m.side)}" data-mid="${esc(m.id)}"><div tabindex="0" aria-haspopup="dialog" class="bubble ${messageFiles(m).some(isPicture) ? "filebubble picture-bubble" : m.file ? "filebubble" : ""} ${searchTerm && m.text.toLowerCase().includes(searchTerm.toLowerCase()) ? "hit" : ""}">${m.side === "note" ? "<small>Внутренняя заметка</small><br>" : ""}${m.quote ? `<div class="replyquote">${m.quoteAuthor ? '<strong>'+esc(m.quoteAuthor)+'</strong>' : ""}${esc(m.quote)}</div>` : ""}${messageContent(m)}${m.reaction ? `<button type="button" class="message-reaction" title="Реакция в BeChat" aria-label="Снять реакцию ${esc(m.reaction)}">${esc(m.reaction)}</button>` : ""}<span class="meta">${x.channel === "SMS" && m.side === "out" ? esc(BeChatSms.labels[m.status] || m.status) + " · " : ""}${m.edited ? "изменено · " : ""}${time(m.at)} ${m.side === "out" ? (deliveryLabel[m.status] && x.channel !== "SMS" ? '<span class="delivery-state '+esc(m.status)+'">'+deliveryLabel[m.status]+'</span>' : "") + icon(m.status === "read" || m.status === "delivered" ? "checks" : ["sending", "queued", "scheduled", "unknown", "demo"].includes(m.status) ? "clock" : ["failed", "cancelled", "expired"].includes(m.status) ? "close" : "check") : ""}${x.channel !== "SMS" && ["failed", "unknown", "sending"].includes(m.status) ? { failed: "Ошибка", unknown: "Статус уточняется", sending: "Отправляется" }[m.status] : ""}</span></div></div>`;
+        const same=other=>other && m.side!=="note" && m.side===other.side &&
+          (m.authorId||m.author||"")===(other.authorId||other.author||"") &&
+          dayKey(other.at)===d && Math.abs(Date.parse(other.at)-Date.parse(m.at))<=5*60000;
+        const before=same(x.messages[index-1]),after=same(x.messages[index+1]);
+        const sender=m.author||"Отправитель";
+        const portrait=m.side==="note"?"":m.side==="in"?avatar(x):
+          '<span class="avatar sender-avatar" title="'+esc(sender)+'">'+esc(sender.trim().split(/\s+/).slice(0,2).map(word=>word[0]||"").join(""))+'</span>';
+        return `${sep}<div class="msg ${esc(m.side)}${before?" continues":""}${after?" grouped":""}" data-mid="${esc(m.id)}">${m.side!=="note"?'<div class="message-portrait">'+(after?"":portrait)+'</div>':""}<div tabindex="0" aria-haspopup="dialog" class="bubble ${messageFiles(m).some(isPicture) ? "filebubble picture-bubble" : m.file ? "filebubble" : ""} ${m.id===matchId ? "hit" : ""}">${m.side === "note" ? "<small>Внутренняя заметка</small><br>" : ""}${m.quote ? `<div class="replyquote">${m.quoteAuthor ? '<strong>'+esc(m.quoteAuthor)+'</strong>' : ""}${esc(m.quote)}</div>` : ""}${messageContent(m)}${m.reaction ? `<button type="button" class="message-reaction" title="Реакция в BeChat" aria-label="Снять реакцию ${esc(m.reaction)}">${esc(m.reaction)}</button>` : ""}<span class="meta">${x.channel === "SMS" && m.side === "out" ? esc(BeChatSms.labels[m.status] || m.status) + " · " : ""}${m.edited ? "изменено · " : ""}${time(m.at)} ${m.side === "out" ? (deliveryLabel[m.status] && x.channel !== "SMS" ? '<span class="delivery-state '+esc(m.status)+'">'+deliveryLabel[m.status]+'</span>' : "") + icon(m.status === "read" || m.status === "delivered" ? "checks" : ["sending", "queued", "scheduled", "unknown", "demo"].includes(m.status) ? "clock" : ["failed", "cancelled", "expired"].includes(m.status) ? "close" : "check") : ""}${x.channel !== "SMS" && ["failed", "unknown", "sending"].includes(m.status) ? { failed: "Ошибка", unknown: "Статус уточняется", sending: "Отправляется" }[m.status] : ""}</span></div></div>`;
       })
       .join("") || '<p class="quickempty">Здесь появятся сообщения диалога</p>'
-  );
+  ) + (x.hasLater ? '<button class="actionlink history-latest" data-act="latest">К последним сообщениям</button>' : "");
+}
+let matchIndex=0, matchedCount=0, matchId="", searchSequence=0;
+async function jumpToMessage(id) {
+  const chat=active;
+  const anchor=()=>$('#thread [data-mid="'+CSS.escape(id)+'"]');
+  if (!anchor()) {
+    aroundMessage=id;
+    historyLimit=100;
+    await refresh();
+    if(active!==chat || aroundMessage!==id)return;
+  }
+  render(false);
+  const target=anchor();
+  target?.scrollIntoView({block:"center"});
+  target?.classList.add("flash");
+  setTimeout(()=>target?.classList.remove("flash"),1100);
+}
+async function findMatch(index=0) {
+  const search=document.querySelector(".threadsearch"), chat=active, query=searchTerm?.trim();
+  const generation=++searchSequence;
+  if (!search || !chat) return;
+  const counter=search.querySelector(".resultsinfo");
+  const arrows=search.querySelectorAll("[data-search-step]");
+  for (const arrow of arrows) arrow.disabled=true;
+  if(!query) {
+    matchedCount=0; matchId="";counter.textContent="";
+    render(false);
+    return;
+  }
+  const result=await api("chats/"+encodeURIComponent(chat)+"/search?"+new URLSearchParams({q:query,hit:String(index)}));
+  if(active!==chat || generation!==searchSequence || !search.isConnected || searchTerm?.trim()!==query) return;
+  matchIndex=result.index;
+  matchedCount=result.count;
+  matchId=result.id||"";
+  counter.textContent=matchedCount ? (matchIndex+1)+" из "+matchedCount : "Совпадений нет";
+  for (const arrow of arrows) arrow.disabled=matchedCount<=1;
+  if (matchId) await jumpToMessage(matchId);
+  else render(false);
+}
+function stepMatch(step) {
+  if (matchedCount>1) return findMatch((matchedCount+matchIndex+step)%matchedCount);
+}
+const galleryFiles=new Map();
+let gallerySequence=0;
+async function showGallery(kind="visual",page=0) {
+  const chat=active, generation=++gallerySequence;
+  const views=[["visual","Фото и видео"],["documents","Документы"],["voice","Аудио"]];
+  const tabs='<div class="gallery-tabs">'+views.map(([key,label])=>
+    `<button class="tab${key===kind?" sel":""}" aria-pressed="${key===kind}" data-gallery="${key}:0">${label}</button>`).join("")+'</div>';
+  modal("Файлы и медиа",tabs+'<p class="minor" role="status">Загружаем вложения…</p>',"gallery");
+  const {items,more}=await api("chats/"+encodeURIComponent(chat)+"/media?"+new URLSearchParams({kind,page:String(page)}));
+  if (chat!==active || generation!==gallerySequence || activeModal!=="gallery") return;
+  for(const item of items)galleryFiles.set(item.id,item);
+  const rows=items.map(file=>`<div class="gallery-item">${fileHtml({file})}<button class="actionlink" data-source="${esc(file.message)}">${esc(date(file.at))} · К сообщению ${icon("external")}</button></div>`).join("");
+  modal("Файлы и медиа",tabs+(rows?'<div class="gallery-items '+kind+'">'+rows+"</div>":'<p class="minor">Здесь пока нет вложений.</p>')+
+    '<div class="gallery-tabs">'+(page?'<button class="tab" data-gallery="'+kind+':'+(page-1)+'">Предыдущая</button>':"")+
+    (more?'<button class="tab" data-gallery="'+kind+':'+(page+1)+'">Следующая</button>':"")+"</div>","gallery");
+  BeChatVoice.mount();
 }
 let presenceTimer;
+function avatarButton(chat) {
+  return chat.avatarVersion ? '<button type="button" class="avatar-zoom" data-act="avatar" aria-label="Открыть фото контакта">'+avatar(chat)+'</button>' : avatar(chat);
+}
 function refreshPresence() {
   clearTimeout(presenceTimer);
   const label=$("#chat-presence");
   const presence=c()?.presence;
   if(!label)return;
-  if(!presence){
-    label.textContent=c()?.channel==="SMS"?"":"Статус недоступен";
-    label.hidden=!label.textContent;
-    return;
-  }
-  const now=Date.now(), at=presence.at*1000;
-  const online=presence.kind==="online" && at>now;
+  const now=Date.now(), at=Number(presence?.at)*1000;
+  const online=presence?.kind==="online" && at>now;
   let value={
     recently:"Был(а) недавно", week:"Был(а) на этой неделе", month:"Был(а) в этом месяце",
-  }[presence.kind]||"";
+  }[presence?.kind]||"";
   if(online) {
     value="В сети";
     presenceTimer=setTimeout(refreshPresence,Math.max(0,at-now));
-  } else if(presence.kind==="offline") {
+  } else if(presence?.kind==="offline" && at>0) {
     const minutes=Math.max(0,Math.floor((now-at)/60000));
     if(minutes<1)value="Был(а) только что";
     else if(minutes<60){
@@ -472,17 +646,18 @@ function refreshPresence() {
     }
     presenceTimer=setTimeout(refreshPresence,60000);
   }
-  label.textContent=value||"Статус недоступен";
-  label.hidden=false;
+  label.textContent=c()?.channel==="SMS"?"":value||"Был(а) недавно";
+  label.hidden=!label.textContent;
   label.classList.toggle("online",online);
 }
 function renderHead() {
   const x = c();
   const sender = phoneMode ? phonePanel.sender?.label : x?.smsSender;
   $("#chathead").innerHTML = x
-    ? (phoneMode ? "" : btn("back", "back", "К диалогам", "icon mobileback")) +
-      `<button class="idbutton" data-act="info">${avatar(x)}<span><strong>${esc(x.name)}</strong><span class="chantext">${icon(chIcon(x.channel))}${esc(x.channel)}${phoneMode ? " · " + esc(ctx.get("phone")) : sender ? " · " + esc(sender) : ""}<span id="chat-presence" class="chat-presence" hidden></span></span></span></button><span class="tools">${phoneMode && sender ? '<small class="phone-sender" title="'+esc(sender)+'">'+esc(sender)+'</small>' : ""}${btn("find", "search", "Поиск по переписке")}${btn("info", "panel", "Карточка контакта")}${x.readOnly ? "" : btn("more", "more", "Действия с диалогом")}</span>`
+    ? (phoneMode ? '<button class="actionlink to-deal" data-act="to-deal">'+icon("back")+'К диалогам сделки</button>' : btn("back","back","К диалогам","icon mobileback")) +
+      `<div class="idbutton">${avatarButton(x)}<span><strong>${esc(x.name)}</strong><span class="chantext">${channelBadge(x.channel)}${esc(x.channel)}${phoneMode ? " · " + esc(ctx.get("phone")) : sender ? " · " + esc(sender) : ""}<span id="chat-presence" class="chat-presence" hidden></span></span></span></div><span class="tools">${phoneMode ? btn("feedback","chat","Обратная связь BeChat") : ""}${btn("find","search","Поиск по сообщениям")}${btn("info","panel","Карточка контакта")}${x.readOnly ? "" : btn("more","more","Действия с диалогом")}</span>`
     : "";
+  if (!x && phoneMode) $("#chathead").innerHTML='<button class="actionlink to-deal" data-act="to-deal">'+icon("back")+'К диалогам сделки</button><span class="tools">'+btn("feedback","chat","Обратная связь BeChat")+"</span>";
   refreshPresence();
 }
 function renderCompose() {
@@ -494,12 +669,64 @@ function renderCompose() {
   if (BeChatMedia.preserve(active,note) || BeChatAttachments.preserve(active,note)) return;
   const draft = draftBag()[active] || "";
   $("#composer").innerHTML =
-    `<div class="composewrap"><div class="composeactions"><button class="actionlink ${!note ? "sel" : ""}" data-act="message">${icon("chat")}Сообщение</button><button class="actionlink ${note ? "sel" : ""}" data-act="note">${icon("lock")}Заметка</button><button class="actionlink last" data-act="templates">${icon("bolt")}Шаблоны</button></div>${attachment || reply ? `<div class="attached">${icon(attachment ? "attach" : "reply")}${esc(attachment?.name || reply?.text)}${btn("clearattach", "close", "Убрать")}</div>` : ""}<div class="composebox">${c().channel === "SMS" && !note ? btn("sms-time", "clock", "Запланировать SMS") : btn("attach", "attach", "Прикрепить файл")}<textarea id="draft" aria-label="Текст сообщения" placeholder="${note ? "Заметка для коллег…" : "Написать сообщение…"}" maxlength="4000">${esc(draft)}</textarea>${btn("emoji", "smile", "Эмодзи")}${btn("send", "send", note ? "Сохранить заметку" : "Отправить", "icon send")}</div>${c().channel === "SMS" && !note ? '<div class="sms-meter" id="sms-meter"></div>' : ""}</div>`;
+    `<div class="composewrap${note?" note-compose":""}"><div class="composeactions"><button class="actionlink ${!note ? "sel" : ""}" data-act="message">${icon("chat")}Сообщение</button><button class="actionlink ${note ? "sel" : ""}" data-act="note">${icon("lock")}Заметка</button><button class="actionlink last" data-act="templates">${icon("bolt")}Шаблоны</button></div>${attachment || reply ? `<div class="attached">${icon(attachment ? "attach" : "reply")}${esc(attachment?.name || reply?.text)}${btn("clearattach", "close", "Убрать")}</div>` : ""}<div class="format-tools" hidden></div><div class="draft-preview" hidden></div><div class="composebox">${c().channel === "SMS" && !note ? btn("sms-time", "clock", "Запланировать SMS") : btn("attach", "attach", "Прикрепить файл")}<textarea id="draft" aria-label="Текст сообщения" placeholder="${note ? "Заметка для коллег…" : "Написать сообщение…"}" maxlength="4000">${esc(draft)}</textarea>${btn("emoji", "smile", "Эмодзи")}${note?'<button class="primary save-note" data-act="send">Сохранить заметку</button>':btn("send","send","Отправить","icon send")}</div>${c().channel === "SMS" && !note ? '<div class="sms-meter" id="sms-meter"></div>' : ""}</div>`;
   const clip = $('#composer [data-act="attach"]');
   if (clip) { clip.setAttribute("aria-haspopup","menu"); clip.setAttribute("aria-expanded","false"); }
   BeChatMedia.mount();
   updateSmsMeter();
+  renderDraftPreview();
 }
+const formatLabels={bold:"Полужирный",italic:"Курсив",underline:"Подчёркнутый",strike:"Зачёркнутый",link:"Гиперссылка",mono:"Моноширинный",clear:"Убрать форматирование"};
+const formatMarks={bold:"<b>Ж</b>",italic:"<em>К</em>",underline:"<u>Ч</u>",strike:"<s>З</s>",link:icon("external"),mono:"<code>Т</code>",clear:"×"};
+let selectedText;
+function supportedFormats() {
+  const channel=note?"Telegram":c()?.channel;
+  return BeChatText.supported[channel]||[];
+}
+function renderDraftPreview() {
+  const preview=$(".draft-preview"), input=$("#draft"), ranges=formatDrafts.get(draftKey())||[];
+  if (!preview || !input) return;
+  preview.hidden=!ranges.length;
+  preview.innerHTML=ranges.length ? formattedText(input.value,ranges) : "";
+}
+function showFormatTools() {
+  const input=$("#draft"), tools=$(".format-tools");
+  if (!tools || !input || document.activeElement!==input) return;
+  const {selectionStart:start,selectionEnd:end}=input;
+  if(start===end) {
+    tools.hidden=true;selectedText=null;
+    return;
+  }
+  selectedText={key:draftKey(),value:input.value,start,end};
+  const available=supportedFormats(), ranges=formatDrafts.get(draftKey())||[];
+  tools.innerHTML=[...BeChatText.styles,"clear"].map(type=>{
+    const disabled=type!=="clear" && !available.includes(type);
+    const description=disabled ? formatLabels[type]+" · "+c().channel+" не поддерживает этот формат" : formatLabels[type];
+    return `<span title="${esc(description)}"><button type="button" class="icon" data-style="${type}" aria-label="${esc(description)}" aria-pressed="${ranges.some(r=>r.type===type&&r.start<=start&&r.end>=end)}" ${disabled?"disabled":""}>${formatMarks[type]}</button></span>`;
+  }).join("");
+  tools.hidden=false;
+}
+function applyDraftFormat(type, url) {
+  const input=$("#draft"), selection=selectedText;
+  if(!selection || selection.key!==draftKey() || selection.value!==input?.value)return;
+  const {start,end}=selection, old=formatDrafts.get(draftKey())||[];
+  const existing=old.find(r=>r.type===type&&r.start<=start&&r.end>=end);
+  const ranges=old.flatMap(r=>{
+    if((type!=="clear"&&r.type!==type) || r.start>=end || start>=r.end)return [r];
+    return [r.start<start?{...r,end:start}:null,r.end>end?{...r,start:end}:null].filter(Boolean);
+  });
+  if(type!=="clear" && (!existing || url))ranges.push({type,start,end,...(url?{url}:{})});
+  formatDrafts.set(draftKey(),BeChatText.formats(input.value,ranges,note?"Telegram":c().channel,true));
+  renderDraftPreview();
+  input.focus({preventScroll:true});
+  input.setSelectionRange(start,end);
+  showFormatTools();
+}
+document.addEventListener("selectionchange",showFormatTools);
+document.addEventListener("select",showFormatTools);
+document.addEventListener("pointerdown",event=>{
+  if(event.target.closest(".format-tools [data-style]"))event.preventDefault();
+});
 const knownDealTitles=new Map(), requestedDealTitles=new Set();
 window.addEventListener("message",event=>{
   if(event.source!==parent || event.origin!==window.BECHAT_CONFIG?.crmOrigin ||
@@ -509,8 +736,8 @@ window.addEventListener("message",event=>{
   if(detailsOpen && !feedbackOpen)renderDetails();
 });
 function dealCards(chat) {
-  const current=ctx.get("entity")==="leads"?ctx.get("entityId"):null;
-  const ids=[...new Set([...(chat.linkedLeads||[]),chat.leadId].filter(id=>/^[1-9]\d{0,15}$/.test(String(id))).map(String))];
+  const current = chat.currentDeal || (ctx.get("entity")==="leads"?ctx.get("entityId"):"");
+  const ids=[...new Set([current,...(chat.linkedLeads||[]),chat.leadId].filter(id=>/^[1-9]\d{0,15}$/.test(String(id))).map(String))];
   if(!ids.length) return '<small class="deal-empty">По данным контакта пока нет совпадения в amoCRM.</small>';
   ids.sort((a,b)=>Number(b===current)-Number(a===current));
   const unresolved=ids.filter(id=>!requestedDealTitles.has(id) && !chat.linkedLeadNames?.[id]).slice(0,30);
@@ -518,11 +745,12 @@ function dealCards(chat) {
     for(const id of unresolved)requestedDealTitles.add(id);
     parent.postMessage({type:"bechat:crm:lead-names",ids:unresolved},window.BECHAT_CONFIG.crmOrigin);
   }
-  return ids.map(id=>{
-    const title=knownDealTitles.get(id)||chat.linkedLeadNames?.[id]||
+  const cards=ids.map(id=>{
+    const title=(id===current && chat.currentDealName)||knownDealTitles.get(id)||chat.linkedLeadNames?.[id]||
       (String(chat.leadId)===id && chat.deal ? chat.deal : "Сделка №"+id);
     return crmOrigin ? '<a class="dealbox" href="'+esc(crmOrigin)+'/leads/detail/'+id+'" target="_blank" rel="noopener"><strong>'+esc(title)+'</strong><span class="dealfoot">Открыть в amoCRM '+icon("external")+'</span></a>' : '<div class="dealbox"><strong>'+esc(title)+'</strong></div>';
-  }).join("");
+  });
+  return cards[0]+(cards.length>1 ? '<details class="detail-extra"><summary>Другие сделки · '+(cards.length-1)+'</summary>'+cards.slice(1).join("")+'</details>' : "");
 }
 function renderDetails() {
   const d = $("#details"),
@@ -534,10 +762,9 @@ function renderDetails() {
     d.innerHTML = "";
     return;
   }
-  d.innerHTML = `<div class="detailshead"><b>Карточка контакта</b>${btn("detailsclose", "close", "Закрыть карточку")}</div><div class="problock">${avatar(x)}<h2>${esc(x.name)}</h2><small>${esc(x.company || x.channel)}</small></div><section class="detailsection"><div class="sectioncap">${icon("brief")}Сделка</div>${dealCards(x)}</section><section class="detailsection"><div class="sectioncap">${icon("user")}Контакт</div>${[
-    ["Канал", x.channel],
-    ["Аккаунт", x.username ? "@" + x.username : x.peer || "—"],
-    ["Ответственный", x.owner || "—"],
+  const sections=new Set([...d.querySelectorAll("details[open]")].map(item=>item.querySelector("summary")?.textContent));
+  d.innerHTML = `<div class="detailshead"><b>Карточка контакта</b>${btn("detailsclose", "close", "Закрыть карточку")}</div><div class="problock">${avatarButton(x)}<h2>${esc(x.name)}</h2><small class="chantext">${channelBadge(x.channel)}${esc(x.channel)}</small></div><section class="detailsection"><div class="sectioncap">${icon("brief")}Сделка</div>${dealCards(x)}<div class="fielditem"><label>Ответственный</label><span>${esc(x.responsibleName || "—")}</span></div></section><section class="detailsection">${modalBtn("media","attach","Файлы и медиа")}${[
+    ["Контакт", x.username ? "@" + x.username : x.phone || x.smsNumber || "—"],
   ]
     .map(
       ([k, v]) =>
@@ -545,15 +772,13 @@ function renderDetails() {
     )
     .join(
       "",
-    )}${editable() && x.channel !== "SMS" && (x.phone || (x.channel === "WhatsApp" && x.peer)) && chatChannels().includes("SMS") ? modalBtn("contact-sms", "mail", "Написать SMS") : ""}</section><section class="detailsection"><div class="fmrow"><div class="sectioncap">${icon("tag")}Теги</div>${editable() ? btn("tags", "plus", "Изменить теги") : ""}</div><div class="pillset">${(x.tags || []).map((t) => `<span class="chip">${esc(t)}</span>`).join("") || "<small>Нет тегов</small>"}</div></section><section class="detailsection"><div class="fmrow"><div class="sectioncap">${icon("check")}Задачи</div>${editable() ? btn("task", "plus", "Добавить задачу") : ""}</div>${(x.tasks || []).map((t) => `<label class="taskitem"><input type="checkbox" data-task="${esc(t.id)}" ${t.done ? "checked" : ""} ${!editable() ? "disabled" : ""}>${esc(t.text)}</label>`).join("") || "<small>Нет задач</small>"}</section>`;
+    )}${editable() && x.channel !== "SMS" && (x.phone || (x.channel === "WhatsApp" && x.peer)) && chatChannels().includes("SMS") ? modalBtn("contact-sms", "mail", "Написать SMS") : ""}</section><details class="detailsection"><summary>Теги</summary>${editable() ? btn("tags", "plus", "Изменить теги") : ""}<div class="pillset">${(x.tags || []).map((t) => `<span class="chip">${esc(t)}</span>`).join("") || "<small>Нет тегов</small>"}</div></details><details class="detailsection"><summary>Задачи</summary>${editable() ? btn("task", "plus", "Добавить задачу") : ""}${(x.tasks || []).map((t) => `<label class="taskitem"><input type="checkbox" data-task="${esc(t.id)}" ${t.done ? "checked" : ""} ${!editable() ? "disabled" : ""}>${esc(t.text)}</label>`).join("") || "<small>Нет задач</small>"}</details>`;
+  for(const item of d.querySelectorAll("details")) item.open=sections.has(item.querySelector("summary")?.textContent);
 }
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
 function syncMotion() {
   const running = motion && !reducedMotion.matches;
   document.body.classList.toggle("no-motion", !running);
-  const sphere = document.getElementById("brand-sphere");
-  const src = running ? "assets/sphere-loop.webp" : "assets/sphere-still.webp";
-  if (sphere.getAttribute("src") !== src) sphere.setAttribute("src", src);
 }
 reducedMotion.addEventListener("change", syncMotion);
 function render(scroll = true) {
@@ -583,6 +808,7 @@ function render(scroll = true) {
   window.beChatMessageMenu?.sync();
   syncMotion();
   paintPhotos();
+  BeChatStickers.mount();
 }
 function emptyPhoneChat() {
   const { loading, error, options, contact } = phonePanel;
@@ -602,16 +828,20 @@ function replyFields(draft) {
 }
 function openChat(id) {
   feedbackOpen=false;
+  galleryFiles.clear();
   BeChatAttachments.close();
   BeChatMedia.cancel();
   if(active!==id)BeChatVoice.stop();
   if (active) modeDrafts[active+"|"+String(note)]={attachment,reply};
   active = id;
   historyLimit = 100;
+  aroundMessage = "";
   const saved=modeDrafts[id+"|false"];
   attachment = saved?.attachment||null;
   reply = saved?.reply||null;
   searchTerm = null;
+  searchSequence++;
+  matchId=""; matchedCount=0;
   note = false;
   document.body.classList.add("chat-open");
   document.querySelector(".threadsearch")?.remove();
@@ -669,8 +899,13 @@ async function attachmentBlob(file, signal) {
   }
 }
 async function activateAttachment(id, button, save = false) {
-  const file = c()?.messages.flatMap(m=>m.files || (m.file?[m.file]:[])).find(f=>f.id===id) || c()?.messages.find(m=>m.id===id)?.file;
+  const file = c()?.messages.flatMap(messageFiles).find(f=>f.id===id) || galleryFiles.get(id);
   if (!file) return;
+  if (!save && /\.tgs$/i.test(file.name)) {
+    modal("Стикер",'<div class="sticker-view" data-sticker="'+esc(file.id)+'"></div>',"sticker-preview");
+    BeChatStickers.mount();
+    return;
+  }
   if (!save && (isPicture(file) || ["video","audio","music"].includes(file.kind))) {
     const url=URL.createObjectURL(await attachmentBlob(file));
     modal(file.name,"","media-preview");
@@ -688,7 +923,8 @@ async function activateAttachment(id, button, save = false) {
 async function send() {
   if (sending || !editable() || !c()) return;
   const x = c(),
-    txt = (draftBag()[active] || "").trim(),
+    raw = draftBag()[active] || "",
+    txt = raw.trim(),
     f = attachment,
     q = reply,
     isNote = note;
@@ -698,8 +934,12 @@ async function send() {
 
   sending = true;
   $("#draft").disabled = true;
+  const trimStart=raw.length-raw.trimStart().length;
+  const formats=BeChatText.formats(txt,(formatDrafts.get(draftKey())||[]).map(r=>({...r,
+    start:Math.max(0,r.start-trimStart),end:Math.min(txt.length,r.end-trimStart)})),isNote?"Telegram":x.channel);
   const fingerprint = JSON.stringify([
     txt,
+    formats,
     f?.name,
     f?.size,
     f?.lastModified,
@@ -715,6 +955,7 @@ async function send() {
     id: attempt.id,
     side: isNote ? "note" : "out",
     text: txt,
+    formats,
     ...replyFields(q),
     at: new Date().toISOString(),
     status: "sent",
@@ -751,7 +992,10 @@ async function send() {
     if (!isNote) delete smsSchedule[x.id];
     delete modeDrafts[x.id+"|"+String(isNote)];
     delete attempts[x.id];
-    if ((draftBag(isNote)[x.id]||"").trim()===txt) delete draftBag(isNote)[x.id];
+    if ((draftBag(isNote)[x.id]||"").trim()===txt) {
+      delete draftBag(isNote)[x.id];
+      formatDrafts.delete(x.id+"|"+String(isNote));
+    }
     if (active === x.id && note === isNote && attachment===f) {
       attachment = null;
       reply = null;
@@ -774,15 +1018,17 @@ async function showFeedback(kind="") {
   document.querySelector(".pinbar")?.remove();
   document.querySelector(".threadsearch")?.remove();
   $("#details").className="details closed";
-  $("#chathead").innerHTML=btn("feedback-back","back","К диалогам","icon mobileback")+
-    '<span class="idbutton"><span class="avatar">'+icon("chat")+'</span><span><strong>Обратная связь BeChat</strong><span class="chantext">Бот</span></span></span>';
+  renderList();
+  $("#chathead").innerHTML=btn("feedback-back","back","Вернуться к переписке","icon feedback-back")+
+    '<span class="idbutton"><span class="avatar feedback-avatar"><img src="/bechat-mark.svg" alt=""></span><span><strong>Обратная связь BeChat</strong><span class="chantext">Бот</span></span></span>';
   const el=$("#thread");
   paintThread(el,"feedback",'<p class="quickempty">Загружаем историю…</p>');
   $("#composer").innerHTML="";
   const {items}=await api("feedback");
   if(!feedbackOpen || sequence!==feedbackSequence)return;
   const history=items.map(item=>'<div class="feedback-out"><span>'+esc(item.body)+'</span><small>'+
-    (item.kind==="bug"?"Ошибка":"Идея")+' · '+esc(time(item.at))+' · '+(item.delivered?"Доставлено":"В очереди")+'</small></div>').join("");
+    (item.kind==="bug"?"Ошибка":"Идея")+' · '+esc(time(item.at))+' · '+(item.delivered?"Доставлено":"В очереди")+
+    (item.leadName?' · '+esc(item.leadName):"")+'</small></div>').join("");
   const actions='<div class="feedback-actions">'+modalBtn("feedback-bug","chat","Сообщить об ошибке")+modalBtn("feedback-idea","plus","Предложить идею")+'</div>';
   const composer=kind?form("feedback-"+kind,'<label class="formfield"><span>'+(kind==="bug"?"Что произошло?":"Что можно улучшить?")+'</span><textarea name="body" required maxlength="2200" rows="2" placeholder="Напишите сообщение…"></textarea></label>','Отправить'):"";
   paintThread(el,"feedback",'<div class="feedback-dialog"><div class="feedback-in">Привет! Выберите, что хотите отправить команде BeChat.</div>'+history+'</div>');
@@ -793,9 +1039,27 @@ async function handle(act) {
   if(act==="feedback")return showFeedback();
   if(act==="feedback-back"){feedbackOpen=false;document.body.classList.remove("chat-open");render();return;}
   if(act==="feedback-bug"||act==="feedback-idea")return showFeedback(act.slice(9));
+  if(act==="to-deal") {
+    const url=new URL(location.href);
+    for (const key of ["mode","phone","account","channel"]) url.searchParams.delete(key);
+    location.replace(url.href);
+    return;
+  }
+  if(act==="avatar" && c()?.avatarVersion) {
+    modal(c().name,'<div class="avatar-view"><img class="contact-photo" alt="'+esc(c().name)+'" data-avatar="'+esc(active)+'"></div>');
+    paintPhotos();
+    return;
+  }
+  if(act==="latest") {
+    aroundMessage="";
+    historyLimit=100;
+    await refresh();
+    render();
+    return;
+  }
   if (act === "earlier") {
     const el=$("#thread"), height=el.scrollHeight, top=el.scrollTop;
-    historyLimit+=200;
+    historyLimit=Math.min(2000,historyLimit+200);
     await refresh(); render(false); el.scrollTop=top+el.scrollHeight-height;
     return;
   }
@@ -810,8 +1074,7 @@ async function handle(act) {
     query = "";
     $("#query").value = "";
     document.body.classList.remove("chat-open");
-    renderList();
-    renderRail();
+    render();
     return;
   }
   if (act === "back") {
@@ -845,10 +1108,12 @@ async function handle(act) {
     const commonSender = state.sharedSms?.sender;
     modal(
       "Настройки",
-      `<div class="modalrow"><div><b>${esc(profile.name)}</b><small style="display:block">${esc(profile.role)}</small></div>${icon("user")}</div>${themeOptions()}<label class="modalrow">Анимации интерфейса<input id="motion" type="checkbox" ${motion ? "checked" : ""}></label>` +
+      `<div class="modalrow"><div><b>${esc(profile.name)}</b><small style="display:block">${esc(profile.role)}</small></div>${icon("user")}</div>` +
+        modalBtn("themes","image","Темы оформления",currentThemeLabel()) +
+        `<label class="modalrow">Анимации интерфейса<input id="motion" type="checkbox" ${motion ? "checked" : ""}></label>` +
         actionRow(
           "accounts",
-          "Мои мессенджеры",
+          "Мои аккаунты",
           "Telegram, WhatsApp, MAX и ВКонтакте",
           "network",
         ) +
@@ -869,6 +1134,7 @@ async function handle(act) {
     );
     return;
   }
+  if (act === "themes") return modal("Темы оформления",themeOptions(),"themes");
   if (act === "logout") {
     await api("logout", "POST", {});
     clearIdentity();
@@ -947,16 +1213,7 @@ async function handle(act) {
     setTimeout(() => target?.classList.remove("flash"), 1000);
     return;
   }
-  if (act === "media") {
-    modal(
-      "Вложения",
-      x.messages
-        .filter((m) => m.file)
-        .map((m) => '<div class="mediaentry">' + fileHtml(m) + "</div>")
-        .join("") || '<p class="minor">В этом диалоге пока нет вложений</p>',
-    );
-    return;
-  }
+  if (act === "media") return showGallery();
   if (act === "pinmessage") {
     modal(
       "Закрепить сообщение",
@@ -978,6 +1235,7 @@ async function handle(act) {
   if (act === "info" || act === "detailsclose") {
     detailsOpen = act === "info" ? !detailsOpen : false;
     renderDetails();
+    paintPhotos();
     return;
   }
   if (act === "message" || act === "note") {
@@ -1021,17 +1279,18 @@ async function handle(act) {
     return;
   }
   if (act === "find") {
-    if (c()?.hasEarlier) {historyLimit=10000000;await refresh();render(false);}
     const existing = document.querySelector(".threadsearch");
     if (existing) {
       existing.remove();
       searchTerm = null;
+      searchSequence++;
+      matchId="";matchedCount=0;
       render(false);
       return;
     }
     $("#chathead").insertAdjacentHTML(
       "afterend",
-      `<label class="search threadsearch">${icon("search")}<input class="inlineinput" id="threadq" placeholder="Найти сообщение"><span class="resultsinfo"></span>${btn("find", "close", "Закрыть поиск")}</label>`,
+      `<div class="search threadsearch" role="search">${icon("search")}<input class="inlineinput" id="threadq" aria-label="Поиск по сообщениям" placeholder="Найти в переписке" maxlength="200"><span class="resultsinfo" role="status"></span><button class="icon" data-search-step="-1" aria-label="К более новому совпадению" disabled>${icon("up")}</button><button class="icon" data-search-step="1" aria-label="К более раннему совпадению" disabled>${icon("down")}</button>${btn("find", "close", "Закрыть поиск")}</div>`,
     );
     $("#threadq").focus();
     return;
@@ -1051,9 +1310,6 @@ async function handle(act) {
               "archive",
               x.archived ? "Вернуть из архива" : "Переместить в архив",
             ) +
-            modalBtn("reply", "reply", "Цитировать сообщение") +
-            modalBtn("pinmessage", "pin", "Закрепить сообщение") +
-            modalBtn("media", "attach", "Вложения диалога") +
             (x.channel === "WhatsApp"
               ? modalBtn(
                   "wabapreset",
@@ -1129,6 +1385,12 @@ async function handle(act) {
 async function submit(action, fd) {
   const get = (k) => String(fd.get(k) || "").trim(),
     x = c();
+  if(action==="draft-link"){
+    const url=BeChatText.link(get("url"));
+    if(!url)throw Error("Укажите адрес сайта с HTTP или HTTPS");
+    closeModal();
+    return applyDraftFormat("link",url);
+  }
   if(action==="feedback-bug"||action==="feedback-idea"){
     const body=get("body");
     if(!body)throw Error("Напишите сообщение");
@@ -1229,6 +1491,43 @@ document.addEventListener("click", (e) =>
     if (!target) return;
     if (!token && !target.closest("#modal")) {showAmoLogin(); if(embeddedCRM) await beginSignIn(); return;}
     const a = target.dataset;
+    if(a.chooseTheme) {
+      chooseTheme(a.chooseTheme);
+      return;
+    }
+    if (a.copyLink) return copyMessageLink(target);
+    if (a.style) {
+      if(a.style==="link") {
+        modal("Гиперссылка",form("draft-link",field("Адрес сайта","url","","text",true),"Вставить ссылку"),"draft-link");
+      } else applyDraftFormat(a.style);
+      return;
+    }
+    if (a.searchStep) return stepMatch(Number(a.searchStep));
+    if (a.gallery) {
+      const [kind,page]=a.gallery.split(":");
+      return showGallery(kind,Number(page));
+    }
+    if (a.source) { closeModal(); return jumpToMessage(a.source); }
+    if (a.scope && a.scope!==workspaceScope) {
+      const old=workspaceScope;
+      workspaceScope=a.scope;
+      aroundMessage="";
+      feedbackOpen=false;
+      document.querySelector(".threadsearch")?.remove();
+      searchTerm=null;searchSequence++;matchId="";matchedCount=0;
+      try { await refresh();openChat(active); }
+      catch(error){ workspaceScope=old;throw error; }
+      return;
+    }
+    if (a.senders) {
+      const choices=a.senders.split(",").map(value=>{
+        const [option,index]=value.split(":").map(Number);
+        const account=state.options[option],recipient=account?.recipients[index];
+        return recipient ? `<button class="modalbtn" data-option="${option}" data-recipient="${index}">${channelBadge(account.channel)}<span>${esc(account.label || account.channel)}</span></button>` : "";
+      });
+      modal("Аккаунт отправителя",choices.join(""));
+      return;
+    }
     if (phoneMode && a.sender) return openPhoneChat(a.sender);
     if (phoneMode && a.act === "phone-retry") return openPhoneChat(phonePanel.account);
     if (phoneMode && a.act === "phone-choose") return openPhoneChat("");
@@ -1241,6 +1540,7 @@ document.addEventListener("click", (e) =>
       try {
         const { id } = await api("chats", "POST", {accountId:option.id,channel:option.channel,peer:recipient.address});
         await refresh();
+        closeModal();
         openChat(id);
       } finally { target.disabled = false; }
       return;
@@ -1270,6 +1570,7 @@ document.addEventListener("click", (e) =>
     if (a.template && c() && editable()) {
       const t = state.templates.find((t) => t.id === a.template);
       draftBag()[active] = t.text.replaceAll("{имя}", c().name.split(" ")[0]);
+      formatDrafts.delete(draftKey());
       closeModal();
       renderCompose();
       $("#draft").focus();
@@ -1321,7 +1622,11 @@ document.addEventListener("submit", (e) => {
 });
 document.addEventListener("input", (e) => {
   if (e.target.id === "draft") {
+    const value=e.target.value, key=draftKey();
+    formatDrafts.set(key,BeChatText.edited(draftBag()[active]||"",value,formatDrafts.get(key)||[]));
     draftBag()[active] = e.target.value;
+    renderDraftPreview();
+    showFormatTools();
     BeChatMedia.sync();
     updateSmsMeter();
   }
@@ -1333,13 +1638,11 @@ document.addEventListener("input", (e) => {
   }
   if (e.target.id === "threadq") {
     searchTerm = e.target.value;
-    paintThread($("#thread"),active,threadHtml(c()));
-    BeChatVoice.mount();
-    const hits = document.querySelectorAll(".hit");
-    document.querySelector(".resultsinfo").textContent = searchTerm
-      ? "Найдено: " + hits.length
-      : "";
-    hits[0]?.scrollIntoView({ block: "nearest" });
+    matchId="";
+    matchedCount=0;
+    searchSequence++;
+    clearTimeout(findMatch.timer);
+    findMatch.timer=setTimeout(()=>guarded(()=>findMatch()),200);
   }
 });
 document.addEventListener("change", (e) =>
@@ -1378,6 +1681,11 @@ document.addEventListener("change", (e) =>
 );
 document.addEventListener("keydown", (e) => {
   if (e.isComposing) return;
+  if (e.target.id==="threadq" && ["Enter","ArrowUp","ArrowDown"].includes(e.key)) {
+    e.preventDefault();
+    guarded(()=>stepMatch(e.key==="ArrowUp" || e.shiftKey ? -1 : 1));
+    return;
+  }
   if (e.target.id === "draft" && e.key === "Enter" && !e.shiftKey) {
     e.preventDefault();
     guarded(send);

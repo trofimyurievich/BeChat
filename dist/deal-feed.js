@@ -81,13 +81,15 @@ async function publishDealHistory(key) {
   try {
     let cursor=0;
     const items=[];
+    let presence={};
     do {
       const page=await api("deal-timeline?"+new URLSearchParams({lead:feedParams.get("entityId"),after:String(cursor)}));
       if(generation!==timelineGeneration)return;
       items.push(...page.items);
+      presence=page.presence||presence;
       cursor=page.next;
     } while(cursor!==null);
-    feedParent("history",{lead:feedParams.get("entityId"),items});
+    feedParent("history",{lead:feedParams.get("entityId"),items,presence});
     publishedHistory=key;
   } catch {
     if(generation===timelineGeneration) setTimeout(()=>{if(token)renderDealFeed();},4000);
@@ -102,7 +104,7 @@ function renderDealFeed() {
   if (chronological) publishDealHistory(JSON.stringify([knownRevision,state.chats.map(c=>c.id)]));
   const groups = (chronological?[]:state.chats).map(chat => {
     const messages = chat.messages.filter(m => ["in","out"].includes(m.side)).slice(-6);
-    return '<article><header>[' + esc(chat.channel) + '] ' + esc(chat.name) + '</header>' +
+    return '<article><header>'+channelBadge(chat.channel)+' ' + esc(chat.name) + '</header>' +
       messages.map(m => '<div class="feed-line ' + (m.side === "out" ? "out" : "in") +
         '"><div><small>' + esc(new Date(m.at).toLocaleString("ru-RU",{dateStyle:"short",timeStyle:"short"})) +
         ' · ' + esc(m.side === "in" ? chat.name : m.author || chat.owner) +

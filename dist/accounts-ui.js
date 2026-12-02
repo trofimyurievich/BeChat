@@ -71,7 +71,7 @@ function settingsNav() {
 async function openPersonalAccounts() {
   const rows = await api("accounts");
   modal(
-    "Мои мессенджеры",
+    "Мои аккаунты",
     rows
       .map((a) =>
         actionRow(

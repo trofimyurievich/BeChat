@@ -55,6 +55,28 @@ async function readEntity(type, id, userId, withRelations) {
   if (res.status === 204) throw Object.assign(Error("Карточка недоступна в amoCRM"), {http:404});
   return res.json();
 }
+async function readCollection(type, userId, filter, values, relations = "") {
+  if (!env.AMO_TOKEN || !crmOrigin) throw Object.assign(Error("Попросите администратора подключить amoCRM к BeChat."), {http:503});
+  const items = [];
+  for (let page = 1; page <= 1000; page++) {
+    const url = new URL("/api/v4/" + type,crmOrigin);
+    url.searchParams.set("limit","250");
+    url.searchParams.set("page",String(page));
+    if (relations) url.searchParams.set("with",relations);
+    for (const id of values) url.searchParams.append("filter["+filter+"][]",String(id));
+    const response = await fetch(url,{
+      headers:{Authorization:"Bearer "+env.AMO_TOKEN,"X-Context-User-ID":String(userId),Accept:"application/json"},
+      redirect:"error",signal:AbortSignal.timeout(8000),
+    });
+    if (response.status === 204 || (type === "contacts" && response.status === 403)) return items;
+    if (!response.ok) break;
+    const data = await response.json();
+    if (!Array.isArray(data._embedded?.[type])) break;
+    items.push(...data._embedded[type]);
+    if (!data._links?.next) return items;
+  }
+  throw Object.assign(Error("amoCRM не подтвердила список сделок. Попробуйте ещё раз."),{http:503});
+}
 let cachedStaff = null, loadingStaff = null;
 function readStaff() {
   if (!env.AMO_TOKEN || !crmOrigin) return Promise.resolve(null);
@@ -74,7 +96,8 @@ function readStaff() {
       for (const user of data._embedded.users) {
         if (!/^[1-9]\d{0,15}$/.test(String(user.id))) continue;
         users.push({ uid: String(user.id), name: String(user.name || "").trim().slice(0,160),
-          eligible: user.rights?.is_active === true && user.rights?.is_free !== true });
+          eligible: user.rights?.is_active === true && user.rights?.is_free !== true,
+          group: user.rights?.group_id === null ? "default" : /^[1-9]\d*$/.test(String(user.rights?.group_id)) ? String(user.rights.group_id) : null });
       }
       if (!data._links?.next) {
         cachedStaff = { expires: Date.now() + 120000, users };
@@ -153,6 +176,7 @@ export {
   signature,
   amoPost,
   readEntity,
+  readCollection,
   readStaff,
   hasCrmPhone,
   importMessage,

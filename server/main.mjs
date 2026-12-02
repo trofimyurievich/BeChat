@@ -1,5 +1,5 @@
 import { chatKeys, crmLinks, telegramName } from "./crm-links.mjs";
-import { crmId, dealReader, matchesDeal, phoneNumber, recipientChoices } from "./deal-access.mjs";
+import { crmId, dealReader, workspaceReader, matchesDeal, phoneNumber, recipientChoices } from "./deal-access.mjs";
 import { restoreMaxChats } from "./max-reconnect.mjs";
 import { makeCard, cardPages, cardAnnouncement } from "./cards.mjs";
 import { searchGifs, getAnimation, normalizeVoice, voiceText } from "./media.mjs";
@@ -9,7 +9,9 @@ import { legacyMedia } from "./accounts.mjs";
 import { createPersonal, corporateOwner } from "./personal.mjs";
 import { createSmsService } from "./sms.mjs";
 import { corporateAccess } from "./corporate-access.mjs";
+import { workbookPreview } from "./workbook.mjs";
 import smsCore from "../dist/sms-core.js";
+import messageContent from "../dist/message-content.js";
 import { get as httpsGet } from "node:https";
 import { rootCertificates } from "node:tls";
 import { Readable } from "node:stream";
@@ -36,6 +38,7 @@ import {
   signature,
   amoPost,
   readEntity,
+  readCollection,
   readStaff,
   hasCrmPhone,
   importMessage,
@@ -62,6 +65,7 @@ const authSettings = authConfig(env);
 const dbPath = resolve(env.BECHAT_DB || "data/bechat.sqlite");
 mkdirSync(dirname(dbPath), { recursive: true });
 const db = new DatabaseSync(dbPath);
+db.function("chat_fold", { deterministic:true }, value=>String(value??"").toLocaleLowerCase("ru"));
 db.exec(`PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;
 CREATE TABLE IF NOT EXISTS chats(id TEXT PRIMARY KEY,channel TEXT,peer TEXT,owner TEXT,meta TEXT,UNIQUE(channel,peer));
 CREATE TABLE IF NOT EXISTS messages(id TEXT PRIMARY KEY,chat TEXT REFERENCES chats(id),remote TEXT,body TEXT);
@@ -80,6 +84,9 @@ CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY,path TEXT,body TEXT,attempt 
 CREATE TABLE IF NOT EXISTS wa_receipts(remote TEXT PRIMARY KEY,status TEXT);
 CREATE TABLE IF NOT EXISTS feedback(id TEXT PRIMARY KEY,uid TEXT NOT NULL,kind TEXT NOT NULL,body TEXT NOT NULL,at INTEGER NOT NULL,delivered INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS analytics_visits(uid TEXT NOT NULL,day TEXT NOT NULL,PRIMARY KEY(uid,day));`);
+const feedbackColumns = new Set(db.prepare("PRAGMA table_info(feedback)").all().map(row=>row.name));
+if (!feedbackColumns.has("lead")) db.exec("ALTER TABLE feedback ADD COLUMN lead TEXT");
+if (!feedbackColumns.has("lead_name")) db.exec("ALTER TABLE feedback ADD COLUMN lead_name TEXT");
 const run = (sql, ...a) => db.prepare(sql).run(...a),
   one = (sql, ...a) => db.prepare(sql).get(...a),
   many = (sql, ...a) => db.prepare(sql).all(...a);
@@ -120,9 +127,12 @@ async function deliverFeedback(){
     const items=many("SELECT f.*,s.name FROM feedback f LEFT JOIN amo_staff s ON s.uid=f.uid WHERE delivered=0 ORDER BY at LIMIT 10");
     for(const item of items){
       const kind=item.kind==="bug"?"Ошибка":"Идея";
+      const link = crmOrigin && crmId(item.lead) ? crmOrigin+"/leads/detail/"+item.lead : "";
+      const context = link ? "\n\n"+(item.lead_name || "Сделка №"+item.lead)+"\n"+link : "";
       const response=await fetch("https://api.telegram.org/bot"+env.BECHAT_FEEDBACK_BOT_TOKEN+"/sendMessage",{
         method:"POST",headers:{"Content-Type":"application/json"},
-        body:JSON.stringify({chat_id:env.BECHAT_FEEDBACK_CHAT_ID,text:"BeChat · "+kind+"\n"+(item.name||"Сотрудник")+"\n\n"+item.body}),
+        body:JSON.stringify({chat_id:env.BECHAT_FEEDBACK_CHAT_ID,text:"BeChat · "+kind+"\n"+(item.name||"Сотрудник")+"\n\n"+item.body+context,
+          link_preview_options:{is_disabled:true}}),
         signal:AbortSignal.timeout(10000),
       });
       if(!response.ok||!(await response.json()).ok)break;
@@ -170,6 +180,10 @@ const leadership = new Set([...authSettings.roles].filter(([,role]) => role === 
 const personalAllowed = u => u.role !== "observer" && (leadership.has(String(u.uid)) || grants.granted(personalGrant,u.uid,"send"));
 const personalRestriction = "Руководитель может разрешить подключение личных аккаунтов в настройках BeQuick.";
 const loadDeal = dealReader(readEntity);
+const loadWorkspace = workspaceReader(readCollection);
+const canReviewTeam = u => Boolean(one("SELECT 1 FROM corporate_channel_grants WHERE uid=? AND mode='observe' LIMIT 1",String(u.uid)));
+const staffName = (uid,staff) => staff?.find(person=>person.uid===uid)?.name ||
+  (uid ? one("SELECT name FROM amo_staff WHERE uid=?",uid)?.name : "") || "";
 async function loadCardFor(u, type, id, phone = "") {
   if (env.AMO_TOKEN) return loadDeal(u, type, id, phone);
   // The widget supplies identifiers for this employee's own conversations.
@@ -439,22 +453,28 @@ function matchMaxCard(owner,lead) {
   }
 }
 const presenceByChat=new Map(), presenceRequested=new Map(), mediaRecoveryRequested=new Map();
-function recoverTelegramMedia(row) {
-  if(row?.channel!=="Telegram")return;
+function recoverProviderHistory(row) {
+  if(!row || !["Telegram","MAX"].includes(row.channel))return;
   const meta=JSON.parse(row.meta),now=Date.now();
   if(!meta.accountId || !meta.remotePeer || (mediaRecoveryRequested.get(row.id)||0)>now)return;
   mediaRecoveryRequested.set(row.id,now+3600000);
-  const ids=many("SELECT remote FROM messages WHERE chat=? AND remote IS NOT NULL AND json_extract(body,'$.file') IS NULL AND json_extract(body,'$.text')='[Вложение]' ORDER BY rowid DESC LIMIT 10",row.id)
-    .map(record=>record.remote).filter(value=>/^[1-9]\d{0,10}$/.test(value));
-  if(ids.length)void accounts.recoverTelegramMedia(meta.accountId,meta.remotePeer,ids).catch(()=>{});
+  const ids=many("SELECT remote FROM messages WHERE chat=? AND remote IS NOT NULL AND json_extract(body,'$.content') IS NULL AND json_extract(body,'$.text') IN ('[Вложение]','[Событие MAX]','[Вложение MAX]') ORDER BY rowid DESC LIMIT 20",row.id)
+    .map(record=>record.remote).filter(value=>/^-?\d{1,20}$/.test(value));
+  if(ids.length)void accounts.recoverHistory(meta.accountId,meta.remotePeer,ids).catch(()=>{});
 }
 function requestPresence(row) {
-  if(!row || !["Telegram","WhatsApp","ВКонтакте"].includes(row.channel))return;
+  if(!row || row.channel==="SMS")return;
   const meta=JSON.parse(row.meta);
   const now=Date.now();
   if(!meta.accountId || !meta.remotePeer || (presenceRequested.get(row.id)||0)>now)return;
   presenceRequested.set(row.id,now+90000);
   void accounts.watchPresence(meta.accountId,meta.remotePeer).catch(()=>{});
+}
+function updatePeerStates(rows) {
+  for (const [chat, expires] of presenceRequested) {
+    if (expires <= Date.now()) presenceRequested.delete(chat);
+  }
+  for (const row of new Set(rows.filter(Boolean))) requestPresence(row);
 }
 function ingest(v) {
   if(v.presence) {
@@ -530,8 +550,12 @@ function ingest(v) {
   const target = v.reply?.remote && one("SELECT body FROM messages WHERE chat=? AND remote=?", row.id, v.reply.remote);
   const originalMessage = target && JSON.parse(target.body);
   const incomingQuote = v.reply && {
-    quote: trim(v.reply.text || originalMessage?.text || originalMessage?.file?.name, 220) || "Сообщение MAX",
+    quote: trim(v.reply.text || originalMessage?.text || originalMessage?.file?.name, 220) || "Сообщение",
     quoteAuthor: trim(originalMessage?.author || v.reply.author, 120),
+  };
+  const content=messageContent.content(v.content);
+  const incoming=v.channel==="WhatsApp" ? messageContent.whatsappIncoming(v.text||"") : {
+    text:v.text||"",formats:messageContent.formats(v.text||"",v.formats,null,true),
   };
   const attachments = (v.mediaItems||[]).filter(f=>Number.isSafeInteger(f.slot) && f.slot>=0 && f.slot<100).map(f=>{
     const fid=createHash("sha256").update(mid+":"+f.slot).digest("hex"), name=trim(f.name,180)||"Вложение";
@@ -555,6 +579,18 @@ function ingest(v) {
       Object.assign(original, incomingQuote);
       changed = true;
     }
+    if (content.length && JSON.stringify(original.content)!==JSON.stringify(content)) {
+      original.content=content;changed=true;
+    }
+    if (incoming.formats.length && !original.formats?.length && (original.text===v.text || original.text===incoming.text)) {
+      original.formats=incoming.formats;
+      original.text=incoming.text;
+      changed=true;
+    }
+    if ((attachments.length || content.length) && /^\[(?:Вложение(?: MAX)?|Событие MAX)\]$/.test(original.text)) {
+      original.text=incoming.text;
+      changed=true;
+    }
     if(attachments.length && (JSON.stringify(original.files)!==JSON.stringify(attachments) || original.text==="[Вложение MAX]")) {
       original.files=attachments;original.file=attachments[0];
       if(["[Вложение MAX]","[Вложение]"].includes(original.text))original.text=v.text==="[Вложение]"?"":v.text||"";
@@ -573,7 +609,9 @@ function ingest(v) {
     id: mid,
     side: v.outgoing ? "out" : "in",
     ...incomingQuote,
-    text: attachments.length && v.text==="[Вложение]" ? "" : v.text || "",
+    text: attachments.length && v.text==="[Вложение]" ? "" : incoming.text,
+    ...(incoming.formats.length?{formats:incoming.formats}:{}),
+    ...(content.length?{content}:{}),
     at: v.at,
     ...(v.outgoing ? { status: readReceipts.forMessage(v.channel,v.peer,v.remoteId,v.at) || "sent" } : {}),
     ...(attachments.length?{files:attachments,file:attachments[0]}:{}),
@@ -674,6 +712,7 @@ async function sendMessage(u, row, input, amoId = "") {
           row.id,
         )
       : null;
+  const formats=messageContent.formats(text,input.formats,isNote?"Telegram":row.channel);
   if (input.file && !file) bad(400, "Файл недоступен");
   const card = input.card ? {...makeCard(input.card),owner:u.login} : null;
   if (card && (file || row.channel==="SMS" && !isNote)) bad(400,"Этот канал не поддерживает карточки");
@@ -705,6 +744,8 @@ async function sendMessage(u, row, input, amoId = "") {
     ...(quoteAuthor ? { quoteAuthor } : {}),
     side: isNote ? "note" : "out",
     author: u.name,
+    authorId: String(u.uid),
+    ...(formats.length ? {formats} : {}),
     at: stamp(),
     status: isNote ? "saved" : "sending",
     ...(amoId ? { amoId } : {}),
@@ -733,10 +774,10 @@ async function sendMessage(u, row, input, amoId = "") {
   });
   if (isNote) return m;
   try {
-    const quoted = m.quote && !replyRemote
-      ? { ...m, text: "❝ " + m.quote + "\n\n" + m.text }
-      : m;
-    const outbound=card ? {...quoted,text:cardAnnouncement(card,quoted.text,authSettings.origin,row.channel)} : quoted;
+    const prefix=m.quote && !replyRemote ? "❝ "+m.quote+"\n\n" : "";
+    const quoted=prefix ? {...m,text:prefix+m.text,
+      formats:formats.map(range=>({...range,start:range.start+prefix.length,end:range.end+prefix.length}))} : m;
+    const outbound=card ? {...quoted,text:cardAnnouncement(card,quoted.text,authSettings.origin,row.channel),formats:[],nativeCard:true} : quoted;
     const remote = JSON.parse(row.meta).accountId
       ? await accounts.send(row, outbound, file, replyRemote)
       : await sendProvider(row, outbound, file);
@@ -1024,7 +1065,7 @@ async function route(req, res) {
     return json(res, { service: "BeChat", status: "live" });
   if (path === "/healthz" && method === "GET") {
     if (!one("SELECT 1 AS healthy")?.healthy) bad(503, "База недоступна");
-    return json(res, { service: "BeChat", version: "1.5.0", status: "ok" });
+    return json(res, { service: "BeChat", version: "1.6.0", status: "ok" });
   }
   if (path==="/internal/analytics" && method==="GET") {
     if(!equal(env.BECHAT_ANALYTICS_TOKEN, req.headers.authorization?.replace(/^Bearer /,"")))bad(404,"Страница недоступна");
@@ -1110,6 +1151,16 @@ async function route(req, res) {
     let cardPromise;
     const card = () => cardPromise ||= context ? loadCardFor(u, context.type, context.id, context.phone) : Promise.resolve(null);
     const scopedChat = async (id) => visibleChat(id, u, await card());
+    if (path.startsWith("/api/workbook/") && method==="GET") {
+      const file=one("SELECT * FROM files WHERE id=?",decodeURIComponent(path.slice("/api/workbook/".length)));
+      if(!file?.chat)bad(404,"Книга недоступна");
+      const row=await scopedChat(file.chat);
+      if(file.size>16*1024*1024)bad(413,"Книга слишком большая для предпросмотра");
+      const result=await workbookPreview(file,()=>attachmentSource(file,row,res));
+      res.writeHead(200,{"Content-Type":"application/pdf","Content-Length":result.pdf.length,
+        "Cache-Control":"private, no-store","X-Workbook-Sheets":result.sheets});
+      return res.end(result.pdf);
+    }
     if (path.startsWith("/api/voice-text/") && method==="POST") {
       const f=one("SELECT * FROM files WHERE id=?",path.slice("/api/voice-text/".length));
       if(!f || !f.chat)bad(404,"Файл недоступен");
@@ -1122,16 +1173,56 @@ async function route(req, res) {
       return json(res,result);
     }
     if(path==="/api/feedback" && method==="GET"){
-      return json(res,{items:many("SELECT id,kind,body,at,delivered FROM feedback WHERE uid=? ORDER BY at DESC LIMIT 25",u.uid).reverse()});
+      return json(res,{items:many("SELECT id,kind,body,at,delivered,lead,lead_name AS leadName FROM feedback WHERE uid=? ORDER BY at DESC LIMIT 25",u.uid).reverse()});
     }
     if(path==="/api/feedback" && method==="POST"){
       const report=parse(await readBody(req,8192));
       const body=trim(report.body,2200);
       if(!["bug","idea"].includes(report.kind)||!body||!/^[a-f0-9-]{36}$/i.test(report.id||""))bad(400,"Заполните сообщение");
       if(one("SELECT count(*) AS n FROM feedback WHERE uid=? AND at>?",u.uid,Date.now()-3600000).n>=10)bad(429,"Слишком много обращений. Попробуйте позже.");
-      run("INSERT OR IGNORE INTO feedback(id,uid,kind,body,at) VALUES(?,?,?,?,?)",report.id,u.uid,report.kind,body,Date.now());
+      const deal=report.kind==="bug" && context?.type==="leads" && env.AMO_TOKEN ? await card() : null;
+      run("INSERT OR IGNORE INTO feedback(id,uid,kind,body,at,lead,lead_name) VALUES(?,?,?,?,?,?,?)",report.id,u.uid,report.kind,body,Date.now(),
+        deal?.id || null,deal?.name ? trim(deal.name,240) : null);
       void deliverFeedback();
       return json(res,{ok:true},202);
+    }
+    const chatHistory=path.match(/^\/api\/chats\/([^/]+)\/(search|media)$/);
+    if (chatHistory && method==="GET") {
+      const chat=await scopedChat(decodeURIComponent(chatHistory[1]));
+      const from="FROM messages m LEFT JOIN message_views v ON v.message=m.id AND v.login=? WHERE m.chat=? AND COALESCE(v.hidden,0)=0";
+      const order=" ORDER BY json_extract(m.body,'$.at') DESC,m.rowid DESC";
+      if (chatHistory[2]==="search") {
+        const query=trim(url.searchParams.get("q"),200);
+        const index=Math.max(0,Number.parseInt(url.searchParams.get("hit"),10)||0);
+        if (!query) return json(res,{count:0,id:null,index:0});
+        const where=from+" AND instr(chat_fold(COALESCE(v.edited_text,json_extract(m.body,'$.text'))),chat_fold(?))>0";
+        const {count}=one("SELECT count(*) AS count "+where,u.login,chat.id,query);
+        const offset=Math.min(index,Math.max(0,count-1));
+        const match=count && one("SELECT m.id "+where+order+" LIMIT 1 OFFSET ?",u.login,chat.id,query,offset);
+        return json(res,{count,id:match?.id||null,index:offset});
+      }
+      const kind=url.searchParams.get("kind")||"documents";
+      if(!["visual","documents","voice"].includes(kind))bad(400,"Неизвестный тип вложений");
+      const page=Math.max(0,Math.min(100000,Number.parseInt(url.searchParams.get("page"),10)||0));
+      const match = kind==="visual" ? "f.mime LIKE 'image/%' OR f.mime LIKE 'video/%' OR f.name LIKE '%.tgs'" :
+        kind==="voice" ? "f.mime LIKE 'audio/%'" : "f.mime NOT LIKE 'image/%' AND f.mime NOT LIKE 'video/%' AND f.mime NOT LIKE 'audio/%' AND f.name NOT LIKE '%.tgs'";
+      const rows=many(`SELECT m.id AS message,m.body
+        ${from} AND EXISTS (SELECT 1 FROM files f WHERE f.chat=m.chat AND (${match}) AND
+        f.id IN (SELECT value FROM json_each(CASE WHEN json_type(m.body,'$.files')='array'
+          THEN (SELECT json_group_array(json_extract(value,'$.id')) FROM json_each(m.body,'$.files'))
+          ELSE json_array(json_extract(m.body,'$.file.id')) END)))
+        ${order} LIMIT 41 OFFSET ?`,
+        u.login,chat.id,page*40);
+      const more=rows.length>40;
+      const items=rows.slice(0,40).flatMap(({message,body})=>{
+        const m=JSON.parse(body);
+        return (m.files?.length?m.files:m.file?[m.file]:[]).filter(file=>{
+          const mime=file.mime||"";
+          const category = /^(image|video)\//.test(mime)||/\.tgs$/i.test(file.name) ? "visual" : mime.startsWith("audio/") ? "voice" : "documents";
+          return category===kind;
+        }).map(file=>({...file,message,at:m.at}));
+      });
+      return json(res,{items,more});
     }
     if (path === "/api/my-polls" && method==="GET") return json(res,{polls:cards.results(u)});
     if (path === "/api/library" && method === "GET") return json(res,await searchGifs(url.searchParams));
@@ -1244,9 +1335,12 @@ async function route(req, res) {
       if (!/^[1-9]\d*$/.test(lead||"") || !Number.isSafeInteger(after) || after<0)
         bad(400,"Неверная страница истории");
       const deal=await loadCardFor(u,"leads",lead);
+      const staff=deal.responsibleId ? await readStaff() : null;
       const chats=many("SELECT * FROM chats").filter(r=>canSee(u,r,deal));
+      updatePeerStates(chats);
       const byId=new Map(chats.map(r=>[r.id,metadata(r)]));
-      if (!chats.length) return json(res,{items:[],next:null});
+      const presence=Object.fromEntries(chats.map(row=>[row.id,presenceByChat.get(row.id)||null]));
+      if (!chats.length) return json(res,{items:[],next:null,presence});
       const page=many("SELECT m.rowid AS cursor,m.chat,m.body,v.edited_text FROM messages m LEFT JOIN message_views v ON v.message=m.id AND v.login=? WHERE m.rowid>? AND m.chat IN (SELECT value FROM json_each(?)) AND COALESCE(v.hidden,0)=0 AND json_extract(m.body,'$.side') IN ('in','out') ORDER BY m.rowid LIMIT 251",u.login,after,JSON.stringify([...byId.keys()]));
       const more=page.length>250;
       if(more)page.pop();
@@ -1254,9 +1348,11 @@ async function route(req, res) {
         const m=JSON.parse(r.body), c=byId.get(r.chat);
         const files=m.files?.length?m.files:(m.file?[m.file]:[]);
       return {id:m.id,chat:r.chat,channel:c.channel,name:c.name,side:m.side,at:m.at,status:m.status,
-          author:m.side==="out"?(m.author||c.owner):c.name,text:r.edited_text??m.text,files:files.map(f=>f.name)};
+          author:m.side==="out"?(m.author||staffName(deal.responsibleId,staff)):c.name,
+          text:[r.edited_text??m.text,...(m.content||[]).map(content=>[content.title,content.detail].filter(Boolean).join(" · "))].filter(Boolean).join("\n"),
+          files:files.map(f=>f.name)};
       });
-      return json(res,{items,next:more?page.at(-1).cursor:null});
+      return json(res,{items,next:more?page.at(-1).cursor:null,presence});
     }
     if (path === "/api/state" && method === "GET") {
       if(url.searchParams.get("view")!=="feed"){
@@ -1268,61 +1364,85 @@ async function route(req, res) {
       const requestedChannel = deal ? url.searchParams.get("channel") : null;
       const direct = deal && url.searchParams.get("view")==="direct";
       const requested = url.searchParams.get("active");
+      const scope = !deal && url.searchParams.get("workspace");
+      const team = canReviewTeam(u);
+      if (scope && !["mine","team"].includes(scope)) bad(400,"Неизвестный список диалогов.");
+      if (scope === "team" && !team) bad(403,"Руководитель может выдать право «Контроль» для общего канала.");
+      const staff = scope || deal?.responsibleId ? await readStaff() : null;
+      const group = staff?.find(person=>person.uid===String(u.uid) && person.eligible)?.group;
+      const owners = scope === "team" ? (group ? staff.filter(person=>person.eligible && person.group===group && person.uid!==String(u.uid)).map(person=>person.uid) : []) : [String(u.uid)];
+      const workspace = scope ? await loadWorkspace(u.uid,owners) : null;
       const dealsByChat=automaticLinks.dealsFor(u.login);
       const rows = (direct ? many("SELECT * FROM chats WHERE id=?",requested) : many("SELECT * FROM chats ORDER BY rowid DESC"))
-        .filter((r) => (!requestedChannel || r.channel===requestedChannel) && canSee(u, r, deal))
-        .map((r) => {
+        .flatMap((r) => {
+          if (requestedChannel && r.channel!==requestedChannel) return [];
           const m = metadata(r);
+          if (scope === "team" && (r.owner!==corporateOwner ||
+              !grants.granted(r.channel==="SMS"?m.smsRoute:m.accountId,u.uid,"observe"))) return [];
+          const keys = workspace || deal ? chatKeys(r) : [];
+          const matching = workspace ? [...new Set(keys.flatMap(key=>workspace.get(key)||[]))].filter(card=>canSee(u,r,card)) : [];
+          const contextDeal = workspace ? matching[0] : deal;
+          if (workspace ? !contextDeal : !canSee(u,r,deal)) return [];
           const sim = r.channel === "SMS" && m.smsRoute && smsService.devices.route(m.smsRoute);
-          const identity = deal && chatKeys(r).find(key => deal.keys.has(key));
-          return { r, m: { ...m, ...(identity ? { name:deal.keys.get(identity) || m.name } : {}),
+          const identity = contextDeal && keys.find(key => contextDeal.keys.has(key));
+          return [{ r, contextDeal, matching, m: { ...m, ...(identity ? { name:contextDeal.keys.get(identity) || m.name } : {}),
             ...(sim ? { simId:sim.id, smsSender:sim.sender } : {}),
-            readOnly: r.owner === corporateOwner ? !canSendCorporate(u,r,deal) : Boolean(m.accountId && !personalAllowed(u)),
-            corporate: r.owner === corporateOwner } };
+            ...(contextDeal ? { currentDeal:contextDeal.id,currentDealName:contextDeal.name,
+              responsibleName:staffName(contextDeal.responsibleId,staff) } : {}),
+            readOnly: r.owner === corporateOwner ? !canSendCorporate(u,r,contextDeal) : Boolean(m.accountId && !personalAllowed(u)),
+            corporate: r.owner === corporateOwner } }];
         });
       const compact = direct || url.searchParams.get("view")==="inbox", feedOnly = url.searchParams.get("view")==="feed";
       const activeId = rows.find(({m})=>m.id===requested)?.m.id || rows[0]?.m.id;
       const options = deal && !feedOnly && !direct ? accountOptions(u, deal).filter(item=>!requestedChannel || item.channel===requestedChannel) : [];
       if(!feedOnly){
         const selected=rows.find(({m})=>m.id===activeId)?.r;
-        requestPresence(selected);
-        recoverTelegramMedia(selected);
+        updatePeerStates([selected,...rows.slice(0,12).map(({r})=>r)]);
+        recoverProviderHistory(selected);
       }
-      const size = Math.max(100,Math.min(10000000,Number.parseInt(url.searchParams.get("limit")) || 100));
-      const chats = rows.map(({ m }) => {
+      const size = Math.max(100,Math.min(2000,Number.parseInt(url.searchParams.get("limit")) || 100));
+      const chats = rows.map(({ m, contextDeal, matching }) => {
         const limit = feedOnly && url.searchParams.get("timeline")==="1" ? 0 : feedOnly ? 6 : compact ? (activeId===m.id ? size : 1) : -1;
-        const data = many(
-          "SELECT m.body,v.edited_text,v.reaction FROM messages m LEFT JOIN message_views v ON v.message=m.id AND v.login=? WHERE m.chat=? AND COALESCE(v.hidden,0)=0 ORDER BY json_extract(m.body,'$.at') DESC,m.rowid DESC LIMIT ?",
-          u.login,m.id,limit<=0?limit:limit+1);
+        const anchorId = compact && activeId===m.id ? trim(url.searchParams.get("around"),120) : "";
+        const messageTime="json_extract(m.body,'$.at')";
+        const history="SELECT m.body,v.edited_text,v.reaction FROM messages m LEFT JOIN message_views v ON v.message=m.id AND v.login=? WHERE m.chat=? AND COALESCE(v.hidden,0)=0";
+        const anchor=anchorId && one(`SELECT m.rowid,${messageTime} AS at FROM messages m
+          LEFT JOIN message_views v ON v.message=m.id AND v.login=? WHERE m.chat=? AND m.id=? AND COALESCE(v.hidden,0)=0`,u.login,m.id,anchorId);
+        const data = limit===0 ? [] : anchor ?
+          many(`${history} AND (${messageTime},m.rowid)<=(?,?) ORDER BY ${messageTime} DESC,m.rowid DESC LIMIT ?`,u.login,m.id,anchor.at,anchor.rowid,limit+1) :
+          many(`${history} ORDER BY ${messageTime} DESC,m.rowid DESC LIMIT ?`,u.login,m.id,limit<0?limit:limit+1);
         const hasEarlier = limit>0 && data.length>limit;
         if (hasEarlier) data.pop();
+        const after=anchor ? many(`${history} AND (${messageTime},m.rowid)>(?,?) ORDER BY ${messageTime},m.rowid LIMIT 41`,u.login,m.id,anchor.at,anchor.rowid) : [];
+        const hasLater=after.length>40;
         return {
         ...m,
-        linkedLeads:dealsByChat.get(m.id)||[],
-        ...(!feedOnly && presenceByChat.has(m.id)
+        linkedLeads:workspace ? matching.map(card=>card.id) : dealsByChat.get(m.id)||[],
+        ...(workspace ? {linkedLeadNames:Object.fromEntries(matching.map(card=>[card.id,card.name]))} : {}),
+        ...(presenceByChat.has(m.id)
           ? {presence:presenceByChat.get(m.id)} : {}),
-        hasEarlier,
-        searchMatch: url.searchParams.get("q") ? !!one("SELECT 1 FROM messages m LEFT JOIN message_views v ON v.message=m.id AND v.login=? WHERE m.chat=? AND COALESCE(v.hidden,0)=0 AND instr(lower(COALESCE(v.edited_text,json_extract(m.body,'$.text'))),lower(?))>0 LIMIT 1",u.login,m.id,trim(url.searchParams.get("q"),200)) : false,
-        messages: data.reverse().map(r => {
+        hasEarlier, hasLater,
+        searchMatch: url.searchParams.get("q") ? !!one("SELECT 1 FROM messages m LEFT JOIN message_views v ON v.message=m.id AND v.login=? WHERE m.chat=? AND COALESCE(v.hidden,0)=0 AND instr(chat_fold(COALESCE(v.edited_text,json_extract(m.body,'$.text'))),chat_fold(?))>0 LIMIT 1",u.login,m.id,trim(url.searchParams.get("q"),200)) : false,
+        messages: data.reverse().concat(after.slice(0,40)).map(r => {
           const original=JSON.parse(r.body);
           if(original.card) {
             const id=original.card.id;
             original.card={kind:original.card.kind,title:original.card.title,href:"/share/"+id+(original.side==="note" ? "?access="+auth.fileLink(req,"card-"+id).split("download=")[1] : "")};
           }
           for (const file of [original.file,...(original.files||[])]) if(file) {
-            const scope = deal ? (deal.type === "leads" ? {lead:deal.id} : {entity:deal.type,entityId:deal.id}) : {};
-            const extra = new URLSearchParams({ ...scope, ...(context?.phone ? { phone: context.phone } : {}) }).toString();
+            const fileScope = contextDeal ? (contextDeal.type === "leads" ? {lead:contextDeal.id} : {entity:contextDeal.type,entityId:contextDeal.id}) : {};
+            const extra = new URLSearchParams({ ...fileScope, ...(context?.phone ? { phone: context.phone } : {}) }).toString();
             file.download=auth.fileLink(req,file.id)+(extra?"&"+extra:"");
           }
           return {...original,
           ...(r.edited_text !== null
-            ? { text: r.edited_text, edited: true }
+            ? { text: r.edited_text, formats:[], edited: true }
             : {}),
           ...(r.reaction ? { reaction: r.reaction } : {})};
         }),
       }; });
       return json(res, {
-        uiBuild, selected:activeId, revision:revision(u.login), chats, options,
+        uiBuild, selected:activeId, revision:revision(u.login), chats, options, team,
         templates: many("SELECT * FROM templates ORDER BY title"),
         sharedSms: smsService.overview(false),
         channels: [
@@ -1619,7 +1739,7 @@ async function route(req, res) {
           crmOrigin: authSettings.crm,
           accountId:authSettings.tenant,
           serviceOrigin: authSettings.origin,
-          version: "1.5.0",
+          version: "1.6.0",
         }) +
         ";",
     );

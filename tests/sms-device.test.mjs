@@ -24,13 +24,15 @@ test("Android SMS is SIM-scoped, deduplicated and read-only for a supervisor wit
       if(url.origin !== "${crm}") throw Error("Unexpected destination");
       if(params.headers.Authorization!=="Bearer fixture") return new Response(null,{status:401});
       if(url.pathname==="/api/v4/users") return Response.json({_embedded:{users:[31,32,33,34].map(id=>({
-        id,name:"Сотрудник "+id,rights:{is_active:id!==34,is_free:false}
+        id,name:"Сотрудник "+id,rights:{is_active:id!==34,is_free:false,group_id:id===31?9:5}
       }))}});
       if(url.pathname==="/api/v4/contacts") return Response.json({_embedded:{contacts:[]}});
       const uid=params.headers["X-Context-User-ID"];
-      if(url.pathname==="/api/v4/leads/100" && uid!=="31") return Response.json({
+      const card={
         id:100,responsible_user_id:33,name:"Сделка",custom_fields_values:[{field_code:"PHONE",values:[{value:"+79990000001"}]}]
-      });
+      };
+      if(url.pathname==="/api/v4/leads/100" && uid!=="31") return Response.json(card);
+      if(url.pathname==="/api/v4/leads" && uid!=="31")return Response.json({_embedded:{leads:[card]}});
       return new Response(null,{status:403});
     };
   `);
@@ -39,7 +41,7 @@ test("Android SMS is SIM-scoped, deduplicated and read-only for a supervisor wit
     env:{ ...process.env, HOST:"127.0.0.1",PORT:String(port),BECHAT_DB:join(dir,"test.db"),AMO_SUBDOMAIN:"testcrmsms",
       AMO_TOKEN:"fixture",AMO_TENANT_ID:"501",AMO_CLIENT_ID:client,AMO_CLIENT_SECRET:apiKey,BECHAT_FOUNDER_ID:"31",
       BECHAT_ADMIN_IDS:"",BECHAT_OBSERVER_IDS:"",BECHAT_INBOX_OWNER_ID:"",BECHAT_LEGACY_LOGINS:"{}",
-      BECHAT_ACCOUNT_KEY:randomBytes(32).toString("base64"),PUBLIC_ORIGIN:origin,BECHAT_ANALYTICS_TOKEN:adminSecret },
+      BECHAT_ACCOUNT_KEY:randomBytes(32).toString("base64"),PUBLIC_ORIGIN:origin,BECHAT_ANALYTICS_TOKEN:adminSecret,BECHAT_FEEDBACK_BOT_TOKEN:"" },
     stdio:["ignore","pipe","pipe"],
   });
   t.after(async () => {
@@ -147,6 +149,21 @@ test("Android SMS is SIM-scoped, deduplicated and read-only for a supervisor wit
   assert.deepEqual(view.messages.map(m=>m.text),[send.text,incoming.text]);
   assert.equal(view.messages[0].status,"delivered");
   assert.equal(view.readOnly,true);
+  assert.equal(view.responsibleName,"Сотрудник 33");
+  const workspace = (who, scope) => ok("/api/state?workspace="+scope+"&view=inbox","GET",undefined,who);
+  const ownState=await workspace(manager,"mine");
+  assert.equal(ownState.chats.find(row=>row.id===chat).currentDeal,"100");
+  assert.equal(ownState.team,false);
+  const team=(await workspace(supervisor,"team")).chats;
+  assert.deepEqual(team.map(row=>[row.id,row.readOnly,row.responsibleName]),[[chat,true,"Сотрудник 33"]]);
+  assert.equal((await workspace(supervisor,"mine")).chats.length,0);
+  assert.equal((await request("/api/state?workspace=team","GET",undefined,manager)).status,403);
+  const search="/api/chats/"+chat+"/search"+context+"&q="+encodeURIComponent("ПОДТВЕРЖДАЮ");
+  assert.deepEqual(await ok(search,"GET",undefined,supervisor),{count:1,id:send.id,index:0});
+  assert.equal((await request(search,"GET",undefined,unrelated)).status,404);
+  const report={id:randomUUID(),kind:"bug",body:"Описание ошибки"};
+  assert.equal((await request("/api/feedback"+context,"POST",report,manager)).status,202);
+  assert.equal((await ok("/api/feedback","GET",undefined,manager)).items[0].leadName,"Сделка");
   assert.equal((await request("/api/chats/"+chat+"/messages"+context,"POST",{...send,id:randomUUID()},supervisor)).status,403);
   assert.equal((await request("/api/state"+context,"GET",undefined,unrelated)).status,404);
   assert.equal((await ok("/api/state","GET",undefined,supervisor)).chats.length,0);

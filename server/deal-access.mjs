@@ -37,6 +37,28 @@ function fail(http, message) {
   throw Object.assign(new Error(message), { http });
 }
 
+function contactIds(record) {
+  return [...new Set((record._embedded?.contacts || []).map(c => String(c.id)).filter(crmId))];
+}
+
+function cardFrom(type, record, contacts, uid) {
+  const keys = new Map(), contactByKey = new Map();
+  const groups = [record, ...contacts].map((entity,index) => {
+    const group = new Map();
+    for (const key of identifiers(entity)) {
+      group.set(key, String(entity.name || record.name || key).slice(0,160));
+      if (!index && type === "leads") continue;
+      const owner = String(entity.id);
+      contactByKey.set(key, !contactByKey.has(key) || contactByKey.get(key) === owner ? owner : null);
+    }
+    return group;
+  });
+  for (const group of groups) for (const [key,name] of group) keys.set(key,name);
+  const responsibleId = crmId(record.responsible_user_id) ? String(record.responsible_user_id) : "";
+  return { type,id:String(record.id),keys,groups,contactByKey,name:record.name,price:record.price,
+    responsibleId,assigned:type==="leads" && responsibleId === uid };
+}
+
 export function dealReader(readEntity) {
   const cache = new Map();
   async function load(type, id, uid) {
@@ -44,7 +66,7 @@ export function dealReader(readEntity) {
     if (!record || String(record.id) !== id) fail(503, "BeChat не смог подтвердить доступ к карточке через amoCRM.");
     const contacts = [];
     if (type === "leads") {
-      const ids = [...new Set((record._embedded?.contacts || []).map(c => String(c.id)).filter(crmId))];
+      const ids = contactIds(record);
       if (ids.length > 100) fail(422, "В сделке слишком много связанных контактов.");
       for (let i = 0; i < ids.length; i += 5) {
         const group = await Promise.all(ids.slice(i, i + 5).map(cid => readEntity("contacts", cid, uid).catch(error => {
@@ -54,14 +76,7 @@ export function dealReader(readEntity) {
         contacts.push(...group.filter(c => crmId(c?.id) && ids.includes(String(c.id))));
       }
     }
-    const keys = new Map();
-    const groups = [record, ...contacts].map(entity => {
-      return new Map([...identifiers(entity)].map(key => [key, String(entity.name || record.name || key).slice(0, 160)]));
-    });
-    for (const group of groups) {
-      for (const [key, name] of group) keys.set(key, name);
-    }
-    return { type, id, keys, groups, name: record.name, price: record.price, assigned: type === "leads" && String(record.responsible_user_id) === uid };
+    return cardFrom(type,record,contacts,uid);
   }
   return async (u, type, id, number = "") => {
     if (!["leads","contacts"].includes(type) || !crmId(id)) fail(400, "Откройте карточку сделки или контакта в amoCRM.");
@@ -88,6 +103,44 @@ export function dealReader(readEntity) {
   };
 }
 
+export function workspaceReader(readCollection) {
+  const recent = new Map();
+  async function load(uid, owners) {
+    const leads = new Map(), contacts = new Map();
+    const allowed = new Set(owners);
+    for (let start=0; start<owners.length; start+=40) {
+      const page = await readCollection("leads",uid,"responsible_user_id",owners.slice(start,start+40),"contacts");
+      for (const record of page) if (crmId(record.id) && allowed.has(String(record.responsible_user_id))) leads.set(String(record.id),record);
+    }
+    const ids = [...new Set([...leads.values()].flatMap(contactIds))];
+    for (let start=0; start<ids.length; start+=80) {
+      const batch = new Set(ids.slice(start,start+80));
+      const page = await readCollection("contacts",uid,"id",[...batch]);
+      for (const item of page) if (batch.has(String(item.id))) contacts.set(String(item.id),item);
+    }
+    const byKey = new Map();
+    const ordered = [...leads.values()].sort((a,b)=>(b.updated_at||0)-(a.updated_at||0));
+    for (const record of ordered) {
+      const card = cardFrom("leads",record,contactIds(record).map(id=>contacts.get(id)).filter(Boolean),uid);
+      for (const key of card.keys.keys()) {
+        if (!byKey.has(key)) byKey.set(key,[]);
+        byKey.get(key).push(card);
+      }
+    }
+    return byKey;
+  }
+  return (uid, owners) => {
+    const cacheKey = [uid,...[...owners].sort()].join(":");
+    if (recent.get(cacheKey)?.until > Date.now()) return recent.get(cacheKey).work;
+    if (recent.size >= 24) recent.delete(recent.keys().next().value);
+    const work = load(String(uid),owners);
+    const entry = {until:Infinity,work};
+    recent.set(cacheKey,entry);
+    work.then(()=>{entry.until=Date.now()+25000;},()=>{if(recent.get(cacheKey)===entry)recent.delete(cacheKey);});
+    return work;
+  };
+}
+
 export function matchesDeal(row, card) {
   return Boolean(card && chatKeys(row).some(key => card.keys.has(key)));
 }
@@ -96,5 +149,6 @@ export function recipientChoices(card, channel) {
   if (!card) return [];
   const keys = [...card.keys];
   const visible = keys.filter(([key]) => key.startsWith("+") || (channel === "Telegram" && key.startsWith("tg:")));
-  return visible.map(([key, name]) => ({ key, name, address: key.startsWith("tg:") ? "@" + key.slice(3) : key }));
+  return visible.map(([key, name]) => ({ key, name, address: key.startsWith("tg:") ? "@" + key.slice(3) : key,
+    ...(card.contactByKey?.get(key) ? { contactId:card.contactByKey.get(key) } : {}) }));
 }

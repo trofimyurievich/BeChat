@@ -27,14 +27,16 @@ def qr(value):
     image.save(data, format="PNG")
     emit("prompt", mode="qr", image=base64.b64encode(data.getvalue()).decode())
 
-def message(peer, remote, name, text, outgoing, when, history=False, attachment=None, media=None, reply=None):
-    if peer is None or remote is None or not (text or attachment or media):
+def message(peer, remote, name, text, outgoing, when, history=False, attachment=None, media=None, reply=None,
+            formats=None, content=None):
+    if peer is None or remote is None or not (text or attachment or media or content):
         return
     if isinstance(when, (int, float)):
         when = datetime.fromtimestamp(when / (1000 if when > 10**11 else 1), timezone.utc)
     at = when.astimezone(timezone.utc).isoformat() if isinstance(when, datetime) else None
     emit("message", peer=str(peer), remote=str(remote), name=str(name or peer)[:200],
-         text=str(text or "")[:16000], outgoing=bool(outgoing), at=at, history=history, file=attachment, media=media, reply=reply)
+         text=str(text or "")[:16000], outgoing=bool(outgoing), at=at, history=history, file=attachment, media=media,
+         reply=reply, formats=formats, content=content)
 
 class Runtime:
     def __init__(self, directory, recent):
@@ -131,7 +133,11 @@ async def run():
                 elif op == "media" and worker.active:
                     result = await worker.media_url(data["peer"],data["messageId"],data["slot"])
                 elif op == "send" and worker.active:
-                    options = {"reply_to": data["replyTo"]} if kind == "MAX" and data.get("replyTo") else {}
+                    options = {"formats": data.get("formats") or []} if kind in ("Telegram","MAX") else {}
+                    if kind=="MAX" and data.get("replyTo"):
+                        options["reply_to"] = data["replyTo"]
+                    if kind=="MAX" and data.get("nativeCard"):
+                        options["native_card"] = True
                     result = await worker.send(data["peer"], data["text"], data.get("file"), **options)
                 elif op == "logout":
                     try:

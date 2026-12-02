@@ -7,17 +7,33 @@ services:
       HOST: 0.0.0.0
       PORT: 3010
       BECHAT_DB: /app/data/bechat.sqlite
+      BECHAT_WORKBOOK_SOCKET: /run/bechat-workbook/preview.sock
     restart: unless-stopped
     init: true
     ports:
       - "127.0.0.1:3010:3010"
     volumes:
       - bechat-data:/app/data
+      - workbook-socket:/run/bechat-workbook:ro
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3010/livez').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 30s
       timeout: 5s
       retries: 3
+  workbook:
+    build:
+      context: .
+      dockerfile: deploy/workbook.Dockerfile
+    network_mode: none
+    restart: unless-stopped
+    init: true
+    mem_limit: 480m
+    pids_limit: 90
+    read_only: true
+    tmpfs:
+      - /tmp:size=144m,mode=1777
+    volumes:
+      - workbook-socket:/run/bechat-workbook
   proxy:
     image: caddy:2-alpine
     profiles: ["edge"]
@@ -36,4 +52,5 @@ volumes:
   bechat-data:
   bechat-tls:
   bechat-proxy:
+  workbook-socket:
 

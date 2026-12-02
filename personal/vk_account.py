@@ -27,7 +27,7 @@ class VK(Runtime):
                 "birthday": me.get("bdate"), "photo": self.profile_picture(picture, 192)}
 
     async def watch_presence(self, peer):
-        users = await self.api("users.get",user_ids=peer,fields="online,last_seen")
+        users = await self.api("users.get",user_ids=peer,fields="online,last_seen,photo_100,contacts,screen_name")
         if not users or str(users[0].get("id")) != peer:
             return
         user=users[0]
@@ -36,6 +36,15 @@ class VK(Runtime):
         else:
             last_seen=(user.get("last_seen") or {}).get("time")
             emit("presence",peer=peer,kind="offline" if last_seen else "hidden",at=last_seen)
+        if not hasattr(self,"profile_versions"):
+            self.profile_versions={}
+        url=user.get("photo_100")
+        if not url or self.profile_versions.get(peer)!=url:
+            picture=await image_bytes(url,VK_DOMAINS) if url else None
+            self.profile(peer," ".join(filter(None,(user.get("first_name"),user.get("last_name")))),
+                         user.get("mobile_phone"),picture)
+            if picture or not url:
+                self.profile_versions[peer]=url
 
     async def start(self):
         self.http = ClientSession(timeout=ClientTimeout(total=25))

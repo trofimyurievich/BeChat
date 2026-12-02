@@ -1,0 +1,78 @@
+/* The opening uses the 24 dots of the original BeQuick mark. */
+.brand-intro {
+  display: grid !important;
+  place-items: center;
+  position: fixed;
+  inset: 0;
+  z-index: 10000;
+  pointer-events: auto;
+  contain: strict;
+  background: var(--base);
+  color: var(--ink);
+
+}
+.brand-intro-lockup {
+  display: flex;
+  align-items: center;
+  gap: clamp(11px, 2vw, 28px);
+  font: 800 clamp(1.4rem, 4.25vw, 3.75rem)/1 Inter, "Segoe UI", sans-serif;
+
+}
+.brand-intro-mark {
+  width: 1.78em;
+  height: 1.78em;
+  overflow: visible;
+  animation: brand-intro-frame 920ms cubic-bezier(.19,1,.22,1) both;
+}
+.brand-intro-guides {
+  color: #7192c6;
+  stroke-dasharray: 1;
+  animation: brand-intro-trace 780ms ease-out both;
+}
+.brand-intro-dots circle {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: brand-intro-dot 610ms var(--delay) cubic-bezier(.15,.79,.17,1) both;
+}
+.brand-intro-name { display: flex; gap: .13em; overflow: hidden; padding: .15em .02em; }
+.brand-intro-name i {
+  font-style: normal;
+  animation: brand-intro-letter 640ms calc(290ms + var(--i) * 62ms) cubic-bezier(.17,.78,.18,1) both;
+}
+@keyframes brand-intro-frame {
+  from { transform: translateX(.62em) scale(1.16); }
+  to { transform: none; }
+}
+@keyframes brand-intro-dot {
+  0% { opacity: 0; transform: translate(var(--x), var(--y)) scale(.25); }
+  57% { opacity: 1; transform: translate(0, 0) scale(1.13); }
+  100% { transform: none; }
+}
+@keyframes brand-intro-trace {
+  0% { opacity: 0; stroke-dashoffset: 1; }
+  30% { opacity: .72; }
+  72% { stroke-dashoffset: 0; }
+  100% { opacity: 0; stroke-dashoffset: 0; }
+}
+@keyframes brand-intro-letter {
+  from { opacity: 0; transform: translate(.24em, .9em) rotate(6deg); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes brand-intro-clear {
+  from { opacity: 1; visibility: visible; }
+  to { opacity: 0; visibility: hidden; }
+}
+@keyframes brand-intro-signoff {
+  from { opacity: 1; transform: none; }
+  to { opacity: 0; transform: translateY(-.14em) scale(.98); }
+}
+@media (prefers-reduced-motion: reduce) {
+
+  .brand-intro * { animation: none !important; }
+  .brand-intro-guides { visibility: hidden; }
+}
+@media print { .brand-intro { display: none !important; } }
+
+.brand-intro.finish { animation:brand-intro-clear 440ms both;pointer-events:none }
+#bechat-loading-step { position:absolute;top:calc(50% + 70px);left:0;right:0;text-align:center;color:var(--muted) }
+.deal-feed .brand-intro {display:none!important}
