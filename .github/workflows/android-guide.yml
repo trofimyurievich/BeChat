@@ -24,9 +24,16 @@ jobs:
             yes | "$manager" --sdk_root="$sdk" --licenses > /tmp/bechat-licenses.log || test "${PIPESTATUS[1]}" = 0
           fi
           export ANDROID_HOME="$sdk" ANDROID_SDK_ROOT="$sdk"
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/bechat-avd"
+          mkdir -p "$ANDROID_AVD_HOME"
           image='system-images;android-34;google_apis;x86_64'
           "$manager" --sdk_root="$sdk" 'emulator' 'platform-tools' "$image"
-          printf 'no\n' | "$(dirname "$manager")/avdmanager" create avd -n bechat_sms_preview -k "$image" -d pixel_2
+          printf 'no\n' | "$(dirname "$manager")/avdmanager" create avd -f -n bechat_sms_preview -p "$ANDROID_AVD_HOME/bechat_sms_preview.avd" -k "$image" -d pixel_2
+          test -s "$ANDROID_AVD_HOME/bechat_sms_preview.avd/config.ini"
+          if [ ! -s "$ANDROID_AVD_HOME/bechat_sms_preview.ini" ]; then
+            printf 'avd.ini.encoding=UTF-8\npath=%s/bechat_sms_preview.avd\ntarget=android-34\n' "$ANDROID_AVD_HOME" > "$ANDROID_AVD_HOME/bechat_sms_preview.ini"
+          fi
+          "$sdk/emulator/emulator" -list-avds | grep -Fx bechat_sms_preview
           echo "$sdk/platform-tools" >> "$GITHUB_PATH"
           export PATH="$sdk/platform-tools:$PATH"
           "$sdk/emulator/emulator" -accel-check
