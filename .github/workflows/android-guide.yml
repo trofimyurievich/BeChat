@@ -12,9 +12,23 @@ jobs:
       - name: Install Android test device
         run: |
           sudo chmod a+rw /dev/kvm
-          sdkmanager 'emulator' 'platform-tools' 'system-images;android-29;default;x86'
-          printf 'no\n' | avdmanager create avd -n bechat_sms_preview -k 'system-images;android-29;default;x86'
-          "$ANDROID_HOME/emulator/emulator" -avd bechat_sms_preview -no-window -no-audio -no-snapshot -no-boot-anim -no-metrics -gpu swiftshader_indirect -camera-back none > /tmp/bechat-emulator.log 2>&1 &
+          sdk="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          manager="$(find "$sdk/cmdline-tools" -name sdkmanager -print 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [ -z "$manager" ]; then
+            sdk="$RUNNER_TEMP/bechat-android-sdk"
+            mkdir -p "$sdk/cmdline-tools"
+            curl --fail --silent --show-error --location -o /tmp/android-cli.zip https://dl.google.com/android/repository/commandlinetools-linux-13114758_latest.zip
+            unzip -q /tmp/android-cli.zip -d /tmp/bechat-cli
+            mv /tmp/bechat-cli/cmdline-tools "$sdk/cmdline-tools/version19"
+            manager="$sdk/cmdline-tools/version19/bin/sdkmanager"
+            yes | "$manager" --sdk_root="$sdk" --licenses > /tmp/bechat-licenses.log || test "${PIPESTATUS[1]}" = 0
+          fi
+          export ANDROID_HOME="$sdk" ANDROID_SDK_ROOT="$sdk"
+          "$manager" --sdk_root="$sdk" 'emulator' 'platform-tools' 'system-images;android-29;default;x86'
+          printf 'no\n' | "$(dirname "$manager")/avdmanager" create avd -n bechat_sms_preview -k 'system-images;android-29;default;x86'
+          echo "$sdk/platform-tools" >> "$GITHUB_PATH"
+          export PATH="$sdk/platform-tools:$PATH"
+          nohup "$sdk/emulator/emulator" -avd bechat_sms_preview -no-window -no-audio -no-snapshot -no-boot-anim -no-metrics -gpu swiftshader_indirect -camera-back none > /tmp/bechat-emulator.log 2>&1 &
           timeout 240 adb wait-for-device
           for n in {1..120}; do
             test "$(adb shell getprop sys.boot_completed | tr -d '\r')" != 1 || break
@@ -45,7 +59,7 @@ jobs:
                   nodes = ElementTree.fromstring(data).iter("node")
                   for node in nodes:
                       if text in node.get("text", ""):
-                          return tuple(map(int, re.findall(r"\d+", node["bounds"] if "bounds" in node.attrib else node.attrib["bounds"])))
+                          return tuple(map(int, re.findall(r"\d+", node.attrib["bounds"])))
                   sleep(1)
               raise RuntimeError(f"Android UI did not show {text}")
 
