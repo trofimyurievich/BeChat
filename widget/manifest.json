@@ -3,7 +3,7 @@
     "name": "widget.name",
     "description": "widget.description",
     "short_description": "widget.short_description",
-    "version": "1.6.0",
+    "version": "1.6.1",
     "interface_version": 2,
     "init_once": false,
     "locale": [
@@ -14,8 +14,7 @@
   "locations": [
     "lcard-1",
     "ccard-1",
-    "llist-1",
-    "clist-1",
+    "everywhere",
     "settings",
     "advanced_settings"
   ],

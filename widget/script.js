@@ -619,7 +619,7 @@ define(["jquery"], function ($) {
         feed.remove();
         feed = null;
       }
-      if (panel && !panelPath?.startsWith(location.pathname+"#")) leave();
+      if (panel && panelPath!=="workspace" && !panelPath?.startsWith(location.pathname+"#")) leave();
       if (feed) { requestPhotos(); putPhotos(); if(history.length)scheduleHistory(); }
       if (!parent || feed || !source(true)) return;
       contactSignature="";refreshedAt=0;cachedCard=null;lastContacts=[];photosById.clear();
