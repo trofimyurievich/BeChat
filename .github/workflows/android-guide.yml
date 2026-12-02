@@ -1,0 +1,90 @@
+name: BeChat SMS screen verification
+on:
+  push:
+    branches: [codex/bechat-android-check]
+permissions:
+  contents: read
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - name: Install Android test device
+        run: |
+          sudo chmod a+rw /dev/kvm
+          sdkmanager 'emulator' 'platform-tools' 'system-images;android-29;default;x86'
+          printf 'no\n' | avdmanager create avd -n bechat_sms_preview -k 'system-images;android-29;default;x86'
+          "$ANDROID_HOME/emulator/emulator" -avd bechat_sms_preview -no-window -no-audio -no-snapshot -no-boot-anim -no-metrics -gpu swiftshader_indirect -camera-back none > /tmp/bechat-emulator.log 2>&1 &
+          timeout 240 adb wait-for-device
+          for n in {1..120}; do
+            test "$(adb shell getprop sys.boot_completed | tr -d '\r')" != 1 || break
+            sleep 2
+          done
+          test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1 || (tail -n 40 /tmp/bechat-emulator.log && exit 1)
+          adb shell wm size 720x1280
+          adb shell wm density 265
+          adb shell input keyevent 82
+      - name: Capture the public APK
+        run: |
+          curl --fail --silent --show-error --location -o /tmp/BeChat-SMS.apk https://bechat.onbequick.ru/downloads/BeChat-SMS.apk
+          echo '9eadebdb299083d22f5fcb34565c6b019a2120b5941e9529bb29f8b135e64c1d  /tmp/BeChat-SMS.apk' | sha256sum --check
+          adb install /tmp/BeChat-SMS.apk
+          adb shell am start -n ru.onbequick.bechat.sms/.MainActivity
+          mkdir phone-screens
+          python3 - <<'PY'
+          from subprocess import check_output, run
+          from pathlib import Path
+          from time import sleep
+          from xml.etree import ElementTree
+          import re
+
+          def hierarchy(text):
+              for _ in range(8):
+                  run(["adb", "shell", "uiautomator", "dump", "/sdcard/upload-screen.xml"], capture_output=True)
+                  data = check_output(["adb", "shell", "cat", "/sdcard/upload-screen.xml"])
+                  nodes = ElementTree.fromstring(data).iter("node")
+                  for node in nodes:
+                      if text in node.get("text", ""):
+                          return tuple(map(int, re.findall(r"\d+", node["bounds"] if "bounds" in node.attrib else node.attrib["bounds"])))
+                  sleep(1)
+              raise RuntimeError(f"Android UI did not show {text}")
+
+          def click(text):
+              x1, y1, x2, y2 = hierarchy(text)
+              run(["adb", "shell", "input", "tap", str((x1+x2)//2), str((y1+y2)//2)], check=True)
+
+          def capture(name):
+              sleep(1)
+              Path("phone-screens", name + ".png").write_bytes(check_output(["adb", "exec-out", "screencap", "-p"]))
+
+          hierarchy("Отсканировать QR-код")
+          capture("android-sms-01-open")
+          click("Одноразовый код")
+          run(["adb","shell","input","text","A"*43], check=True)
+          run(["adb","shell","input","keyevent","4"], check=True)
+          click("Подключиться по коду")
+          sleep(2)
+          capture("android-sms-02-permissions")
+          for permission in ("READ_PHONE_STATE","READ_PHONE_NUMBERS","SEND_SMS","RECEIVE_SMS"):
+              run(["adb","shell","pm","grant","ru.onbequick.bechat.sms","android.permission."+permission], check=True)
+          for _ in range(3):
+              run(["adb","shell","input","keyevent","4"], check=True)
+              sleep(.3)
+          run(["adb","shell","am","start","-n","ru.onbequick.bechat.sms/.MainActivity"],check=True)
+          sleep(2)
+          try:
+              hierarchy("Рабочие SIM-карты")
+          except RuntimeError:
+              click("Одноразовый код")
+              run(["adb","shell","input","text","A"*43], check=True)
+              run(["adb","shell","input","keyevent","4"], check=True)
+              click("Подключиться по коду")
+              hierarchy("Рабочие SIM-карты")
+          capture("android-sms-03-select-sim")
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bechat-sms-guide-screens
+          path: phone-screens/*.png
+          if-no-files-found: error
