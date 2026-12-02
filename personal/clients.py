@@ -525,10 +525,12 @@ class Max(Runtime):
         try:
             frame=await client._app.invoke(Opcode.CONTACT_PRESENCE,{"contactIds":[user_id]})
             peers=require_payload_dict(frame).get("presence",{})
-            self.presence(peer,peers.get(str(user_id),peers.get(user_id)))
+            value=peers.get(str(user_id),peers.get(user_id))
         except Exception:
             # Keep the most recent event if the provider is temporarily unavailable.
             pass
+        else:
+            self.presence(peer,value)
         if int(peer) not in self.profiles or int(peer) not in self.profile_versions:
             users=await client._app.api.users.fetch_users([user_id])
             if users:

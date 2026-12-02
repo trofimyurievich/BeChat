@@ -8,6 +8,7 @@ import sqlite3
 import os
 from pathlib import Path
 import sys
+from traceback import extract_tb
 from datetime import datetime, timezone
 
 # Some native libraries write pairing codes to stdout. Keep the protocol separate.
@@ -17,8 +18,8 @@ with open(os.devnull, "w") as quiet:
 logging.disable(logging.CRITICAL)
 os.umask(0o077)
 
-def emit(kind, **payload):
-    out.write(json.dumps({"type": kind, **payload}, ensure_ascii=True) + "\n")
+def emit(event_type, **payload):
+    out.write(json.dumps({"type": event_type, **payload}, ensure_ascii=True) + "\n")
 
 def qr(value):
     import qrcode
@@ -65,7 +66,9 @@ class Runtime:
                 emit("history_complete")
                 return
             except Exception as exc:
-                emit("history_error", reason=type(exc).__name__)
+                frame=extract_tb(exc.__traceback__)[-1]
+                emit("history_error", reason=type(exc).__name__, where=Path(frame.filename).name+":"+str(frame.lineno),
+                     missing=exc.name if isinstance(exc,AttributeError) else None)
                 await asyncio.sleep(35)
 
     @staticmethod

@@ -46,7 +46,6 @@ define(["jquery"], function ($) {
 .bechat-phone-mark svg {width:100%;height:100%;display:block}
 .bechat-channel {display:inline-flex;flex:none;width:17px;height:17px;vertical-align:middle}
 .bechat-channel img,.bechat-channel svg {width:100%;height:100%;object-fit:contain}
-.bechat-sidebar.nav__menu__item__link {display:block;width:100%;padding:0;border:0;background:none;cursor:pointer;text-align:center}
 .bechat-sidebar .nav__menu__item__icon {display:grid;place-items:center}
 .bechat-sidebar svg {display:block;width:24px;height:24px}
 .bechat-sidebar:focus-visible {outline:1px solid currentColor;outline-offset:-2px}
@@ -719,7 +718,7 @@ define(["jquery"], function ($) {
         byTitle("wazzup");
       const anchor=wazzup?.parentElement===menu ? wazzup : deals;
       const existing=byTitle("bechat");
-      if(existing?.querySelector('a[href^="/widget_page/"]')){
+      if(existing!==sidebar && existing?.querySelector('a[href^="/widget_page/"]')){
         sidebar?.remove();sidebar=null;
         if(anchor.nextElementSibling!==existing)anchor.after(existing);
         return;
@@ -730,19 +729,25 @@ define(["jquery"], function ($) {
         sidebar=document.createElement(anchor.tagName.toLowerCase());
         sidebar.className="nav__menu__item nav__menu__item__icon-integration";
         sidebar.dataset.bechatSidebar="1";
-        const button=document.createElement("button");
-        button.type="button";
-        button.className="nav__menu__item__link bechat-sidebar";
-        button.title="BeChat — переписки по сделкам";
-        const glyph=document.createElement("span");
+        const link=document.createElement("a");
+        const url=source(false);
+        link.href=url ? new URL(url).origin+"/" : "#bechat";
+        link.className="nav__menu__item__link bechat-sidebar";
+        link.title="BeChat — переписки по сделкам";
+        const glyph=document.createElement("div");
         glyph.className="nav__menu__item__icon";
         glyph.innerHTML=badge;
-        const label=document.createElement("span");
+        const label=document.createElement("div");
         label.className="nav__menu__item__title";
         label.textContent="BeChat";
-        button.append(glyph,label);
-        button.addEventListener("click",()=>show("workspace"));
-        sidebar.append(button);
+        link.append(glyph,label);
+        link.addEventListener("click",event=>{
+          if(event.ctrlKey || event.metaKey || event.shiftKey || event.altKey)return;
+          event.preventDefault();
+          event.stopPropagation();
+          show("workspace");
+        });
+        sidebar.append(link);
       }
       anchor.after(sidebar);
     }

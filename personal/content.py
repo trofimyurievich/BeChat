@@ -89,8 +89,8 @@ def max_content(item, outgoing):
     if kind=="SHARE":
         return [card("link",item.title or "Ссылка",item.description,url=item.url)]
     if kind=="INLINE_KEYBOARD":
-        return [card("choice",getattr(button,"text",None) or getattr(button,"title",None),
-                     url=getattr(button,"url",None)) for row in item.buttons for button in row]
+        return [card("choice",button.text,url=getattr(button,"url",None))
+                for row in item.keyboard.buttons for button in row]
     if kind=="CONTROL":
         names={"PIN_MESSAGE":"Закреплено сообщение","UNPIN_MESSAGE":"Сообщение откреплено",
                "CHAT_PIN_MESSAGE":"Закреплено сообщение","CALL":"Звонок"}

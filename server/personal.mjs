@@ -238,7 +238,9 @@ export function createPersonal(db, onMessage, options = {}) {
         db.prepare("UPDATE direct_accounts SET history=0,history_version=1 WHERE id=?").run(a.id);
       } else if (event.type === "history_error" && live.online) {
         live.historyError = "Подключён. Повторяем загрузку истории.";
-        console.warn("BeChat history retry:", a.channel, /^[A-Za-z]{1,60}$/.test(event.reason) ? event.reason : "Error");
+        console.warn("BeChat history retry:", a.channel, /^[A-Za-z]{1,60}$/.test(event.reason) ? event.reason : "Error",
+          /^[a-z_]+\.py:\d{1,5}$/i.test(event.where) ? event.where : "",
+          /^[a-z_][a-z0-9_]{0,40}$/i.test(event.missing) ? event.missing : "");
       } else if (event.type === "receipt" && live.online) {
         const peer = String(event.peer || "");
         if (peer && peer.length <= 150) onMessage({receipt:true,channel:a.channel,accountId:a.id,owner:a.owner,
