@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { createHmac, timingSafeEqual, randomUUID } from "node:crypto";
 import { seal, unseal } from "./accounts.mjs";
+import { phoneSms } from "./sms-device.mjs";
 import sms from "../dist/sms-core.js";
 const { measure, senders, transports, gsmBytes, gsmText } = sms;
 const fail = (http, msg) => {
@@ -151,7 +152,7 @@ async function transmit(p, phone, text, id) {
 }
 function createSmsService(
   db,
-  { getChat, put, update, ingest, importSent, report, sharedOwner },
+  { getChat, put, update, ingest, importSent, report, sharedOwner, hasCrmPhone = async () => false },
 ) {
   const routes = readRoutes(),
     q = (s) => db.prepare(s);
@@ -265,11 +266,13 @@ function createSmsService(
   const config = () => q("SELECT * FROM sms_config WHERE id=1").get();
   const active = () => routes.get(config().active);
   const blocked = (n) => !!q("SELECT 1 FROM sms_block WHERE phone=?").get(n);
+  const devices = phoneSms(db, { transaction, normalize, blocked, transition, importSent, incoming: incomingFromPhone, verifyInbound });
   const getRoute = (id) => {
-    const p = routes.get(id);
-    if (!p) fail(409, "Подключите согласованный с оператором SMS-маршрут");
+    const p = routes.get(id) || devices.route(id);
+    if (!p) fail(409, "Подключите номер для отправки SMS");
     return p;
   };
+  const enabled = (p) => p?.transport === "android" ? Boolean(p.device) : active()?.id === p?.id;
   function address(p, phone) {
     return p.id + ":" + phone;
   }
@@ -285,7 +288,7 @@ function createSmsService(
     const meta = JSON.parse(row.meta),
       p = getRoute(meta.smsRoute);
     const phone = meta.smsNumber;
-    if (active()?.id !== p.id)
+    if (!enabled(p))
       fail(
         409,
         "Для этого диалога отключён SMS-маршрут. Создайте диалог на активном номере.",
@@ -306,6 +309,7 @@ function createSmsService(
       fail(400, "Проверьте время отправки и срок действия");
     m.sms = {
       ...measure(text),
+      ...(p.transport === "android" ? { transport: "android" } : {}),
       route: p.id,
       sender: p.sender,
       phone,
@@ -327,12 +331,12 @@ function createSmsService(
     );
     return m;
   }
-  function transition(id, status, ref = null) {
+  function transition(id, status, ref = null, phase = status) {
     const row = q("SELECT * FROM messages WHERE id=?").get(id);
     if (!row) return;
     const m = JSON.parse(row.body);
     if (
-      terminal.has(m.status) ||
+      m.status === status || terminal.has(m.status) ||
       (m.status === "sent" && status === "accepted")
     )
       return;
@@ -340,7 +344,7 @@ function createSmsService(
     update(m, ref);
     report(m);
     q("UPDATE sms_out SET phase=?,ref=COALESCE(?,ref) WHERE id=?").run(
-      status,
+      phase,
       ref,
       id,
     );
@@ -352,9 +356,12 @@ function createSmsService(
     if (working) return;
     working = true;
     try {
+      devices.sweep();
       const item = transaction(() => {
         const row = q(
-          `SELECT o.* FROM sms_out o LEFT JOIN sms_batches b ON b.id=o.batch WHERE o.phase='queued' AND o.due<=? AND (COALESCE(b.paused,0)=0 OR o.expires<=?) ORDER BY o.due,o.rowid LIMIT 1`,
+          `SELECT o.* FROM sms_out o LEFT JOIN sms_batches b ON b.id=o.batch
+           WHERE o.phase='queued' AND o.due<=? AND (COALESCE(b.paused,0)=0 OR o.expires<=?)
+           AND NOT EXISTS (SELECT 1 FROM sms_device_routes r WHERE r.id=o.route) ORDER BY o.due,o.rowid LIMIT 1`,
         ).get(Date.now(), Date.now());
         if (!row) return;
         if (
@@ -441,8 +448,9 @@ function createSmsService(
     if (row) transition(row.id, status);
   }
   function hook(routeId, proof, raw, headers) {
-    const p = getRoute(routeId),
-      secret = p.hookSecret || process.env[p.hookSecretEnv],
+    const p = routes.get(routeId);
+    if (!p) fail(404, "Маршрут недоступен");
+    const secret = p.hookSecret || process.env[p.hookSecretEnv],
       jas = p.transport === "smpp";
     if (
       jas
@@ -519,6 +527,27 @@ function createSmsService(
     });
     return jas ? "ACK/Jasmin" : "OK";
   }
+  async function verifyInbound(p, event) {
+    let phone;
+    try { phone = normalize(event.from); } catch { return false; }
+    const text = event.text, at = Number(event.at);
+    if (typeof text !== "string" || !text.trim() || text.length > 16384 ||
+      !/^[\da-f]{64}$/.test(event.id || "") || !Number.isSafeInteger(at) || at <= 0 ||
+      at > Date.now() + 300000 || at < Date.now() - 7 * 86400000) return false;
+    if (/^[\d -]{4,10}$|код подтверждения|код для входа|одноразовый (?:код|пароль)|verification code|one.time password|никому не сообщайте код/i.test(text.trim())) return false;
+    const known = q("SELECT 1 FROM chats WHERE channel='SMS' AND peer=?").get(address(p,phone));
+    const valid = known || await hasCrmPhone(phone);
+    return valid ? { phone, text, at } : valid;
+  }
+  function incomingFromPhone(p, event, { phone,text,at }) {
+    const peer = address(p, phone);
+    chatFor(p, phone, phone, sharedOwner);
+    const fresh = ingest({
+      channel: "SMS", peer, owner: sharedOwner, name: phone, text,
+      at: new Date(at).toISOString(), remoteId: event.id,
+    });
+    if (fresh && /^(STOP|СТОП)$/i.test(text.trim())) q("INSERT OR IGNORE INTO sms_block VALUES(?)").run(phone);
+  }
   function overview(admin) {
     const cfg = config(),
       p = active();
@@ -557,6 +586,10 @@ function createSmsService(
           inbound: !!inbound,
         }),
       ),
+      phones: devices.snapshot(),
+      simRoutes: devices.routes().map(p => ({
+        id: p.id, name: p.name, sender: p.sender, device: p.device, lastSeen: p.lastSeen, online: devices.online(p),
+      })),
       ...(admin
         ? {
             blocked: q("SELECT phone FROM sms_block ORDER BY phone")
@@ -574,13 +607,17 @@ function createSmsService(
       fail(403, "Общим SMS-аккаунтом управляет учредитель");
     if (v.op === "register") return register(v);
     if (v.op === "validate") return register(v, true);
+    if (v.op === "pair-phone" || v.op === "disconnect-phone") {
+      const result = devices.manage(v);
+      return { ...overview(true), ...result };
+    }
     if (v.op === "settings") {
       if (
         !Object.hasOwn(senders, v.kind) ||
         !Object.hasOwn(transports, v.transport)
       )
         fail(400, "Некорректный план подключения");
-      if (v.active) getRoute(v.active);
+      if (v.active && !routes.has(v.active)) fail(409, "Выберите маршрут оператора или шлюза");
       q("UPDATE sms_config SET plan=?,active=? WHERE id=1").run(
         JSON.stringify({
           kind: v.kind,
@@ -648,6 +685,8 @@ function createSmsService(
   }
   return {
     active,
+    devices,
+    getRoute,
     chatFor,
     queue,
     overview,

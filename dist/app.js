@@ -62,7 +62,7 @@ let token = "",
 const modeDrafts = {}, drafts = {}, noteDrafts = {},
   draftBag = (internal=note) => internal ? noteDrafts : drafts,
   attempts = {},
-  editable = () => profile.role !== "Наблюдатель";
+  editable = () => profile.role !== "Наблюдатель" && !c()?.readOnly;
 try {
   token = sessionStorage.getItem("bechat-session-v2") || "";
   motion = localStorage.getItem("bechat-motion") !== "off";
@@ -318,7 +318,7 @@ function renderList() {
           rows
             .map((x) => {
               const m = x.messages.at(-1);
-              return `<button class="chatrow ${x.id === active ? "sel" : ""}" data-chat="${esc(x.id)}">${avatar(x, true)}<span class="rowtext"><span class="rowhead"><b>${esc(x.name)}</b><time>${m ? (dayKey(m.at) === dayKey(Date.now()) ? time(m.at) : date(m.at)) : ""}</time></span><span class="rowdesc"><span class="snip">${esc((m?.side === "out" ? "Вы: " : m?.side === "note" ? "Заметка: " : "") + (m?.text || m?.file?.name || "Новый диалог"))}</span>${x.unanswered ? `<span class="count">${Number(x.unanswered)}</span>` : ""}</span></span></button>`;
+              return `<button class="chatrow ${x.id === active ? "sel" : ""}" data-chat="${esc(x.id)}">${avatar(x, true)}<span class="rowtext"><span class="rowhead"><b>${esc(x.name)}</b><time>${m ? (dayKey(m.at) === dayKey(Date.now()) ? time(m.at) : date(m.at)) : ""}</time></span><span class="rowdesc"><span class="snip">${esc((x.simId ? x.smsSender + " · " : "") + (m?.side === "out" ? (x.readOnly ? "" : "Вы: ") : m?.side === "note" ? "Заметка: " : "") + (m?.text || m?.file?.name || "Новый диалог"))}</span>${x.unanswered ? `<span class="count">${Number(x.unanswered)}</span>` : ""}</span></span></button>`;
             })
             .join("")
       : "";
@@ -326,8 +326,8 @@ function renderList() {
   const assistant = '<button class="chatrow feedback-entry" data-act="feedback"><span class="avatar">'+icon("chat")+'</span><span class="rowtext"><span class="rowhead"><b>Обратная связь BeChat</b>'+icon("pin")+'</span><span class="rowdesc">Сообщить об ошибке или предложить идею</span></span></button>';
   if (dealMode) {
     const options = (state.options || []).flatMap((a, index) => a.recipients.map((r, recipient) => {
-      if (state.chats.some(chat => (chat.accountId || "sms") === a.id &&
-          (chat.phone === r.address || (r.key.startsWith("tg:") && String(chat.username || "").toLowerCase() === r.key.slice(3))))) return "";
+      if (state.chats.some(chat => (chat.accountId || chat.simId || "sms") === a.id &&
+          ((chat.phone || chat.smsNumber) === r.address || (r.key.startsWith("tg:") && String(chat.username || "").toLowerCase() === r.key.slice(3))))) return "";
       return '<button class="chatrow deal-start" type="button" data-option="'+index+'" data-recipient="'+recipient+'"><span class="avatar">' +
         icon(chIcon(a.channel))+'</span><span class="rowtext"><span class="rowhead"><b>'+esc(a.channel+(a.corporate ? " · общий" : ""))+
         '</b></span><span class="rowdesc">'+esc(r.address)+(a.label ? " · "+esc(a.label) : "")+'</span></span></button>';
@@ -444,14 +444,14 @@ function renderHead() {
   const x = c();
   $("#chathead").innerHTML = x
     ? btn("back", "back", "К диалогам", "icon mobileback") +
-      `<button class="idbutton" data-act="info">${avatar(x)}<span><strong>${esc(x.name)}</strong><span class="chantext">${icon(chIcon(x.channel))}${esc(x.channel)}<span id="chat-presence" class="chat-presence" hidden></span></span></span></button><span class="tools">${btn("find", "search", "Поиск по переписке")}${btn("info", "panel", "Карточка контакта")}${btn("more", "more", "Действия с диалогом")}</span>`
+      `<button class="idbutton" data-act="info">${avatar(x)}<span><strong>${esc(x.name)}</strong><span class="chantext">${icon(chIcon(x.channel))}${esc(x.channel)}${x.simId ? " · " + esc(x.smsSender) : ""}<span id="chat-presence" class="chat-presence" hidden></span></span></span></button><span class="tools">${btn("find", "search", "Поиск по переписке")}${btn("info", "panel", "Карточка контакта")}${x.readOnly ? "" : btn("more", "more", "Действия с диалогом")}</span>`
     : "";
   refreshPresence();
 }
 function renderCompose() {
   if (!c() || !editable()) {
     BeChatMedia.cancel();
-    $("#composer").innerHTML = "";
+    $("#composer").innerHTML = c()?.readOnly ? '<div class="composewrap quickempty">Корпоративная переписка · Только чтение</div>' : "";
     return;
   }
   if (BeChatMedia.preserve(active,note) || BeChatAttachments.preserve(active,note)) return;
@@ -1181,7 +1181,7 @@ document.addEventListener("click", (e) =>
     if (!token && !target.closest("#modal")) {showAmoLogin(); if(embeddedCRM) await beginSignIn(); return;}
     const a = target.dataset;
     if (a.option !== undefined) {
-      if (!editable() || target.disabled) return;
+      if (profile.role === "Наблюдатель" || target.disabled) return;
       const option = state.options?.[Number(a.option)];
       const recipient = option?.recipients[Number(a.recipient)];
       if (!recipient) return;

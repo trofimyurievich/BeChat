@@ -8,6 +8,7 @@ import { createAuth, authConfig } from "./auth.mjs";
 import { legacyMedia } from "./accounts.mjs";
 import { createPersonal, corporateOwner } from "./personal.mjs";
 import { createSmsService } from "./sms.mjs";
+import { corporateAccess } from "./corporate-access.mjs";
 import smsCore from "../dist/sms-core.js";
 import { get as httpsGet } from "node:https";
 import { rootCertificates } from "node:tls";
@@ -36,6 +37,7 @@ import {
   amoPost,
   readEntity,
   readStaff,
+  hasCrmPhone,
   importMessage,
 } from "./amo.mjs";
 const env = process.env,
@@ -93,7 +95,7 @@ const transaction = (fn) => {
   }
 };
 for (const r of many(
-  "SELECT * FROM messages WHERE json_extract(body,'$.status')='sending'",
+  "SELECT * FROM messages WHERE json_extract(body,'$.status')='sending' AND COALESCE(json_extract(body,'$.sms.transport'),'')!='android'",
 )) {
   const m = JSON.parse(r.body);
   m.status = "unknown";
@@ -135,11 +137,11 @@ let sequence = 0, sharedRevision = 0;
 function signal(chat) {
   const row = one("SELECT owner,meta,channel FROM chats WHERE id=?",chat);
   if (!row) return;
-  if (row.owner === corporateOwner && row.channel !== "SMS") {
-    const accountId = JSON.parse(row.meta).accountId;
-    for (const { login } of many("SELECT s.login FROM corporate_members m JOIN amo_staff s ON s.uid=m.uid WHERE m.account=?", accountId))
-      revisions.set(login, ++sequence);
-  } else if (JSON.parse(row.meta).accountId) revisions.set(row.owner,++sequence);
+  const meta = JSON.parse(row.meta);
+  if (row.owner === corporateOwner && row.channel !== "SMS" && meta.accountId) {
+    const uids = new Set([...grants.members(meta.accountId, true), ...grants.observers(meta.accountId)]);
+    for (const { uid, login } of many("SELECT uid,login FROM amo_staff")) if (uids.has(uid)) revisions.set(login, ++sequence);
+  } else if (meta.accountId) revisions.set(row.owner,++sequence);
   else sharedRevision = ++sequence;
   for (const fn of listeners) fn();
 }
@@ -162,6 +164,7 @@ const accounts = createPersonal(db, (value) => transaction(() => ingest(value)),
     for (const id of updated) signal(id);
   },
 });
+const grants = corporateAccess(db,accounts,transaction);
 const loadDeal = dealReader(readEntity);
 async function loadCardFor(u, type, id, phone = "") {
   if (env.AMO_TOKEN) return loadDeal(u, type, id, phone);
@@ -182,13 +185,27 @@ const roleName = {
   manager: "Менеджер",
   observer: "Наблюдатель",
 };
+function canSendCorporate(u, row, card) {
+  if (!card?.assigned || u.role === "observer") return false;
+  const { accountId, smsRoute } = JSON.parse(row.meta);
+  if (row.channel !== "SMS") return Boolean(accountId && accounts.permitsCorporate(u.uid,accountId));
+  const sim = smsRoute && smsService.devices.route(smsRoute);
+  return sim ? Boolean(sim.device && grants.granted(sim.id,u.uid,"send")) : smsService.active()?.id === smsRoute;
+}
+
 function canSee(u, row, card) {
   if (!row) return false;
-  const { accountId } = JSON.parse(row.meta);
-  if (row.owner === corporateOwner && row.channel === "SMS")
-    return Boolean(card?.assigned && matchesDeal(row, card));
-  if (row.owner === corporateOwner)
-    return Boolean(card?.assigned && accountId && accounts.permitsCorporate(u.uid, accountId) && matchesDeal(row, card));
+  const { accountId, smsRoute } = JSON.parse(row.meta);
+  if (row.owner === corporateOwner) {
+    if (card?.type !== "leads" || !matchesDeal(row, card)) return false;
+    const target = row.channel === "SMS" ? smsRoute : accountId;
+    if (!target) return false;
+    if (grants.granted(target,u.uid,"observe")) return true;
+    if (!card.assigned) return false;
+    if (row.channel !== "SMS") return accounts.permitsCorporate(u.uid,accountId);
+    const sim = smsService.devices.route(smsRoute);
+    return sim ? grants.granted(sim.id,u.uid,"send") : true;
+  }
   if (card) return row.owner === u.login && matchesDeal(row, card)
     && (accountId ? accounts.hasPersonal(u.login, accountId) : card.assigned && row.channel === "SMS" && Boolean(smsService.active()));
   return accountId ? row.owner === u.login : u.role !== "manager" || u.login === row.owner;
@@ -203,8 +220,13 @@ function cardContext(req, url) {
 }
 
 function accountOptions(u, deal) {
+  if (u.role === "observer") return [];
   const choices = accounts.choices(u, deal.assigned);
   if (deal.assigned && smsService.active()) choices.push({ id: "sms", channel: "SMS", label: "Общий SMS-канал" });
+  if (deal.assigned) for (const sim of smsService.devices.routes()) {
+    if (sim.device && grants.granted(sim.id,u.uid,"send"))
+      choices.push({ id: sim.id, channel: "SMS", label: sim.name === sim.sender ? sim.sender : sim.name + " · " + sim.sender, corporate: true });
+  }
   return choices.map(account => ({ ...account, recipients: recipientChoices(deal, account.channel) }));
 }
 
@@ -216,7 +238,8 @@ async function openDealChat(u, deal, input) {
   const recipient = account.recipients.find(r => r.address === address);
   if (!recipient) bad(404, "Получатель отсутствует в открытой карточке");
   if (account.channel === "SMS") {
-    const row = smsService.chatFor(smsService.active(), address, recipient.name, corporateOwner, {phone:address});
+    const route = account.id === "sms" ? smsService.active() : smsService.getRoute(account.id);
+    const row = smsService.chatFor(route, address, recipient.name, corporateOwner, {phone:address});
     return visibleChat(row.id, u, deal).id;
   }
   const owner = account.corporate ? corporateOwner : u.login;
@@ -546,6 +569,7 @@ function ingest(v) {
 }
 const smsService = createSmsService(db, {
   sharedOwner: corporateOwner,
+  hasCrmPhone,
   getChat,
   put,
   update,
@@ -775,6 +799,7 @@ function visibleChat(cid, u, card) {
   return row;
 }
 const mime = {
+  ".apk": "application/vnd.android.package-archive",
   ".wasm": "application/wasm",
   ".ttf": "font/ttf",
   ".pdf": "application/pdf",
@@ -948,11 +973,19 @@ async function route(req, res) {
     return json(res, { ok: true });
   }
   if (path.startsWith("/auth/")) return auth.route(req, res, url);
+  if (path === "/sms-device/pair" || path === "/sms-device/sync") {
+    if (method !== "POST") bad(405,"Требуется POST");
+    const device = path.endsWith("/sync") && smsService.devices.authenticate(req.headers.authorization);
+    const input = parse(await readBody(req, 256000));
+    if (!input || typeof input !== "object" || Array.isArray(input)) bad(400,"Проверьте данные телефона");
+    if (path.endsWith("/pair")) return json(res,smsService.devices.pair(input));
+    return json(res,await smsService.devices.sync(device,input));
+  }
   if (path === "/livez" && method === "GET")
     return json(res, { service: "BeChat", status: "live" });
   if (path === "/healthz" && method === "GET") {
     if (!one("SELECT 1 AS healthy")?.healthy) bad(503, "База недоступна");
-    return json(res, { service: "BeChat", version: "1.3.2", status: "ok" });
+    return json(res, { service: "BeChat", version: "1.4.0", status: "ok" });
   }
   if (path==="/internal/analytics" && method==="GET") {
     if(!equal(env.BECHAT_ANALYTICS_TOKEN, req.headers.authorization?.replace(/^Bearer /,"")))bad(404,"Страница недоступна");
@@ -975,46 +1008,54 @@ async function route(req, res) {
     const logins = new Map(many(`SELECT u.uid,u.name,u.login,EXISTS(
       SELECT 1 FROM auth_sessions s WHERE s.uid=u.uid AND s.until>?) AS active FROM amo_staff u`, checkedAt)
       .map(row => [row.uid,row]));
-    const staff = (roster || Array.from(logins.values())).map(person => ({
+    const staff = (roster || Array.from(logins.values())).filter(person=>person.eligible !== false).map(person => ({
       uid: person.uid, name: person.name || logins.get(person.uid)?.name || "",
-      status: person.eligible === false ? "inactive" : logins.get(person.uid)?.active ? "active" : logins.has(person.uid) ? "expired" : "new",
+      status: logins.get(person.uid)?.active ? "active" : logins.has(person.uid) ? "expired" : "new",
     })).sort((a,b)=>a.name.localeCompare(b.name,"ru"));
-    const snapshot = () => ({
+    const sharedAccounts = () => accounts.list(corporateOwner).filter(a => ["WhatsApp","MAX","Telegram"].includes(a.channel));
+    const accessChannels = () => [
+      ...sharedAccounts().filter(a=>a.id && (a.ready || a.status === "offline")).map(a=>({
+        id:a.id, channel:a.channel, label:a.label, messenger:true, connected:true,
+      })),
+      ...smsService.devices.routes().map(p=>({
+        id:p.id, channel:"SMS", label:p.name === p.sender ? p.sender : p.name + " · " + p.sender, connected:Boolean(p.device),
+      })),
+      ...(smsService.active() ? [{ id:smsService.active().id, channel:"SMS", label:smsService.active().sender, autoSend:true, connected:true }] : []),
+    ];
+    const snapshot = (sms = smsService.overview(true)) => ({
       staff, crm:crmOrigin, rosterChecked: Boolean(roster),
-      sms: smsService.overview(true),
-      accounts: accounts.list(corporateOwner)
-        .filter(a => ["WhatsApp","MAX","Telegram"].includes(a.channel))
-        .map(a => ({ ...a, members: a.id ? accounts.corporateMembers(a.id) : [] })),
+      sms,
+      accessChannels: accessChannels().map(ch=>({
+        id:ch.id, channel:ch.channel, label:ch.label, connected:ch.connected, autoSend:Boolean(ch.autoSend),
+        members:grants.members(ch.id,ch.messenger), observers:grants.observers(ch.id),
+      })),
+      accounts: sharedAccounts().map(a => ({ ...a, members: a.id ? accounts.corporateMembers(a.id) : [] })),
     });
     if (method === "GET") return json(res, snapshot());
     if (method !== "POST") bad(405, "Требуется POST");
-    const input = parse(await readBody(req, 16384));
+    const input = parse(await readBody(req, 48000));
     if (input.op === "sms") {
-      if (!["validate","register","settings"].includes(input.settings?.op)) bad(400, "Выберите настройку SMS");
+      if (!["validate","register","settings","pair-phone","disconnect-phone"].includes(input.settings?.op)) bad(400, "Выберите настройку SMS");
       const result = smsService.manage({ role: "founder" }, input.settings);
-      return json(res, input.settings.op === "validate" ? result : snapshot());
+      return json(res, input.settings.op === "validate" ? result : snapshot(result));
+    }
+    if (input.op === "access" || input.op === "employee-access") {
+      const target = accessChannels().find(ch=>ch.id === input.accountId);
+      if (!target) bad(404,"Выберите общий канал.");
+      const changes = input.op === "access" ? input.changes : [{ uid:String(input.uid ?? ""), mode:"send", enabled:input.enabled }];
+      const affected = grants.apply(target,changes,roster);
+      for (const uid of affected) if (logins.has(uid)) revisions.set(logins.get(uid).login, ++sequence);
+      if (affected.length) for (const notify of listeners) notify();
+      return json(res,snapshot());
     }
     if (!["WhatsApp","MAX","Telegram"].includes(input.channel)) bad(400, "Выберите мессенджер");
-    const account = accounts.list(corporateOwner).find(a => a.channel === input.channel);
+    const account = sharedAccounts().find(a => a.channel === input.channel);
     if (input.op === "connect") {
       await accounts.connect({ login: corporateOwner }, input);
     } else if (input.op === "answer") {
       await accounts.answer(corporateOwner, input.channel, input.answer);
     } else if (input.op === "disconnect" && account.id) {
       await accounts.remove(corporateOwner, account.id);
-    } else if (input.op === "employee-access" && account.id && account.id === input.accountId) {
-      const uid = String(input.uid ?? "");
-      const employee = crmId(uid) && staff.find(person => person.uid === uid && (!input.enabled || person.status !== "inactive"));
-      if (!employee || typeof input.enabled !== "boolean") bad(400, "Выберите сотрудника amoCRM.");
-      if (accounts.setCorporateMember(account.id, uid, input.enabled) && logins.has(uid)) {
-        revisions.set(logins.get(uid).login, ++sequence);
-        for (const notify of listeners) notify();
-      }
-    } else if (input.op === "assign" && account.id === input.accountId) {
-      if (!Array.isArray(input.uids) || input.uids.length > 200) bad(400, "Выберите сотрудников");
-      const uids = [...new Set(input.uids.map(String))];
-      if (uids.some(uid => !crmId(uid) || !one("SELECT 1 FROM amo_staff WHERE uid=?", uid))) bad(400, "Проверьте список сотрудников");
-      accounts.assignCorporate(account.id, uids);
     } else bad(400, "Неизвестная операция");
     return json(res, snapshot());
   }
@@ -1131,8 +1172,10 @@ async function route(req, res) {
       return json(res, smsService.manage(u, parse(await readBody(req))));
     if (path === "/api/deal-channels" && method === "GET") {
       if (context?.type !== "leads" || !context.phone) bad(400, "Выберите номер в сделке");
-      const options = accountOptions(u, await card());
-      return json(res, { channels: [...new Set(options.filter(option => option.recipients.length).map(option => option.channel))] });
+      const deal = await card();
+      const options = accountOptions(u,deal).filter(option=>option.recipients.length).map(option=>option.channel);
+      const visible = many("SELECT * FROM chats WHERE owner=?",corporateOwner).filter(row=>canSee(u,row,deal)).map(row=>row.channel);
+      return json(res, { channels: [...new Set([...options,...visible])] });
     }
     if (path === "/api/deal-timeline" && method === "GET") {
       const lead=url.searchParams.get("lead"), after=Number(url.searchParams.get("after")||0);
@@ -1164,7 +1207,12 @@ async function route(req, res) {
       const dealsByChat=automaticLinks.dealsFor(u.login);
       const rows = many("SELECT * FROM chats ORDER BY rowid DESC")
         .filter((r) => (!requestedChannel || r.channel===requestedChannel) && canSee(u, r, deal))
-        .map((r) => ({ r, m: metadata(r) }));
+        .map((r) => {
+          const m = metadata(r);
+          const sim = r.channel === "SMS" && m.smsRoute && smsService.devices.route(m.smsRoute);
+          return { r, m: { ...m, ...(sim ? { simId:sim.id, smsSender:sim.sender } : {}),
+            readOnly: r.owner === corporateOwner && !canSendCorporate(u,r,deal) } };
+        });
       const compact = url.searchParams.get("view")==="inbox", feedOnly = url.searchParams.get("view")==="feed";
       const requested = url.searchParams.get("active");
       const activeId = rows.find(({m})=>m.id===requested)?.m.id || rows[0]?.m.id;
@@ -1365,6 +1413,8 @@ async function route(req, res) {
     if (match) {
       const row = await scopedChat(match[1]),
         meta = JSON.parse(row.meta);
+      if (row.owner === corporateOwner && !canSendCorporate(u,row,await card()))
+        bad(403, "Этот корпоративный диалог доступен вам только для чтения");
       if (row.owner === corporateOwner && (match[2] !== "messages" || v.side === "note" || v.card))
         bad(403, "Этот вид действия недоступен для общего канала");
       if (match[2] === "messages" && method === "POST")
@@ -1501,13 +1551,13 @@ async function route(req, res) {
           crmOrigin: authSettings.crm,
           accountId:authSettings.tenant,
           serviceOrigin: authSettings.origin,
-          version: "1.3.2",
+          version: "1.4.0",
         }) +
         ";",
     );
   }
   if (
-    path !== "/" && path!=="/assets/animated-emoji.json" &&
+    path !== "/" && path!=="/assets/animated-emoji.json" && path!=="/downloads/BeChat-SMS.apk" &&
     !/^\/(?:[a-z][\w-]*\.(?:html|css|js|svg)|assets\/[\w.-]+\.(?:jpg|webp|pdf|js|bcmap|pfb|ttf|wasm|icc|txt))$/.test(
       path,
     )
@@ -1526,6 +1576,7 @@ async function route(req, res) {
   }
   res.writeHead(200, {
     "Content-Type": mime[extname(file)] || "application/octet-stream",
+    ...(path === "/downloads/BeChat-SMS.apk" ? { "Content-Disposition": 'attachment; filename="BeChat-SMS.apk"' } : {}),
     "Cache-Control": path.startsWith("/assets/")?"private, max-age=86400":"no-cache",
   });
   res.end(method === "HEAD" ? undefined : data);

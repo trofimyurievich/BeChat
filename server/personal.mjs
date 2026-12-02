@@ -469,7 +469,7 @@ export function createPersonal(db, onMessage, options = {}) {
   }
   function setCorporateMember(id, uid, enabled) {
     const account = row(id);
-    if (account?.owner !== corporateOwner || !account.external || (enabled && account.status !== "online"))
+    if (account?.owner !== corporateOwner || !account.external)
       fail(409, "Сначала подключите общий аккаунт.");
     const statement = enabled ? "INSERT OR IGNORE INTO corporate_members VALUES(?,?)" :
       "DELETE FROM corporate_members WHERE account=? AND uid=?";

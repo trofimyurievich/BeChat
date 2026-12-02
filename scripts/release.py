@@ -38,12 +38,18 @@ def files(directory):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--out", type=Path, default=ROOT / "build" / "release")
-    output = parser.parse_args().out.resolve()
+    parser.add_argument("--apk", type=Path, help="Include the signed BeChat SMS app as a download on the server")
+    args = parser.parse_args()
+    output = args.out.resolve()
     output.mkdir(parents=True, exist_ok=True)
     widget = bundle((name.removeprefix("widget/"), data) for name, data in files("widget"))
     entries = [(name, (ROOT / name).read_bytes()) for name in TOP]
     for directory in ("server", "dist", "deploy", "docs", "tests", "personal"):
         entries.extend(files(directory))
+    if args.apk:
+        with ZipFile(args.apk) as apk:
+            assert apk.testzip() is None and "classes.dex" in apk.namelist()
+        entries.append(("dist/downloads/BeChat-SMS.apk", args.apk.read_bytes()))
     entries.append(("widget.zip", widget))
     server = bundle(entries)
     for name, data in [("widget.zip", widget), (f"BeChat-Server-{VERSION}.zip", server)]:

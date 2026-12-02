@@ -1,4 +1,5 @@
 import { createHmac, createHash, timingSafeEqual } from "node:crypto";
+import { phoneNumber } from "./deal-access.mjs";
 const env = process.env;
 const crmOrigin =
   env.AMO_SUBDOMAIN && /^[a-z0-9-]+$/.test(env.AMO_SUBDOMAIN)
@@ -73,7 +74,7 @@ function readStaff() {
       for (const user of data._embedded.users) {
         if (!/^[1-9]\d{0,15}$/.test(String(user.id))) continue;
         users.push({ uid: String(user.id), name: String(user.name || "").trim().slice(0,160),
-          eligible: user.rights?.is_active !== false && user.rights?.is_free !== true });
+          eligible: user.rights?.is_active === true && user.rights?.is_free !== true });
       }
       if (!data._links?.next) {
         cachedStaff = { expires: Date.now() + 120000, users };
@@ -81,8 +82,32 @@ function readStaff() {
       }
     }
     return users;
-  })().catch(() => cachedStaff?.users || null).finally(() => { loadingStaff = null; });
+  })().catch(() => cachedStaff?.expires > Date.now() ? cachedStaff.users : null).finally(() => { loadingStaff = null; });
   return loadingStaff;
+}
+const phones = new Map();
+function hasCrmPhone(phone) {
+  if (!env.AMO_TOKEN || !crmOrigin) return Promise.resolve(false);
+  const cached = phones.get(phone);
+  if (cached?.expires > Date.now()) return cached.result;
+  if (phones.size >= 300) phones.delete(phones.keys().next().value);
+  const entry = { expires:Date.now()+60000, result:(async () => {
+    const url = new URL("/api/v4/contacts",crmOrigin);
+    url.search = new URLSearchParams({ query:phone.slice(1), limit:"100" });
+    const response = await fetch(url,{
+      headers:{ Authorization:"Bearer " + env.AMO_TOKEN, Accept:"application/json" },
+      redirect:"error", signal:AbortSignal.timeout(6000),
+    });
+    if (response.status === 204) return false;
+    if (!response.ok) return null;
+    const contacts = (await response.json())._embedded?.contacts;
+    if (!Array.isArray(contacts)) return null;
+    return contacts.some(c=>c.custom_fields_values?.some(field =>
+      field.field_code === "PHONE" && field.values?.some(value=>phoneNumber(value.value)===phone)));
+  })().catch(()=>null) };
+  phones.set(phone,entry);
+  entry.result.then(result=>{ if (result === null && phones.get(phone)===entry) phones.delete(phone); });
+  return entry.result;
 }
 function importMessage(chat, m) {
   const client = {
@@ -129,5 +154,6 @@ export {
   amoPost,
   readEntity,
   readStaff,
+  hasCrmPhone,
   importMessage,
 };

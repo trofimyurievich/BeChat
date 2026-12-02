@@ -1,0 +1,4 @@
+BeChat SMS includes ZXing Core 3.5.4 for reading QR codes.
+ZXing is Copyright ZXing authors and licensed under the Apache License, Version 2.0.
+Source: https://github.com/zxing/zxing/tree/zxing-3.5.4/core
+License: https://www.apache.org/licenses/LICENSE-2.0
