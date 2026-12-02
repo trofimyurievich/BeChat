@@ -16,6 +16,7 @@
     <link rel="preload" href="/assets/mulish-latin.woff2" as="font" type="font/woff2" crossorigin />
     <link rel="stylesheet" href="brand-intro.css" />
     <link rel="stylesheet" href="preview.css" />
+    <link rel="stylesheet" href="photo-viewer.css" />
     <link rel="stylesheet" href="deal-feed.css" />
     <script src="theme.js"></script>
     <link rel="icon" href="mark.svg" />
@@ -135,6 +136,23 @@
       </header>
       <section id="modalbody"></section>
     </dialog>
+    <dialog id="photo-viewer" aria-labelledby="photo-title">
+      <header class="photo-bar">
+        <h2 id="photo-title"></h2>
+        <div class="photo-actions">
+          <button type="button" class="photo-tool" id="photo-smaller" title="Уменьшить" aria-label="Уменьшить">−</button>
+          <button type="button" class="photo-tool" id="photo-larger" title="Увеличить" aria-label="Увеличить">+</button>
+          <a class="photo-tool" id="photo-save" title="Скачать фото" aria-label="Скачать фото" download hidden>
+            <svg aria-hidden="true"><use href="#i-download" /></svg>
+          </a>
+          <button type="button" class="photo-tool" id="photo-close" title="Закрыть фото" aria-label="Закрыть фото" autofocus>
+            <svg aria-hidden="true"><use href="#i-close" /></svg>
+          </button>
+        </div>
+      </header>
+      <div id="photo-surface"><img alt="" draggable="false" hidden /></div>
+      <p class="photo-status" role="status"></p>
+    </dialog>
     <dialog id="file-preview" aria-labelledby="viewer-title">
       <header>
         <span class="viewer-type" aria-hidden="true"></span>
@@ -216,6 +234,7 @@
     <script src="accounts-ui.js"></script>
     <script src="sms-ui.js"></script>
     <script src="document-preview.js"></script>
+    <script src="photo-viewer.js"></script>
     <script src="identity.js"></script>
     <script src="deal-feed.js"></script>
     <script src="chat-scroll.js"></script>

@@ -18,7 +18,6 @@
 .chantext .channel-badge {width:13px;height:13px}
 .messenger-mark .channel-badge {width:88%;height:88%}
 .avatar-zoom {display:block;background:transparent;border:0;padding:0;cursor:zoom-in}
-.avatar-view img {display:block;margin:auto;max-width:min(100%,380px);max-height:68vh;image-rendering:auto}
 .chat-presence:not([hidden])::before {content:" · ";color:var(--muted)}
 .chat-presence.online::before {content:"";display:inline-block;width:6px;height:6px;border-radius:50%;margin:0 5px 1px 3px;background:#1a986b}
 .idbutton {cursor:default}
@@ -30,7 +29,8 @@ body:has(#bechat-loading) #bechat-auth-pending {display:none}
 .deal-recipient {padding:8px 10px 5px;border-bottom:1px solid var(--line);margin:0 4px 3px}
 .deal-recipient strong {font-size:13px;overflow-wrap:anywhere}
 .deal-start {width:100%;display:flex;align-items:center;gap:7px;color:var(--ink);background:none;border:0;text-align:left;padding:7px 0;cursor:pointer}
-.deal-start small {margin-inline-start:auto;color:var(--muted);overflow-wrap:anywhere}
+.deal-start-label {min-width:0;overflow-wrap:anywhere}
+.deal-start small {margin-inline-start:auto;color:var(--muted);white-space:nowrap}
 .deal-start:hover {color:var(--accent)}
 .threadsearch {display:flex;align-items:center;gap:6px}
 .threadsearch input {min-width:0;flex:1}
@@ -52,6 +52,16 @@ body:has(#bechat-loading) #bechat-auth-pending {display:none}
 .picture-bubble .picture-grid:not(.album) {display:block;max-width:fit-content}
 .picture-bubble .picture-grid:not(.album) .picture-open {width:max-content;max-width:100%}
 .picture-bubble .picture-grid:not(.album) img {width:auto;max-width:min(310px,100%);height:auto;max-height:min(42vh,310px);object-fit:contain}
+.msg .compact-photo {
+  width: calc(6px + min(310px, var(--photo-width, 135px), calc(min(42dvh, 310px) * var(--photo-ratio, 1.42))));
+}
+.compact-photo .picture-grid:not(.album),
+.compact-photo .picture-grid:not(.album) .picture-open,
+.compact-photo .picture-grid:not(.album) img { width: 100%; max-width: 100%; }
+.compact-photo .picture-grid:not(.album) img { max-height: none; }
+.compact-photo .picture-grid:not(.album) img:not([src]) { height: 95px; }
+.compact-photo .picture-fallback { min-width: 0; }
+.compact-photo .meta { flex-wrap: wrap; }
 .picture-tile video {display:block;width:auto;max-width:min(100%,420px);height:auto}
 .sticker-open [data-sticker] {display:grid;place-items:center;width:120px;height:120px}
 .sticker-view {width:min(65vw,340px);aspect-ratio:1;margin:auto;display:grid;place-items:center}

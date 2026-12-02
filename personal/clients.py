@@ -38,7 +38,13 @@ async def image_bytes(url, domains):
     result = await read_document(url, "avatar", domains)
     return base64.b64decode(result["bytes"]) if result else None
 
+WA_PHOTO_DOMAINS = ("whatsapp.net", "whatsapp.com", "fbcdn.net")
+
 class Telegram(Runtime):
+    async def contact_photo(self, peer):
+        from telethon.tl.types import PeerUser
+        return await self.client.download_profile_photo(PeerUser(int(peer)), file=bytes, download_big=True)
+
     async def own_profile(self):
         from telethon.tl.functions.users import GetFullUserRequest
         me = await self.client.get_me()
@@ -230,7 +236,7 @@ class WhatsApp(Runtime):
         picture = None
         try:
             avatar = await self.client.get_profile_picture(info.JID)
-            picture = await image_bytes(avatar.URL, ("whatsapp.net","whatsapp.com","fbcdn.net"))
+            picture = await image_bytes(avatar.URL, WA_PHOTO_DOMAINS)
         except Exception:
             pass
         return {"name": info.PushName, "phone": "+" + info.JID.User if info.JID.Server == "s.whatsapp.net" else None,
@@ -278,7 +284,7 @@ class WhatsApp(Runtime):
         picture = None
         try:
             photo = await self.client.get_profile_picture(jid)
-            picture = await image_bytes(photo.URL, ("whatsapp.net","whatsapp.com","fbcdn.net"))
+            picture = await image_bytes(photo.URL, WA_PHOTO_DOMAINS)
         except Exception:
             pass
         self.profile(peer, name, jid.User if jid.Server == "s.whatsapp.net" else None, picture)
@@ -292,6 +298,14 @@ class WhatsApp(Runtime):
                 await self.client.subscribe_presence(jid)
             finally:
                 await self.contact(jid,None,refresh=True)
+
+    async def contact_photo(self, peer):
+        from neonize.utils.jid import build_jid
+        user, _, domain = peer.partition("@")
+        if not user.isdigit() or domain not in ("", "lid", "s.whatsapp.net"):
+            return None
+        avatar = await self.client.get_profile_picture(build_jid(user, domain or "s.whatsapp.net"))
+        return await image_bytes(avatar.URL, WA_PHOTO_DOMAINS)
 
     async def process_message(self, client, peer, remote, name, original, outgoing, when, historical):
         msg,cards=whatsapp_content(original)
@@ -445,6 +459,16 @@ class WhatsApp(Runtime):
             await self.client.logout()
 
 class Max(Runtime):
+    async def contact_photo(self, peer):
+        user_id = self.client.get_chat_id(int(peer), self.client.me.contact.id)
+        user = await self.client.get_user(user_id)
+        if user and user.id == user_id:
+            for url in dict.fromkeys((user.base_raw_url, user.base_url)):
+                picture = await image_bytes(url, MAX_DOMAINS) if url else None
+                if picture:
+                    return picture
+        return None
+
     async def own_profile(self):
         me = self.client.me.contact
         first = next(iter(getattr(me, "names", None) or []), None)

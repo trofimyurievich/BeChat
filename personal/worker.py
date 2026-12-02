@@ -72,16 +72,20 @@ class Runtime:
                 await asyncio.sleep(35)
 
     @staticmethod
-    def profile_picture(picture, size=80):
+    def profile_picture(picture, size=80, *, crop=True):
         from PIL import Image, ImageOps
         photo = None
-        if picture:
+        if picture and len(picture) <= 8 * 1024 * 1024:
             try:
                 with Image.open(io.BytesIO(picture)) as im:
                     if im.width * im.height <= 20000000:
-                        thumb = ImageOps.fit(im.convert("RGB"), (size, size))
+                        if crop:
+                            image = ImageOps.fit(im.convert("RGB"), (size, size))
+                        else:
+                            image = ImageOps.exif_transpose(im).convert("RGB")
+                            image.thumbnail((size, size), Image.Resampling.LANCZOS)
                         data = io.BytesIO()
-                        thumb.save(data, format="JPEG", quality=80)
+                        image.save(data, format="JPEG", quality=80 if crop else 88, optimize=not crop)
                         photo = base64.b64encode(data.getvalue()).decode()
             except (ValueError, OSError, Image.DecompressionBombError):
                 pass
@@ -117,6 +121,9 @@ async def run():
         try:
             if data["op"] == "presence":
                 result = await asyncio.wait_for(worker.watch_presence(data["peer"]), 7)
+            elif data["op"] == "contact_photo":
+                picture = await asyncio.wait_for(worker.contact_photo(data["peer"]), 11)
+                result = await asyncio.to_thread(worker.profile_picture, picture, 1280, crop=False)
             else:
                 result = await asyncio.wait_for(worker.recover_media(data["peer"],data["ids"]), 27)
             emit("result", request=data.get("request"), value=result)
@@ -141,7 +148,7 @@ async def run():
                     result = await worker.own_profile()
                 elif op == "identify_max" and worker.active:
                     result = await worker.identify_max(data["peer"])
-                elif op in ("recover_media","presence") and worker.active:
+                elif op in ("recover_media","presence","contact_photo") and worker.active:
                     if len(background) >= 4:
                         emit("result", request=data.get("request"), error="MetadataBusy")
                     else:

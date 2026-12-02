@@ -92,6 +92,7 @@ function clearIdentity() {
   attachment = null;
   reply = null;
   document.querySelector("#file-preview")?.close();
+  BeChatPhotoViewer.close();
   render();
 }
 function showAmoLogin(message = "") {

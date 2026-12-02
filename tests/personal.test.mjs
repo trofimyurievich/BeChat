@@ -43,7 +43,7 @@ test("pairing, private messages, revocation and shared-account isolation", async
               ? req.peer
               : req.op === "send"
                 ? "remote-reply"
-                : true,
+                : req.op === "contact_photo" ? "/9j/2Q==" : true,
         });
         done();
       },
@@ -100,9 +100,14 @@ test("pairing, private messages, revocation and shared-account isolation", async
     assert.equal(a.pick(other.login, channel), null);
     assert.equal(await a.resolvePeer(id, "123"), "123");
     const chat = {
+      channel,
       owner: own.login,
       meta: JSON.stringify({ accountId: id, remotePeer: "123" }),
     };
+    assert.deepEqual(await a.contactPhoto(chat), Buffer.from([255, 216, 255, 217]));
+    assert.equal(requests.at(-1).op,"contact_photo");
+    assert.equal(requests.at(-1).peer,"123");
+    assert.equal(await a.contactPhoto({ ...chat, owner:other.login }),null);
     assert.equal(await a.send(chat, { text: "reply" }, null, "9223372036854771234"), "remote-reply");
     assert.equal(requests.at(-1).text, "reply");
     assert.equal(requests.at(-1).replyTo, channel === "MAX" ? "9223372036854771234" : undefined);

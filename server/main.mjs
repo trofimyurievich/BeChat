@@ -453,6 +453,7 @@ function matchMaxCard(owner,lead) {
   }
 }
 const presenceByChat=new Map(), presenceRequested=new Map(), mediaRecoveryRequested=new Map();
+const pendingContactPhotos=new Map();
 function recoverProviderHistory(row) {
   if(!row || !["Telegram","MAX"].includes(row.channel))return;
   const meta=JSON.parse(row.meta),now=Date.now();
@@ -1274,8 +1275,18 @@ async function route(req, res) {
       const chat=await scopedChat(path.slice(12));
       const pic=one("SELECT jpeg FROM avatars WHERE chat=?",chat.id);
       if (!pic) bad(404,"Фото недоступно");
-      res.writeHead(200,{"Content-Type":"image/jpeg","Cache-Control":"private, no-store"});
-      return res.end(Buffer.from(pic.jpeg,"base64"));
+      let photo;
+      if (url.searchParams.get("size")==="large") {
+        if (!pendingContactPhotos.has(chat.id)) {
+          const loading=accounts.contactPhoto(chat).catch(()=>null).finally(()=>pendingContactPhotos.delete(chat.id));
+          pendingContactPhotos.set(chat.id,loading);
+        }
+        photo=await pendingContactPhotos.get(chat.id);
+      }
+      const bytes=photo || Buffer.from(pic.jpeg,"base64");
+      res.writeHead(200,{"Content-Type":"image/jpeg","Content-Length":bytes.length,"Cache-Control":"private, no-store",
+        "X-BeChat-Avatar":photo?"large":"thumbnail"});
+      return res.end(bytes);
     }
     if (path === "/api/deal-dialogs") {
       requireWrite(u);

@@ -278,6 +278,13 @@ test("real HTTP server authenticates CRM employees in widget, web and iOS and is
   assert.deepEqual((await ok(avatars,"GET",undefined,auth(accounts[33]))).avatars,[{id:privateChat,digest:"photo-v1",jpeg:"cGhvdG8="}]);
   assert.deepEqual((await ok(avatars,"GET",undefined,auth(accounts[31]))).avatars,[]);
   assert.deepEqual((await ok(avatars+"&view=direct&active=other","GET",undefined,auth(accounts[33]))).avatars,[]);
+  const fullAvatar="/api/avatar/"+privateChat+"?size=large&entity=leads&entityId=999";
+  const savedAvatar=await req(fullAvatar,"GET",undefined,auth(accounts[33]));
+  assert.equal(savedAvatar.status,200);
+  assert.equal(savedAvatar.headers.get("x-bechat-avatar"),"thumbnail");
+  assert.equal(savedAvatar.headers.get("cache-control"),"private, no-store");
+  assert.equal(await savedAvatar.text(),"photo");
+  assert.equal((await req(fullAvatar,"GET",undefined,auth(accounts[31]))).status,404);
   const page=after=>ok("/api/deal-timeline?lead=999&after="+after,"GET",undefined,auth(accounts[33]));
   const first=await page(0), second=await page(first.next);
   assert.equal(first.items.length,250);

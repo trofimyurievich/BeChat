@@ -568,6 +568,16 @@ export function createPersonal(db, onMessage, options = {}) {
       const live=running.get(id);
       return live?.online?request(live,"presence",{peer},8000):Promise.resolve();
     },
+    async contactPhoto(chat) {
+      const {accountId,remotePeer}=JSON.parse(chat.meta), account=row(accountId||"");
+      const live=account && running.get(account.id);
+      if (!live?.online || account.owner!==chat.owner || account.channel!==chat.channel || !remotePeer)
+        return null;
+      const jpeg=await request(live,"contact_photo",{peer:remotePeer},14000);
+      if (typeof jpeg!=="string" || jpeg.length>2_000_000 || !jpeg.startsWith("/9j/") || !/^[A-Za-z0-9+/=]+$/.test(jpeg))
+        return null;
+      return Buffer.from(jpeg,"base64");
+    },
     identifyMax(id,phone) {return request(running.get(id),"identify_max",{peer:phone},6000);},
     async media(chat, ref) {
       const meta=JSON.parse(chat.meta), a=row(meta.accountId);

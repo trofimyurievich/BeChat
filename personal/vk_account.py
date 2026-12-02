@@ -14,6 +14,12 @@ from attachments import MAX_SIZE, VK_DOMAINS, allowed, read_document
 from clients import image_bytes
 
 class VK(Runtime):
+    async def contact_photo(self, peer):
+        users = await self.api("users.get", user_ids=peer, fields="photo_max_orig")
+        if users and str(users[0].get("id")) == peer:
+            return await image_bytes(users[0].get("photo_max_orig"), VK_DOMAINS)
+        return None
+
     async def own_profile(self):
         me = (await self.api("users.get", fields="photo_200,screen_name,about,bdate"))[0]
         picture = None

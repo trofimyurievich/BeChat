@@ -85,9 +85,15 @@ const channelBadge = channel => '<span class="channel-badge" aria-hidden="true">
   (channelAssets[channel] ? '<img data-badge hidden alt="" src="'+assetUrl('/assets/channels/'+channelAssets[channel]+'.png')+'">' : '')+'</span>';
 document.addEventListener("load",event=>{
   const img=event.target;
-  if(img instanceof HTMLImageElement && img.matches("[data-badge],[data-avatar]")) {
+  if(!(img instanceof HTMLImageElement))return;
+  if(img.matches("[data-badge],[data-avatar]")) {
     img.hidden=false;
     img.parentElement?.classList.add(img.hasAttribute("data-avatar")?"has-photo":"has-icon");
+  }
+  const imageBubble=img.matches("img[data-photo]") && img.closest(".compact-photo");
+  if(imageBubble && img.naturalWidth && img.naturalHeight) {
+    imageBubble.style.setProperty("--photo-width", img.naturalWidth+"px");
+    imageBubble.style.setProperty("--photo-ratio", img.naturalWidth/img.naturalHeight);
   }
 },true);
 const time = (t) =>
@@ -214,13 +220,22 @@ function paintThread(element, chatId, html) {
   return changed;
 }
 const thumbnails=new Map();
+function attachmentPreviewUrl(id) {
+  if (!thumbnails.has(id)) {
+    const loading=attachmentBlob({id}).then(blob=>URL.createObjectURL(blob)).catch(()=>{
+      if(thumbnails.get(id)===loading)thumbnails.delete(id);
+      return "";
+    });
+    thumbnails.set(id,loading);
+  }
+  return thumbnails.get(id);
+}
 const thumbnailObserver=new IntersectionObserver(entries=>{
   for(const entry of entries) {
     if(!entry.isIntersecting) continue;
     const img=entry.target, fid=img.dataset.photo;
     thumbnailObserver.unobserve(img);
-    if (!thumbnails.has(fid)) thumbnails.set(fid,attachmentBlob({id:fid}).then(b=>URL.createObjectURL(b)).catch(()=>{thumbnails.delete(fid);return "";}));
-    thumbnails.get(fid).then(src=>{
+    attachmentPreviewUrl(fid).then(src=>{
       if(!img.isConnected)return;
       if(src){img.onerror=()=>img.parentElement?.classList.add("unavailable");img.src=src;}
       else img.parentElement?.classList.add("unavailable");
@@ -434,7 +449,10 @@ function renderList() {
   };
   const chats=q ? list(items.filter(byContact),"Контакты") + list(items.filter(x=>!byContact(x)&&byMessage(x)),"Сообщения") :
     list(items.filter(x=>x.pinned),"Закреплённые",true) + list(items.filter(x=>!x.pinned),folder==="archive"?"В архиве":"Переписка");
-  const assistant = '<button class="chatrow feedback-entry '+(feedbackOpen?"sel":"")+'" data-act="feedback"><span class="avatar feedback-avatar"><img src="/bechat-mark.svg" alt=""></span><span class="rowtext"><span class="rowhead"><b>Обратная связь BeChat</b>'+icon("pin")+'</span><span class="rowdesc">Сообщить об ошибке или предложить идею</span></span></button>';
+  const assistant = '<button type="button" class="feedback-entry '+(feedbackOpen?"sel":"")+'" data-act="feedback" aria-current="'+feedbackOpen+'">'+
+    '<span class="avatar feedback-avatar"><img src="/bechat-mark.svg" alt=""></span>'+
+    '<span class="feedback-copy"><strong>Обратная связь BeChat</strong><small>Сообщить об ошибке или предложить идею</small></span>'+
+    '<span class="feedback-pin" aria-label="Закреплено">'+icon("pin")+'</span></button>';
   if (dealMode) {
     const contacts=new Map();
     state.options.forEach((account, option)=>account.recipients.forEach((recipient,index)=>{
@@ -451,7 +469,8 @@ function renderList() {
         const {account,recipient,option,index}=choices[0];
         const attr=choices.length===1 ? 'data-option="'+option+'" data-recipient="'+index+'"' :
           'data-senders="'+esc(choices.map(choice=>choice.option+":"+choice.index).join(","))+'"';
-        return '<button class="deal-start" type="button" '+attr+'>'+channelBadge(account.channel)+'<span>'+esc(account.channel)+'</span><small>'+esc(recipient.address)+'</small></button>';
+        const label=account.channel==="SMS" ? "Написать SMS" : "Написать в "+account.channel;
+        return '<button class="deal-start" type="button" '+attr+'>'+channelBadge(account.channel)+'<span class="deal-start-label">'+esc(label)+'</span><small>'+esc(recipient.address)+'</small></button>';
       }).join("")+'</div>').join("");
     $("#tabs").innerHTML = "";
     setChatList(assistant + ((chats +
@@ -626,7 +645,9 @@ function threadHtml(x) {
         const sender=m.author||"Отправитель";
         const portrait=m.side==="note"?"":m.side==="in"?avatar(x):
           '<span class="avatar sender-avatar" title="'+esc(sender)+'">'+esc(sender.trim().split(/\s+/).slice(0,2).map(word=>word[0]||"").join(""))+'</span>';
-        return `${sep}<div class="msg ${esc(m.side)}${before?" continues":""}${after?" grouped":""}" data-mid="${esc(m.id)}">${m.side!=="note"?'<div class="message-portrait">'+(after?"":portrait)+'</div>':""}<div tabindex="0" aria-haspopup="dialog" class="bubble ${messageFiles(m).some(isPicture) ? "filebubble picture-bubble" : m.file ? "filebubble" : ""} ${m.id===matchId ? "hit" : ""}">${m.side === "note" ? "<small>Внутренняя заметка</small><br>" : ""}${m.quote ? `<div class="replyquote">${m.quoteAuthor ? '<strong>'+esc(m.quoteAuthor)+'</strong>' : ""}${esc(m.quote)}</div>` : ""}${messageContent(m)}${m.reaction ? `<button type="button" class="message-reaction" title="Реакция в BeChat" aria-label="Снять реакцию ${esc(m.reaction)}">${esc(m.reaction)}</button>` : ""}<span class="meta">${x.channel === "SMS" && m.side === "out" ? esc(BeChatSms.labels[m.status] || m.status) + " · " : ""}${m.edited ? "изменено · " : ""}${time(m.at)} ${m.side === "out" ? (deliveryLabel[m.status] && x.channel !== "SMS" ? '<span class="delivery-state '+esc(m.status)+'">'+deliveryLabel[m.status]+'</span>' : "") + icon(m.status === "read" || m.status === "delivered" ? "checks" : ["sending", "queued", "scheduled", "unknown", "demo"].includes(m.status) ? "clock" : ["failed", "cancelled", "expired"].includes(m.status) ? "close" : "check") : ""}${x.channel !== "SMS" && ["failed", "unknown", "sending"].includes(m.status) ? { failed: "Ошибка", unknown: "Статус уточняется", sending: "Отправляется" }[m.status] : ""}</span></div></div>`;
+        const files=messageFiles(m), hasPictures=files.some(isPicture);
+        const attachmentClass=hasPictures ? "filebubble picture-bubble"+(files.length===1?" compact-photo":"") : m.file?"filebubble":"";
+        return `${sep}<div class="msg ${esc(m.side)}${before?" continues":""}${after?" grouped":""}" data-mid="${esc(m.id)}">${m.side!=="note"?'<div class="message-portrait">'+(after?"":portrait)+'</div>':""}<div tabindex="0" aria-haspopup="dialog" class="bubble ${attachmentClass} ${m.id===matchId ? "hit" : ""}">${m.side === "note" ? "<small>Внутренняя заметка</small><br>" : ""}${m.quote ? `<div class="replyquote">${m.quoteAuthor ? '<strong>'+esc(m.quoteAuthor)+'</strong>' : ""}${esc(m.quote)}</div>` : ""}${messageContent(m)}${m.reaction ? `<button type="button" class="message-reaction" title="Реакция в BeChat" aria-label="Снять реакцию ${esc(m.reaction)}">${esc(m.reaction)}</button>` : ""}<span class="meta">${x.channel === "SMS" && m.side === "out" ? esc(BeChatSms.labels[m.status] || m.status) + " · " : ""}${m.edited ? "изменено · " : ""}${time(m.at)} ${m.side === "out" ? (deliveryLabel[m.status] && x.channel !== "SMS" ? '<span class="delivery-state '+esc(m.status)+'">'+deliveryLabel[m.status]+'</span>' : "") + icon(m.status === "read" || m.status === "delivered" ? "checks" : ["sending", "queued", "scheduled", "unknown", "demo"].includes(m.status) ? "clock" : ["failed", "cancelled", "expired"].includes(m.status) ? "close" : "check") : ""}${x.channel !== "SMS" && ["failed", "unknown", "sending"].includes(m.status) ? { failed: "Ошибка", unknown: "Статус уточняется", sending: "Отправляется" }[m.status] : ""}</span></div></div>`;
       })
       .join("") || '<p class="quickempty">Здесь появятся сообщения диалога</p>'
   ) + (x.hasLater ? '<button class="actionlink history-latest" data-act="latest">К последним сообщениям</button>' : "");
@@ -1059,19 +1080,42 @@ async function activateAttachment(id, button, save = false) {
     BeChatStickers.mount();
     return;
   }
-  if (!save && (isPicture(file) || ["video","audio","music"].includes(file.kind))) {
+  if (!save && isPicture(file)) {
+    const img=button?.querySelector("img[data-photo]");
+    return BeChatPhotoViewer.open({
+      name:file.name, filename:file.name,
+      source:img?.complete && img.naturalWidth ? img.src : attachmentPreviewUrl(file.id),
+    });
+  }
+  if (!save && ["video","audio","music"].includes(file.kind)) {
     const url=URL.createObjectURL(await attachmentBlob(file));
     modal(file.name,"","media-preview");
-    const el=document.createElement(["audio","music"].includes(file.kind)?"audio":file.kind==="video"?"video":"img");
+    const el=document.createElement(file.kind==="video"?"video":"audio");
     el.style.cssText="display:block;max-width:100%;max-height:72vh;margin:auto";
-    if (el.tagName!=="IMG") el.controls=true; else el.alt=file.name;
+    el.controls=true;
     el.src=url;
     $("#modalbody").append(el);
     $("#modal").addEventListener("close",()=>URL.revokeObjectURL(url),{once:true});
     return;
   }
   if (!save && previewType(file)) return openDocument(file, button);
-  downloadBlob(await attachmentBlob(file), file.name);
+  const src=isPicture(file) && await thumbnails.get(file.id);
+  const cached=src && await fetch(src).then(res=>res.ok?res.blob():null).catch(()=>null);
+  downloadBlob(cached || await attachmentBlob(file), file.name);
+}
+
+function openContactPhoto(chat) {
+  const path=scopedPath("/api/avatar/"+encodeURIComponent(chat.id)+"?size=large",chat);
+  const photo=photos.get(chat.id);
+  return BeChatPhotoViewer.open({
+    name:chat.name, filename:chat.name.replace(/[\\/:*?"<>|]/g,"-")+".jpg",
+    source:photo?.digest===chat.avatarVersion ? photo.src : "",
+    async full(signal) {
+      const response=await fetch(path,{headers:{Authorization:"Bearer "+token},signal});
+      if(!response.ok)return null;
+      return {blob:await response.blob(),large:response.headers.get("X-BeChat-Avatar")==="large"};
+    },
+  });
 }
 async function send() {
   if (sending || !editable() || !c()) return;
@@ -1198,11 +1242,7 @@ async function handle(act) {
     location.replace(url.href);
     return;
   }
-  if(act==="avatar" && c()?.avatarVersion) {
-    modal(c().name,'<div class="avatar-view"><img class="contact-photo" alt="'+esc(c().name)+'" data-avatar="'+esc(active)+'"></div>');
-    paintPhotos();
-    return;
-  }
+  if(act==="avatar" && c()?.avatarVersion) return openContactPhoto(c());
   if(act==="latest") {
     aroundMessage="";
     historyLimit=100;
