@@ -24,12 +24,20 @@ jobs:
             yes | "$manager" --sdk_root="$sdk" --licenses > /tmp/bechat-licenses.log || test "${PIPESTATUS[1]}" = 0
           fi
           export ANDROID_HOME="$sdk" ANDROID_SDK_ROOT="$sdk"
-          "$manager" --sdk_root="$sdk" 'emulator' 'platform-tools' 'system-images;android-29;default;x86'
-          printf 'no\n' | "$(dirname "$manager")/avdmanager" create avd -n bechat_sms_preview -k 'system-images;android-29;default;x86'
+          image='system-images;android-34;google_apis;x86_64'
+          "$manager" --sdk_root="$sdk" 'emulator' 'platform-tools' "$image"
+          printf 'no\n' | "$(dirname "$manager")/avdmanager" create avd -n bechat_sms_preview -k "$image" -d pixel_2
           echo "$sdk/platform-tools" >> "$GITHUB_PATH"
           export PATH="$sdk/platform-tools:$PATH"
-          nohup "$sdk/emulator/emulator" -avd bechat_sms_preview -no-window -no-audio -no-snapshot -no-boot-anim -no-metrics -gpu swiftshader_indirect -camera-back none > /tmp/bechat-emulator.log 2>&1 &
-          timeout 240 adb wait-for-device
+          "$sdk/emulator/emulator" -accel-check
+          nohup "$sdk/emulator/emulator" -avd bechat_sms_preview -no-window -no-audio -no-snapshot -no-boot-anim -no-metrics -gpu swiftshader -feature -Vulkan -camera-back none </dev/null > /tmp/bechat-emulator.log 2>&1 &
+          emulator_pid=$!
+          for n in {1..90}; do
+            kill -0 "$emulator_pid" 2>/dev/null || (tail -n 55 /tmp/bechat-emulator.log && exit 1)
+            if adb get-state 2>/dev/null | grep -Fxq device; then break; fi
+            sleep 2
+          done
+          adb get-state | grep -Fxq device || (tail -n 55 /tmp/bechat-emulator.log && exit 1)
           for n in {1..120}; do
             test "$(adb shell getprop sys.boot_completed | tr -d '\r')" != 1 || break
             sleep 2
