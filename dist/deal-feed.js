@@ -16,9 +16,11 @@ window.addEventListener("message",event=>{
   if (event.data?.type==="bechat:menu:channels") {
     const phone=event.data.phone;
     if (!token || !/^\+[1-9]\d{6,14}$/.test(phone || "")) return;
-    void api("deal-channels?"+new URLSearchParams({phone})).then(({channels})=>{
-      parent.postMessage({type:"bechat:menu:channels:result",phone,channels}, event.origin);
-    }).catch(()=>{});
+    const reply = (options, channels, error = "") =>
+      parent.postMessage({type:"bechat:menu:channels:result",phone,options,channels,error},event.origin);
+    void api("deal-channels?"+new URLSearchParams({phone})).then(({options,channels})=>{
+      reply(options,channels);
+    }).catch(error=>reply([],[],error.message));
     return;
   }
   if (event.data?.type!=="bechat:contacts" || !Array.isArray(event.data.contacts)) return;

@@ -170,7 +170,10 @@ async function openAccount(channel, update = false) {
     esc(messengerTypes[channel]) +
     " · Подключение с сервера BeChat</p>";
   let body = "";
-  if (a.ready)
+  if (a.personalBlocked)
+    body = (a.ready ? '<div class="modalrow"><b>'+esc(a.label)+'</b><small>Подключён</small></div>' : "") +
+      '<p class="pair-notice">'+esc(a.description)+'</p>';
+  else if (a.ready)
     body =
       '<div class="modalrow"><b>' +
       esc(a.label) +

@@ -129,6 +129,7 @@ async function acceptSession(value) {
   }
   closeModal();
   render();
+  if (phoneMode) void openPhoneChat();
   if (embeddedCRM && !dealFeedMode && ctx.get("open")==="settings") await handle("settings");
   widgetRetries=0;
   if(embeddedCRM) parent.postMessage({type:"bechat:sso:active",uid:profile.crmUserId},window.BECHAT_CONFIG.crmOrigin);

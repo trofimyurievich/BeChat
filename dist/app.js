@@ -26,6 +26,9 @@ const esc = (s) =>
 const ctx = new URLSearchParams(location.search);
 const dealMode = ["leads","contacts"].includes(ctx.get("entity")) && /^[1-9]\d{0,15}$/.test(ctx.get("entityId") || "");
 const requestedChannel = dealMode && ["Telegram","WhatsApp","MAX","ВКонтакте","SMS"].includes(ctx.get("channel")) ? ctx.get("channel") : "";
+const phoneMode = dealMode && ctx.get("mode") === "phone" && /^\+[1-9]\d{6,14}$/.test(ctx.get("phone") || "");
+const requestedSender = phoneMode ? ctx.get("account") || "" : "";
+document.body.classList.toggle("phone-deal",phoneMode);
 function dealParams() {
   if (!dealMode) return {};
   const phone = ctx.get("phone");
@@ -46,7 +49,7 @@ let token = "",
   folder = "inbox",
   tab = "all",
   query = "",
-  detailsOpen = innerWidth > 1180,
+  detailsOpen = !phoneMode && innerWidth > 1180,
   note = false,
   attachment = null,
   reply = null,
@@ -68,14 +71,9 @@ try {
   motion = localStorage.getItem("bechat-motion") !== "off";
 } catch {}
 const c = () => state.chats.find((x) => x.id === active);
-const chIcon = (channel) =>
-  channel === "SMS"
-    ? "mail"
-    : channel === "WhatsApp"
-      ? "whatsapp"
-      : channel === "Telegram"
-        ? "telegram"
-        : "chat";
+const chIcon = channel => ({ SMS:"mail", WhatsApp:"whatsapp", Telegram:"telegram", MAX:"max", "ВКонтакте":"vk" })[channel] || "chat";
+const messengerMark = channel => '<span class="avatar messenger-mark ' + chIcon(channel) + '" aria-hidden="true">' +
+  icon(chIcon(channel)) + '</span>';
 const time = (t) =>
   new Date(t).toLocaleTimeString("ru-RU", {
     hour: "2-digit",
@@ -232,7 +230,7 @@ async function api(path, method = "GET", data) {
 let refreshGeneration = 0, historyLimit = 100, knownRevision = "";
 async function refresh() {
   const generation = ++refreshGeneration;
-  const params = new URLSearchParams({view:dealFeedMode?"feed":"inbox",active,limit:String(historyLimit)});
+  const params = new URLSearchParams({view:dealFeedMode?"feed":phoneMode?"direct":"inbox",active,limit:String(historyLimit)});
   if (requestedChannel) params.set("channel",requestedChannel);
   if (dealFeedMode && feedParams.get("timeline")==="1") params.set("timeline","1");
   if (query.trim()) params.set("q",query.trim());
@@ -254,6 +252,40 @@ async function refresh() {
   const channelMatches = item => !requestedChannel || item.channel === requestedChannel;
   state = { chats: s.chats.filter(channelMatches), templates: s.templates, sharedSms: s.sharedSms, options:(s.options || []).filter(channelMatches) };
   if (!c()) active = state.chats.find(chat=>chat.id===s.selected)?.id || state.chats[0]?.id || "";
+}
+let phonePanel = {}, openingPhone = false;
+async function openPhoneChat(account = requestedSender) {
+  if (!phoneMode || openingPhone || !token) return;
+  const session = token;
+  openingPhone = true;
+  phonePanel = { loading:true };
+  render();
+  try {
+    if (!account) {
+      const { options, contact } = await api("deal-channels");
+      if (session !== token) return;
+      if (options.length === 1) account = options[0].id;
+      else {
+        phonePanel = { options, contact };
+        return;
+      }
+    }
+    const result = await api("deal-open","POST",{accountId:account});
+    if (session !== token) return;
+    active = result.id;
+    await refresh();
+    if (session !== token) return;
+    phonePanel = { sender:result.sender, account };
+    if (!c()) phonePanel.error = "Переписка недоступна. Проверьте права на сделку и канал.";
+  } catch (error) {
+    if (session === token) phonePanel = { error:error.message, account };
+  } finally {
+    openingPhone = false;
+    if (session === token) {
+      render();
+      if (c() && editable()) $("#draft")?.focus({preventScroll:true});
+    } else if (token) void openPhoneChat();
+  }
 }
 async function patch(fields) {
   if (!editable()) throw Error("Требуются права менеджера");
@@ -318,7 +350,10 @@ function renderList() {
           rows
             .map((x) => {
               const m = x.messages.at(-1);
-              return `<button class="chatrow ${x.id === active ? "sel" : ""}" data-chat="${esc(x.id)}">${avatar(x, true)}<span class="rowtext"><span class="rowhead"><b>${esc(x.name)}</b><time>${m ? (dayKey(m.at) === dayKey(Date.now()) ? time(m.at) : date(m.at)) : ""}</time></span><span class="rowdesc"><span class="snip">${esc((x.simId ? x.smsSender + " · " : "") + (m?.side === "out" ? (x.readOnly ? "" : "Вы: ") : m?.side === "note" ? "Заметка: " : "") + (m?.text || m?.file?.name || "Новый диалог"))}</span>${x.unanswered ? `<span class="count">${Number(x.unanswered)}</span>` : ""}</span></span></button>`;
+              const description = dealMode
+                ? [x.phone || x.smsNumber || (x.username ? "@"+x.username : ""),x.channel].filter(Boolean).join(" · ")
+                : (x.simId ? x.smsSender + " · " : "") + (m?.side === "out" ? (x.readOnly ? "" : "Вы: ") : m?.side === "note" ? "Заметка: " : "") + (m?.text || m?.file?.name || "Новый диалог");
+              return `<button class="chatrow ${x.id === active ? "sel" : ""}" data-chat="${esc(x.id)}">${dealMode ? messengerMark(x.channel) : avatar(x, true)}<span class="rowtext"><span class="rowhead"><b>${esc(x.name)}</b><time>${m ? (dayKey(m.at) === dayKey(Date.now()) ? time(m.at) : date(m.at)) : ""}</time></span><span class="rowdesc"><span class="snip">${esc(description)}</span>${x.unanswered ? `<span class="count">${Number(x.unanswered)}</span>` : ""}</span></span></button>`;
             })
             .join("")
       : "";
@@ -328,9 +363,10 @@ function renderList() {
     const options = (state.options || []).flatMap((a, index) => a.recipients.map((r, recipient) => {
       if (state.chats.some(chat => (chat.accountId || chat.simId || "sms") === a.id &&
           ((chat.phone || chat.smsNumber) === r.address || (r.key.startsWith("tg:") && String(chat.username || "").toLowerCase() === r.key.slice(3))))) return "";
-      return '<button class="chatrow deal-start" type="button" data-option="'+index+'" data-recipient="'+recipient+'"><span class="avatar">' +
-        icon(chIcon(a.channel))+'</span><span class="rowtext"><span class="rowhead"><b>'+esc(a.channel+(a.corporate ? " · общий" : ""))+
-        '</b></span><span class="rowdesc">'+esc(r.address)+(a.label ? " · "+esc(a.label) : "")+'</span></span></button>';
+      const sender = a.channel + (a.label ? " · " + a.label : "");
+      return '<button class="chatrow deal-start" type="button" title="'+esc(sender)+'" aria-label="'+esc(r.name+" · "+r.address+" · "+sender)+'" data-option="'+index+'" data-recipient="'+recipient+'">' +
+        messengerMark(a.channel)+'<span class="rowtext"><span class="rowhead"><b>'+esc(r.name || r.address)+
+        '</b></span><span class="rowdesc"><span class="snip">'+esc(r.address+" · "+a.channel)+'</span></span></span></button>';
     })).join("");
     $("#tabs").innerHTML = "";
     $("#chatlist").innerHTML = (list(true,"Закреплённые") + list(false,"Переписка") +
@@ -442,16 +478,17 @@ function refreshPresence() {
 }
 function renderHead() {
   const x = c();
+  const sender = phoneMode ? phonePanel.sender?.label : x?.smsSender;
   $("#chathead").innerHTML = x
-    ? btn("back", "back", "К диалогам", "icon mobileback") +
-      `<button class="idbutton" data-act="info">${avatar(x)}<span><strong>${esc(x.name)}</strong><span class="chantext">${icon(chIcon(x.channel))}${esc(x.channel)}${x.simId ? " · " + esc(x.smsSender) : ""}<span id="chat-presence" class="chat-presence" hidden></span></span></span></button><span class="tools">${btn("find", "search", "Поиск по переписке")}${btn("info", "panel", "Карточка контакта")}${x.readOnly ? "" : btn("more", "more", "Действия с диалогом")}</span>`
+    ? (phoneMode ? "" : btn("back", "back", "К диалогам", "icon mobileback")) +
+      `<button class="idbutton" data-act="info">${avatar(x)}<span><strong>${esc(x.name)}</strong><span class="chantext">${icon(chIcon(x.channel))}${esc(x.channel)}${phoneMode ? " · " + esc(ctx.get("phone")) : sender ? " · " + esc(sender) : ""}<span id="chat-presence" class="chat-presence" hidden></span></span></span></button><span class="tools">${phoneMode && sender ? '<small class="phone-sender" title="'+esc(sender)+'">'+esc(sender)+'</small>' : ""}${btn("find", "search", "Поиск по переписке")}${btn("info", "panel", "Карточка контакта")}${x.readOnly ? "" : btn("more", "more", "Действия с диалогом")}</span>`
     : "";
   refreshPresence();
 }
 function renderCompose() {
   if (!c() || !editable()) {
     BeChatMedia.cancel();
-    $("#composer").innerHTML = c()?.readOnly ? '<div class="composewrap quickempty">Корпоративная переписка · Только чтение</div>' : "";
+    $("#composer").innerHTML = c()?.readOnly ? '<div class="composewrap quickempty">Переписка доступна только для чтения</div>' : "";
     return;
   }
   if (BeChatMedia.preserve(active,note) || BeChatAttachments.preserve(active,note)) return;
@@ -521,8 +558,10 @@ function syncMotion() {
 reducedMotion.addEventListener("change", syncMotion);
 function render(scroll = true) {
   if (dealFeedMode) { renderDealFeed(); return; }
-  renderRail();
-  renderList();
+  if (!phoneMode) {
+    renderRail();
+    renderList();
+  }
   if(feedbackOpen)return;
   renderHead();
   document.querySelector(".pinbar")?.remove();
@@ -534,7 +573,7 @@ function render(scroll = true) {
     );
   const el = $("#thread"),
     pos = el.scrollTop;
-  const changed=paintThread(el,active,c()?threadHtml(c()):'<p class="quickempty">Выберите диалог или начните новый</p>');
+  const changed=paintThread(el,active,c()?threadHtml(c()):phoneMode ? emptyPhoneChat() : '<p class="quickempty">Выберите диалог или начните новый</p>');
   renderCompose();
   renderDetails();
   if(changed){
@@ -544,6 +583,16 @@ function render(scroll = true) {
   window.beChatMessageMenu?.sync();
   syncMotion();
   paintPhotos();
+}
+function emptyPhoneChat() {
+  const { loading, error, options, contact } = phonePanel;
+  if (loading || !token || !error && !options) return '<p class="quickempty" role="status">Открываем чат…</p>';
+  if (error) return '<section class="phone-choice"><p role="alert">'+esc(error)+'</p><button class="primary" data-act="phone-retry">Повторить</button><button class="secondary" data-act="phone-choose">Выбрать другой аккаунт</button></section>';
+  if (!options.length) return '<p class="quickempty">Для этого номера в сделке нет доступного канала BeChat.</p>';
+  return '<section class="phone-choice"><h2>'+esc(contact.name)+'</h2><p>'+esc(contact.phone)+'</p><h3>Через какой аккаунт написать?</h3>'+
+    options.map(option=>'<button class="chatrow" type="button" data-sender="'+esc(option.id)+'">'+messengerMark(option.channel)+
+      '<span class="rowtext"><b>'+esc(option.channel)+'</b><small>'+esc(option.label || (option.corporate ? "Общий аккаунт" : "Личный аккаунт"))+
+      (option.writable ? '' : ' · Только чтение')+'</small></span></button>').join("")+'</section>';
 }
 function replyDraft(message) {
   return { id: message.id, text: (message.text || message.file?.name || "Вложение").slice(0, 220) };
@@ -1180,6 +1229,9 @@ document.addEventListener("click", (e) =>
     if (!target) return;
     if (!token && !target.closest("#modal")) {showAmoLogin(); if(embeddedCRM) await beginSignIn(); return;}
     const a = target.dataset;
+    if (phoneMode && a.sender) return openPhoneChat(a.sender);
+    if (phoneMode && a.act === "phone-retry") return openPhoneChat(phonePanel.account);
+    if (phoneMode && a.act === "phone-choose") return openPhoneChat("");
     if (a.option !== undefined) {
       if (profile.role === "Наблюдатель" || target.disabled) return;
       const option = state.options?.[Number(a.option)];

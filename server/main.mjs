@@ -1,4 +1,4 @@
-import { crmLinks, telegramName } from "./crm-links.mjs";
+import { chatKeys, crmLinks, telegramName } from "./crm-links.mjs";
 import { crmId, dealReader, matchesDeal, phoneNumber, recipientChoices } from "./deal-access.mjs";
 import { restoreMaxChats } from "./max-reconnect.mjs";
 import { makeCard, cardPages, cardAnnouncement } from "./cards.mjs";
@@ -165,6 +165,10 @@ const accounts = createPersonal(db, (value) => transaction(() => ingest(value)),
   },
 });
 const grants = corporateAccess(db,accounts,transaction);
+const personalGrant = "personal-lines";
+const leadership = new Set([...authSettings.roles].filter(([,role]) => role === "founder" || role === "admin").map(([uid]) => uid));
+const personalAllowed = u => u.role !== "observer" && (leadership.has(String(u.uid)) || grants.granted(personalGrant,u.uid,"send"));
+const personalRestriction = "Руководитель может разрешить подключение личных аккаунтов в настройках BeQuick.";
 const loadDeal = dealReader(readEntity);
 async function loadCardFor(u, type, id, phone = "") {
   if (env.AMO_TOKEN) return loadDeal(u, type, id, phone);
@@ -221,13 +225,48 @@ function cardContext(req, url) {
 
 function accountOptions(u, deal) {
   if (u.role === "observer") return [];
-  const choices = accounts.choices(u, deal.assigned);
+  const personal = personalAllowed(u);
+  const choices = accounts.choices(u, deal.assigned).filter(account => account.corporate || personal);
   if (deal.assigned && smsService.active()) choices.push({ id: "sms", channel: "SMS", label: "Общий SMS-канал" });
   if (deal.assigned) for (const sim of smsService.devices.routes()) {
     if (sim.device && grants.granted(sim.id,u.uid,"send"))
       choices.push({ id: sim.id, channel: "SMS", label: sim.name === sim.sender ? sim.sender : sim.name + " · " + sim.sender, corporate: true });
   }
   return choices.map(account => ({ ...account, recipients: recipientChoices(deal, account.channel) }));
+}
+
+function phoneOptions(u, deal, phone) {
+  const writable = accountOptions(u,deal).filter(account => account.recipients.length);
+  const choices = new Map(writable.map(account => [account.id, {
+    id:account.id, channel:account.channel, label:account.label, corporate:Boolean(account.corporate), writable:true,
+    recipient:account.recipients.find(r => account.channel === "Telegram" && r.key.startsWith("tg:")) ||
+      account.recipients.find(r => r.key === phone),
+  }]));
+  const shared = new Map(accounts.list(corporateOwner).filter(account => account.id).map(a => [a.id,a.label]));
+  const rows = many("SELECT * FROM chats WHERE owner IN (?,?) ORDER BY rowid DESC",u.login,corporateOwner);
+  const scores = new Map();
+  for (const row of rows) {
+    if (!canSee(u,row,deal)) continue;
+    const meta = JSON.parse(row.meta);
+    const route = row.channel === "SMS" ? meta.smsRoute : meta.accountId;
+    if (!route) continue;
+    const accountId = row.channel === "SMS" && route === smsService.active()?.id ? "sms" : route;
+    let option = choices.get(accountId);
+    if (!option) {
+      if (row.owner !== corporateOwner) continue;
+      const label = row.channel === "SMS" ? smsService.devices.route(route)?.name || smsService.active()?.sender : shared.get(route);
+      option = { id:accountId, channel:row.channel, label, corporate:true, writable:false };
+      choices.set(accountId,option);
+    }
+    const keys = chatKeys(row);
+    const score = keys.some(key => /^(maxid|tgid):/.test(key) && deal.keys.has(key)) ? 3 :
+      keys.includes(phone) ? 2 : 1;
+    if (score > (scores.get(accountId) || 0)) {
+      scores.set(accountId,score);
+      option.chatId = row.id;
+    }
+  }
+  return [...choices.values()].filter(option => option.chatId || option.recipient);
 }
 
 async function openDealChat(u, deal, input) {
@@ -985,7 +1024,7 @@ async function route(req, res) {
     return json(res, { service: "BeChat", status: "live" });
   if (path === "/healthz" && method === "GET") {
     if (!one("SELECT 1 AS healthy")?.healthy) bad(503, "База недоступна");
-    return json(res, { service: "BeChat", version: "1.4.0", status: "ok" });
+    return json(res, { service: "BeChat", version: "1.5.0", status: "ok" });
   }
   if (path==="/internal/analytics" && method==="GET") {
     if(!equal(env.BECHAT_ANALYTICS_TOKEN, req.headers.authorization?.replace(/^Bearer /,"")))bad(404,"Страница недоступна");
@@ -1025,6 +1064,7 @@ async function route(req, res) {
     const snapshot = (sms = smsService.overview(true)) => ({
       staff, crm:crmOrigin, rosterChecked: Boolean(roster),
       sms,
+      personalAccess: { members:grants.members(personalGrant), leadership:[...leadership] },
       accessChannels: accessChannels().map(ch=>({
         id:ch.id, channel:ch.channel, label:ch.label, connected:ch.connected, autoSend:Boolean(ch.autoSend),
         members:grants.members(ch.id,ch.messenger), observers:grants.observers(ch.id),
@@ -1039,10 +1079,14 @@ async function route(req, res) {
       const result = smsService.manage({ role: "founder" }, input.settings);
       return json(res, input.settings.op === "validate" ? result : snapshot(result));
     }
-    if (input.op === "access" || input.op === "employee-access") {
-      const target = accessChannels().find(ch=>ch.id === input.accountId);
+    if (["access","employee-access","personal-access"].includes(input.op)) {
+      const personal = input.op === "personal-access";
+      const target = personal ? { id:personalGrant, connected:true } : accessChannels().find(ch=>ch.id === input.accountId);
       if (!target) bad(404,"Выберите общий канал.");
-      const changes = input.op === "access" ? input.changes : [{ uid:String(input.uid ?? ""), mode:"send", enabled:input.enabled }];
+      const changes = input.op === "employee-access" ? [{ uid:String(input.uid ?? ""), mode:"send", enabled:input.enabled }] : input.changes;
+      if (personal && (!Array.isArray(changes) || changes.some(change => change?.mode !== "send" ||
+          leadership.has(change.uid) || authSettings.roles.get(change.uid) === "observer")))
+        bad(400,"Укажите сотрудника, которому можно выдать доступ к личным аккаунтам.");
       const affected = grants.apply(target,changes,roster);
       for (const uid of affected) if (logins.has(uid)) revisions.set(logins.get(uid).login, ++sequence);
       if (affected.length) for (const notify of listeners) notify();
@@ -1146,12 +1190,18 @@ async function route(req, res) {
       return json(res, { ok: true });
     }
     if (path === "/api/accounts") {
-      if (method === "GET") return json(res, accounts.list(u.login));
+      const allowed = personalAllowed(u);
+      const visibleAccounts = list => allowed ? list : list.map(account => ({
+        channel:account.channel, id:account.id, label:account.label, ready:account.ready,
+        status:account.ready ? account.status : "unavailable", description:personalRestriction, personalBlocked:true,
+      }));
+      if (method === "GET") return json(res, visibleAccounts(accounts.list(u.login)));
       requireWrite(u);
       if (method === "POST") {
         const input = parse(await readBody(req, 16384));
         if (input.op === "disconnect")
-          return json(res, await accounts.remove(u.login, input.id));
+          return json(res, visibleAccounts(await accounts.remove(u.login, input.id)));
+        if (!allowed) bad(403,personalRestriction);
         if (input.op === "answer")
           return json(
             res,
@@ -1170,12 +1220,24 @@ async function route(req, res) {
       return json(res, smsService.overview(u.role === "founder"));
     if (path === "/api/sms" && method === "POST")
       return json(res, smsService.manage(u, parse(await readBody(req))));
-    if (path === "/api/deal-channels" && method === "GET") {
+    if ((path === "/api/deal-channels" && method === "GET") || (path === "/api/deal-open" && method === "POST")) {
       if (context?.type !== "leads" || !context.phone) bad(400, "Выберите номер в сделке");
       const deal = await card();
-      const options = accountOptions(u,deal).filter(option=>option.recipients.length).map(option=>option.channel);
-      const visible = many("SELECT * FROM chats WHERE owner=?",corporateOwner).filter(row=>canSee(u,row,deal)).map(row=>row.channel);
-      return json(res, { channels: [...new Set([...options,...visible])] });
+      const phone = phoneNumber(context.phone);
+      if (!phone || !deal.keys.has(phone)) bad(404,"Этот номер отсутствует в открытой сделке.");
+      const options = phoneOptions(u,deal,phone);
+      const publicOption = ({id,channel,label,corporate,writable}) => ({id,channel,label,corporate,writable});
+      if (method === "GET") return json(res,{
+        channels:[...new Set(options.map(option => option.channel))], options:options.map(publicOption),
+        contact:{ name:deal.keys.get(phone) || phone, phone },
+      });
+      const input = parse(await readBody(req,2048));
+      const selected = options.find(option => option.id === input?.accountId);
+      if (!selected) bad(403,"Этот аккаунт недоступен для сделки. Выберите другой номер отправителя.");
+      const chatId = selected.chatId || await openDealChat(u,deal,{
+        channel:selected.channel, accountId:selected.id, peer:selected.recipient.address,
+      });
+      return json(res,{ id:chatId, sender:publicOption(selected) });
     }
     if (path === "/api/deal-timeline" && method === "GET") {
       const lead=url.searchParams.get("lead"), after=Number(url.searchParams.get("after")||0);
@@ -1204,19 +1266,23 @@ async function route(req, res) {
       }
       const deal = await card();
       const requestedChannel = deal ? url.searchParams.get("channel") : null;
+      const direct = deal && url.searchParams.get("view")==="direct";
+      const requested = url.searchParams.get("active");
       const dealsByChat=automaticLinks.dealsFor(u.login);
-      const rows = many("SELECT * FROM chats ORDER BY rowid DESC")
+      const rows = (direct ? many("SELECT * FROM chats WHERE id=?",requested) : many("SELECT * FROM chats ORDER BY rowid DESC"))
         .filter((r) => (!requestedChannel || r.channel===requestedChannel) && canSee(u, r, deal))
         .map((r) => {
           const m = metadata(r);
           const sim = r.channel === "SMS" && m.smsRoute && smsService.devices.route(m.smsRoute);
-          return { r, m: { ...m, ...(sim ? { simId:sim.id, smsSender:sim.sender } : {}),
-            readOnly: r.owner === corporateOwner && !canSendCorporate(u,r,deal) } };
+          const identity = deal && chatKeys(r).find(key => deal.keys.has(key));
+          return { r, m: { ...m, ...(identity ? { name:deal.keys.get(identity) || m.name } : {}),
+            ...(sim ? { simId:sim.id, smsSender:sim.sender } : {}),
+            readOnly: r.owner === corporateOwner ? !canSendCorporate(u,r,deal) : Boolean(m.accountId && !personalAllowed(u)),
+            corporate: r.owner === corporateOwner } };
         });
-      const compact = url.searchParams.get("view")==="inbox", feedOnly = url.searchParams.get("view")==="feed";
-      const requested = url.searchParams.get("active");
+      const compact = direct || url.searchParams.get("view")==="inbox", feedOnly = url.searchParams.get("view")==="feed";
       const activeId = rows.find(({m})=>m.id===requested)?.m.id || rows[0]?.m.id;
-      const options = deal && !feedOnly ? accountOptions(u, deal).filter(item=>!requestedChannel || item.channel===requestedChannel) : [];
+      const options = deal && !feedOnly && !direct ? accountOptions(u, deal).filter(item=>!requestedChannel || item.channel===requestedChannel) : [];
       if(!feedOnly){
         const selected=rows.find(({m})=>m.id===activeId)?.r;
         requestPresence(selected);
@@ -1261,7 +1327,7 @@ async function route(req, res) {
         sharedSms: smsService.overview(false),
         channels: [
           ...new Set([
-            ...accounts.available(u.login),
+            ...(personalAllowed(u) ? accounts.available(u.login) : []),
             ...(smsService.active() ? ["SMS"] : []),
           ]),
         ],
@@ -1349,6 +1415,7 @@ async function route(req, res) {
       const channel = v.channel,
         name = trim(v.name) || trim(v.peer),
         accountId = accounts.pick(u.login, String(channel));
+      if (channel !== "SMS" && !personalAllowed(u)) bad(403,personalRestriction);
       if (!name || (channel === "SMS" ? !smsService.active() : !accountId))
         bad(400, "Подключите канал и укажите получателя");
       let peer = trim(v.peer);
@@ -1415,6 +1482,7 @@ async function route(req, res) {
         meta = JSON.parse(row.meta);
       if (row.owner === corporateOwner && !canSendCorporate(u,row,await card()))
         bad(403, "Этот корпоративный диалог доступен вам только для чтения");
+      if (row.owner !== corporateOwner && meta.accountId && !personalAllowed(u)) bad(403,personalRestriction);
       if (row.owner === corporateOwner && (match[2] !== "messages" || v.side === "note" || v.card))
         bad(403, "Этот вид действия недоступен для общего канала");
       if (match[2] === "messages" && method === "POST")
@@ -1551,7 +1619,7 @@ async function route(req, res) {
           crmOrigin: authSettings.crm,
           accountId:authSettings.tenant,
           serviceOrigin: authSettings.origin,
-          version: "1.4.0",
+          version: "1.5.0",
         }) +
         ";",
     );

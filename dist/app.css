@@ -1592,6 +1592,34 @@ form[data-form="new"] .primary:active {
 #modalbody textarea[name="body"] {width:100%;resize:vertical;background:var(--shade);border:1px solid var(--line);border-radius:9px;color:inherit;padding:10px}
 
 .feedback-dialog {display:flex;flex-direction:column;gap:10px;padding:10px 4px}
+.messenger-mark { color:#fff; flex:none; }
+.messenger-mark svg { width:21px; height:21px; }
+.messenger-mark.whatsapp { background:#16734c; }
+.messenger-mark.telegram { background:#126c9d; }
+.messenger-mark.telegram svg { fill:currentColor; stroke:none; }
+.messenger-mark.max { background:linear-gradient(145deg,#2b70d9,#4931a4); }
+.messenger-mark.vk { background:#1665bd; }
+.deal-start .rowtext { min-width:0; }
+.phone-deal :is(.top,.rail,.inbox,.mobileback) { display:none !important; }
+.phone-deal .shell { height:100dvh; }
+.phone-deal .dialog { display:flex; }
+.phone-deal .chathead:empty { display:none; }
+.phone-deal .details.overlay { top:0; }
+.phone-sender {
+  margin:auto 8px;
+  max-width:min(24vw,180px);
+  overflow:hidden;
+  text-overflow:ellipsis;
+  white-space:nowrap;
+  color:var(--muted);
+}
+.phone-choice { width:min(440px,100%); margin:clamp(22px,8vh,80px) auto; }
+.phone-choice h2, .phone-choice h3 { margin:0 0 8px; }
+.phone-choice p { margin:0 0 18px; color:var(--muted); }
+.phone-choice .rowtext small { color:var(--muted); }
+.phone-choice .chatrow { margin-block:3px; }
+.phone-choice button.secondary { margin-inline-start:8px; }
+@media (max-width:520px) { .phone-sender { display:none; } }
 .feedback-composer {margin:0 16px 14px}
 .feedback-composer .feedback-actions {margin:6px 0}
 .feedback-composer form {display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:end;gap:10px}
