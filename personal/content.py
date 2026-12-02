@@ -77,11 +77,14 @@ def max_formats(msg):
 def max_content(item, outgoing):
     kind=str(getattr(item.type,"value",item.type)).upper()
     if kind=="CALL":
-        return [call(getattr(item.hangup_type,"value",""),getattr(item.call_type,"value","")=="VIDEO",item.duration,outgoing)]
+        entry=call(getattr(item.hangup_type,"value",""),getattr(item.call_type,"value","")=="VIDEO",
+                   (item.duration or 0)//1000,outgoing)
+        entry["durationUnit"]="seconds"
+        return [entry]
     if kind=="CONTACT":
         return [card("contact",item.name or " ".join(filter(None,(item.first_name,item.last_name))) or "Контакт")]
     if kind=="POLL":
-        votes={v.answer_id:v.vote_count for v in item.state.result or []}
+        votes={v.answer_id:v.vote_count for v in getattr(item.state,"result",None) or []}
         return [card("poll",item.title,options=[{"text":a.text,"votes":votes.get(a.answer_id)} for a in item.answers])]
     if kind=="SHARE":
         return [card("link",item.title or "Ссылка",item.description,url=item.url)]
@@ -93,6 +96,8 @@ def max_content(item, outgoing):
                "CHAT_PIN_MESSAGE":"Закреплено сообщение","CALL":"Звонок"}
         code=item.event
         return [card("event",item.title or names.get(code,"Служебное действие MAX"),code=code)]
+    if kind=="LOCATION":
+        return [card("location","Геопозиция",latitude=getattr(item,"latitude",None),longitude=getattr(item,"longitude",None))]
     return [card("unavailable","Вложение MAX",code=kind)]
 
 

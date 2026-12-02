@@ -4,7 +4,7 @@ const smsSchedule = {};
 function updateSmsMeter() {
   const meter = $("#sms-meter");
   if (!meter) return;
-  const text = ($("#draft")?.value || "").trim(),
+  const text = draftValue().trim(),
     size = BeChatSms.measure((reply ? "❝ " + reply.text + "\n\n" : "") + text);
   meter.textContent =
     size.encoding +

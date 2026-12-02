@@ -125,6 +125,7 @@
       return {kind,title,detail,...(url?{url}:{}),
         ...(Math.abs(latitude)<=90 && Math.abs(longitude)<=180 ? {latitude,longitude}:{}),
         ...(options.length?{options}:{}),
+        ...(kind==="call" && item.durationUnit==="seconds"?{durationUnit:"seconds"}:{}),
         ...(Number.isFinite(item.duration)&&item.duration>0?{duration:Math.min(86400,item.duration)}:{})};
     });
   }

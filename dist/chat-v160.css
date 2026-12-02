@@ -9,9 +9,12 @@
 .contact-avatar,.feedback-avatar {position:relative;flex:none}
 .contact-avatar > .channel-badge,.feedback-avatar > img {width:80%;height:80%}
 .contact-avatar > .contact-photo {position:absolute;inset:0;width:100%;height:100%;border-radius:50%;object-fit:cover}
-.contact-avatar i.chan {z-index:1;display:grid;place-items:center;padding:1px}
+.contact-avatar i.chan {z-index:1;display:none;place-items:center;padding:1px}
+.contact-avatar.has-photo i.chan {display:grid}
 .chan :is(img,svg) {width:100%;height:100%}
-.channel-badge {display:inline-block;width:16px;height:16px;flex:none;object-fit:contain;vertical-align:middle}
+.channel-badge {position:relative;display:inline-grid;width:16px;height:16px;flex:none;place-items:center;vertical-align:middle}
+.channel-badge > img,.channel-badge > svg {position:absolute;width:100%;height:100%;object-fit:contain}
+.channel-badge.has-icon > svg,.type-icon.has-icon > span {visibility:hidden}
 .chantext .channel-badge {width:13px;height:13px}
 .messenger-mark .channel-badge {width:88%;height:88%}
 .avatar-zoom {display:block;background:transparent;border:0;padding:0;cursor:zoom-in}
@@ -55,6 +58,9 @@ body:has(#bechat-loading) #bechat-auth-pending {display:none}
 .sticker-open canvas,.sticker-view canvas {display:block;width:100%;height:100%}
 .attachment-row .type-icon {width:27px;height:30px;flex:none}
 .type-generic {display:grid;place-items:end center;padding-bottom:4px;background:var(--nav);border:1px solid var(--line);border-radius:3px;font-size:7px}
+.type-icon {position:relative;display:grid;place-items:stretch}
+.type-icon img {position:absolute;inset:0;width:100%;height:100%;object-fit:contain}
+.type-icon > span {box-sizing:border-box}
 .msg-date,.link-copy {text-decoration:underline;text-underline-offset:.18em;text-decoration-color:color-mix(in srgb,currentColor 68%,transparent)}
 .link-copy {display:inline;white-space:inherit;overflow-wrap:anywhere;border:0;padding:0;background:none;color:var(--accent);cursor:pointer;text-align:inherit;text-decoration-line:underline}
 .message-link {position:relative}
@@ -66,7 +72,7 @@ body:has(#bechat-loading) #bechat-auth-pending {display:none}
 .format-tools .icon {width:30px;height:29px;font-size:15px}
 .format-tools button:disabled {color:var(--muted);opacity:.58;pointer-events:none}
 .format-tools [aria-pressed=true] {background:var(--button);color:var(--ink)}
-.draft-preview {padding:6px 9px;margin:0 0 5px;border-inline-start:2px solid var(--accent);font-size:13px;white-space:pre-wrap;overflow-wrap:anywhere}
+.draft-link {color:var(--accent);text-decoration:underline;text-underline-offset:.18em}
 .note-compose .composebox {background:color-mix(in srgb,var(--shade) 84%,#d1a950)}
 .note-compose .save-note {width:auto;flex:none;font-size:12px;min-height:31px;padding:2px 8px}
 .detailsection summary,.detail-extra summary {cursor:pointer;font-size:13px;color:var(--ink);padding:7px 0}

@@ -662,17 +662,30 @@ kbd {
   border-radius: 13px;
   background: var(--shade);
 }
-.composebox textarea {
+.composebox .draft-input {
   flex: 1;
-  resize: none;
   min-width: 0;
-  height: 34px;
+  min-height: 34px;
   max-height: 100px;
+  box-sizing: border-box;
+  overflow: auto;
   background: transparent;
   border: none;
   padding: 7px 2px;
   color: var(--ink);
   font-size: 14px;
+  line-height: 20px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.draft-input[data-empty="true"]::before {
+  content: attr(data-placeholder);
+  position: absolute;
+  color: var(--muted);
+  pointer-events: none;
+}
+@media (max-width: 640px) {
+  .composebox .draft-input { font-size: 16px; }
 }
 .send {
   background: var(--accent);

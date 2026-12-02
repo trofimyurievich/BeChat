@@ -20,6 +20,10 @@ function loginProblem(message) {
     panel.innerHTML='<p>Ожидаем подтверждение от amoCRM.</p><footer><button type="button" data-feed="open">Открыть BeChat</button></footer>';
     return;
   }
+  if(document.getElementById("bechat-loading")) {
+    finishBrandLoading().then(()=>{if(!token && !widgetAttempt)loginProblem(message);});
+    return;
+  }
   document.body.classList.remove("bechat-auth-pending");
   if (!document.querySelector("#auth-status") || !document.querySelector("#modal")?.open) showAmoLogin(message);
   else authStatus(message);
@@ -72,7 +76,7 @@ async function makeProof() {
 function clearIdentity() {
   token = "";
   if(typeof thumbnails!=="undefined"){for(const p of thumbnails.values())p.then(src=>{if(src)URL.revokeObjectURL(src);}); thumbnails.clear();}
-  if (typeof photos!=="undefined") {for(const p of photos.values())p.then(src=>{if(src)URL.revokeObjectURL(src);}); photos.clear();}
+  if (typeof photos!=="undefined") clearAvatars();
   try {
     sessionStorage.removeItem("bechat-widget-session");
     sessionStorage.removeItem("bechat-session-v2");
@@ -84,14 +88,18 @@ function clearIdentity() {
   if(dealFeedMode){publishedHistory="";timelineGeneration++;loadingHistory="";feedParent("history",{lead:feedParams.get("entityId"),items:[]});}
   for (const store of [drafts,noteDrafts,modeDrafts, attempts, smsSchedule])
     for (const k of Object.keys(store)) delete store[k];
+  formatDrafts.clear();
   attachment = null;
   reply = null;
   document.querySelector("#file-preview")?.close();
   render();
 }
 function showAmoLogin(message = "") {
-  finishBrandLoading();
   if (typeof dealFeedMode!=="undefined" && dealFeedMode) return loginProblem(message);
+  if (document.getElementById("bechat-loading")) {
+    finishBrandLoading().then(()=>{if(!token && !widgetAttempt)showAmoLogin(message);});
+    return;
+  }
   document.body.classList.remove("bechat-auth-pending");
   modal(
     "Вход в BeChat",
@@ -130,9 +138,12 @@ async function acceptSession(value) {
   }
   closeModal();
   render();
-  finishBrandLoading();
+  const opening=finishBrandLoading();
   if (phoneMode) void openPhoneChat();
-  if (embeddedCRM && !dealFeedMode && ctx.get("open")==="settings") await handle("settings");
+  if (embeddedCRM && !dealFeedMode && ctx.get("open")==="settings") {
+    await opening;
+    if(token===value)await handle("settings");
+  }
   widgetRetries=0;
   if(embeddedCRM) parent.postMessage({type:"bechat:sso:active",uid:profile.crmUserId},window.BECHAT_CONFIG.crmOrigin);
 }
@@ -313,19 +324,25 @@ async function bootIdentity() {
   }
   showAmoLogin();
 }
-const loadingStart=performance.now();
 const loadingStep=setTimeout(()=>{
   const step=document.getElementById("bechat-loading-step");
   if(step)step.hidden=false;
-},5000);
+},Math.max(0,5000-performance.now()));
+let brandFinish;
 function finishBrandLoading(){
+  if(brandFinish)return brandFinish;
   const loader=document.getElementById("bechat-loading");
-  if(!loader || loader.dataset.finishing)return;
   clearTimeout(loadingStep);
-  loader.dataset.finishing="1";
-  const animated=!matchMedia("(prefers-reduced-motion: reduce)").matches && motion;
-  setTimeout(()=>{
+  if(!loader) return Promise.resolve();
+  const step=document.getElementById("bechat-loading-step");
+  if(step)step.hidden=true;
+  const opening=loader.getAnimations().find(animation=>animation.animationName==="brand-intro-opening");
+  brandFinish=(async()=>{
+    if(opening)await opening.finished.catch(()=>{});
     loader.classList.add("finish");
-    setTimeout(()=>loader.remove(),animated?450:0);
-  },animated?Math.max(0,1000-(performance.now()-loadingStart)):0);
+    const fade=loader.getAnimations().find(animation=>animation.animationName==="brand-intro-clear");
+    if(fade)await fade.finished.catch(()=>{});
+    loader.remove();
+  })();
+  return brandFinish;
 }

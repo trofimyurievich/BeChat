@@ -17,7 +17,7 @@ const BeChatMedia = (() => {
   function sync() {
     const sendButton=$('#composer [data-act="send"]'), mic=$("#composer .voice-mic");
     if(!sendButton || !mic) return;
-    const voice=allowed() && !attachment && !($("#draft")?.value||"").trim();
+    const voice=allowed() && !attachment && !draftValue().trim();
     mic.hidden=!voice;sendButton.hidden=voice;
   }
   async function deliver(message) {
@@ -130,8 +130,7 @@ const BeChatMedia = (() => {
     async function choose(item,button) {
       if(picking || chat!==active)return;
       if(type==="emoji") {
-        const draft=$("#draft");draft.setRangeText(item.name,draft.selectionStart,draft.selectionEnd,"end");
-        draft.dispatchEvent(new Event("input",{bubbles:true}));closePicker();draft.focus();return;
+        replaceDraftSelection(item.name);closePicker();$("#draft")?.focus();return;
       }
       picking=true;button.disabled=true;status.textContent="Отправляем…";
       try {

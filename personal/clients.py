@@ -500,27 +500,36 @@ class Max(Runtime):
 
     @staticmethod
     def presence(peer, value):
-        seen=value.seen
-        if isinstance(seen,int) and seen>10**12:
-            seen//=1000
-        if isinstance(seen,int) and seen>0:
-            emit("presence",peer=str(peer),kind="offline",at=seen)
+        value=value if isinstance(value,dict) else value.model_dump() if value else {}
+        status=value.get("status")
+        legacy=value.get("on")
+        seen=value.get("seen")
+        if status==1 or (status is None and legacy=="ON"):
+            kind, at = "online", int(time.time())+95
+        elif status in (2,3) or legacy in ("WAS_RECENTLY","WAS_LONG_AGO"):
+            kind, at = "recently", None
+        elif type(seen) is int and seen>0:
+            kind, at = "offline", seen//1000 if seen>=10**12 else seen
+        else:
+            kind, at = "hidden", None
+        emit("presence",peer=str(peer),kind=kind,at=at)
 
     async def watch_presence(self, peer):
+        from pymax.api.response import require_payload_dict
+        from pymax.protocol import Opcode
         client=self.client
         me=client.me.contact.id
         user_id=client.get_chat_id(int(peer),me)
         if user_id<=0 or user_id==me:
             return
         try:
-            members,_=await client.get_chat_members(int(peer),count=5)
+            frame=await client._app.invoke(Opcode.CONTACT_PRESENCE,{"contactIds":[user_id]})
+            peers=require_payload_dict(frame).get("presence",{})
+            self.presence(peer,peers.get(str(user_id),peers.get(user_id)))
         except Exception:
-            members=[]
-        member=next((m for m in members if m.contact.id==user_id),None)
-        if member:
-            self.presence(peer,member.presence)
-            await self.contact(member.contact,refresh=True)
-        else:
+            # Keep the most recent event if the provider is temporarily unavailable.
+            pass
+        if int(peer) not in self.profiles or int(peer) not in self.profile_versions:
             users=await client._app.api.users.fetch_users([user_id])
             if users:
                 await self.contact(users[0],refresh=True)
@@ -614,8 +623,6 @@ class Max(Runtime):
             if event.user_id == me:
                 return
             peer = client.get_chat_id(event.user_id, me)
-            if peer not in self.profiles:
-                return
             self.presence(peer,event.presence)
 
         @c.on_start()

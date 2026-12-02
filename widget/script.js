@@ -14,15 +14,16 @@ define(["jquery"], function ($) {
     function channelLogo(channel) {
       const wrapper=document.createElement("span");
       wrapper.className="bechat-channel";
+      if(channelMarks[channel]) {
+        const [color,path]=channelMarks[channel];
+        wrapper.innerHTML='<svg viewBox="0 0 24 24" fill="'+color+'" aria-hidden="true"><path fill-rule="evenodd" d="'+path+'"/></svg>';
+      }
       const origin=source(false);
       if(origin && assets[channel]){
         const img=document.createElement("img");
         img.alt="";
+        img.addEventListener("load",()=>wrapper.replaceChildren(img),{once:true});
         img.src=new URL("/assets/channels/"+assets[channel]+".png",origin).href;
-        wrapper.append(img);
-      } else if(channelMarks[channel]) {
-        const [color,path]=channelMarks[channel];
-        wrapper.innerHTML='<svg viewBox="0 0 24 24" fill="'+color+'" aria-hidden="true"><path fill-rule="evenodd" d="'+path+'"/></svg>';
       }
       return wrapper;
     }
@@ -45,9 +46,10 @@ define(["jquery"], function ($) {
 .bechat-phone-mark svg {width:100%;height:100%;display:block}
 .bechat-channel {display:inline-flex;flex:none;width:17px;height:17px;vertical-align:middle}
 .bechat-channel img,.bechat-channel svg {width:100%;height:100%;object-fit:contain}
-.bechat-sidebar {width:100%;min-height:44px;display:grid;place-items:center;gap:3px;padding:4px 2px;background:none;border:0;color:inherit;font:600 10px/1.1 system-ui;cursor:pointer;text-align:center}
-.bechat-sidebar svg {width:24px;height:24px}
-.bechat-sidebar:hover,.bechat-sidebar:focus-visible {color:#81baff}
+.bechat-sidebar.nav__menu__item__link {display:block;width:100%;padding:0;border:0;background:none;cursor:pointer;text-align:center}
+.bechat-sidebar .nav__menu__item__icon {display:grid;place-items:center}
+.bechat-sidebar svg {display:block;width:24px;height:24px}
+.bechat-sidebar:focus-visible {outline:1px solid currentColor;outline-offset:-2px}
 .bechat-phone-choices {max-height: min(45vh, 280px);overflow:auto;overscroll-behavior:contain}
 .bechat-phone-choice.tips-item {width:100%;min-height:36px;display:flex;align-items:center;gap:2px;padding:4px 8px;text-align:left;border:0;background:transparent;color:inherit;cursor:pointer;font:inherit}
 .bechat-phone-choice span:last-child {display:grid;min-width:0;gap:1px}
@@ -452,7 +454,7 @@ define(["jquery"], function ($) {
         width: "100%",
         height: "100%",
         border: 0,
-        background: "#03051c",
+        background: inline ? "transparent" : "#fff",
       });
       frames.add(result[0]);
       return result;
@@ -557,9 +559,12 @@ define(["jquery"], function ($) {
         const state=document.createElement("small");
         const now=Date.now(),at=Number(presence?.at)*1000;
         const online=presence?.kind==="online" && at>now;
+        const minutes=Math.max(0,Math.floor((now-at)/60000));
+        const last=at>0 ? (minutes<1?"только что":minutes<60?minutes+" мин назад":minutes<1440?Math.floor(minutes/60)+" ч назад":
+          new Intl.DateTimeFormat("ru-RU",{day:"numeric",month:"short",hour:"2-digit",minute:"2-digit"}).format(at)) : "";
         state.className="bechat-presence"+(online?" online":"");
         state.textContent=online?"В сети":presence?.kind==="offline" && at>0 ?
-          "Был(а) "+new Intl.DateTimeFormat("ru-RU",{day:"numeric",month:"short",hour:"2-digit",minute:"2-digit"}).format(at):
+          "Был(а) "+last:
           {week:"Был(а) на этой неделе",month:"Был(а) в этом месяце"}[presence?.kind]||"Был(а) недавно";
         header.append(state);
       }
@@ -704,20 +709,42 @@ define(["jquery"], function ($) {
     }
     let sidebar;
     function mountSidebar() {
-      if(sidebar?.isConnected || document.querySelector('[data-bechat-sidebar]'))return;
       const leads=document.querySelector('.nav__menu a[href^="/leads/"], #left_menu a[href^="/leads/"], .nav__list a[href^="/leads/"]');
-      const row=leads?.closest("li,.nav__menu__item,.nav__list-item");
-      if (!row?.parentElement)return;
-      sidebar=document.createElement(row.tagName.toLowerCase());
-      sidebar.dataset.bechatSidebar="1";
-      const button=document.createElement("button");
-      button.type="button";
-      button.className="bechat-sidebar";
-      button.title="BeChat — переписки по сделкам";
-      button.innerHTML=badge+"<span>BeChat</span>";
-      button.addEventListener("click",()=>show("workspace"));
-      sidebar.append(button);
-      row.after(sidebar);
+      const deals=leads?.closest("li,.nav__menu__item,.nav__list-item");
+      const menu=deals?.parentElement;
+      if (!menu) return;
+      const byTitle=name=>Array.from(menu.children).find(row=>
+        row.querySelector(".nav__menu__item__title")?.textContent.trim().toLowerCase()===name);
+      const wazzup=menu.querySelector('a[href*="/amo_wazzup/"]')?.closest("li,.nav__menu__item,.nav__list-item") ||
+        byTitle("wazzup");
+      const anchor=wazzup?.parentElement===menu ? wazzup : deals;
+      const existing=byTitle("bechat");
+      if(existing?.querySelector('a[href^="/widget_page/"]')){
+        sidebar?.remove();sidebar=null;
+        if(anchor.nextElementSibling!==existing)anchor.after(existing);
+        return;
+      }
+      if (anchor.nextElementSibling===sidebar) return;
+      if (!sidebar) {
+        if (menu.querySelector('[data-bechat-sidebar]')) return;
+        sidebar=document.createElement(anchor.tagName.toLowerCase());
+        sidebar.className="nav__menu__item nav__menu__item__icon-integration";
+        sidebar.dataset.bechatSidebar="1";
+        const button=document.createElement("button");
+        button.type="button";
+        button.className="nav__menu__item__link bechat-sidebar";
+        button.title="BeChat — переписки по сделкам";
+        const glyph=document.createElement("span");
+        glyph.className="nav__menu__item__icon";
+        glyph.innerHTML=badge;
+        const label=document.createElement("span");
+        label.className="nav__menu__item__title";
+        label.textContent="BeChat";
+        button.append(glyph,label);
+        button.addEventListener("click",()=>show("workspace"));
+        sidebar.append(button);
+      }
+      anchor.after(sidebar);
     }
     function workspacePage(holder){
       holder.empty().append($("<div>",{class:"bechat-workspace"}).css({height:"calc(100vh - 60px)",minHeight:400})

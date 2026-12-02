@@ -1,4 +1,10 @@
 /* The opening uses the 24 dots of the original BeQuick mark. */
+@font-face {
+  font-family: Mulish;
+  src: url("/assets/mulish-latin.woff2") format("woff2");
+  font-weight: 400 900;
+  font-display: swap;
+}
 .brand-intro {
   display: grid !important;
   place-items: center;
@@ -7,16 +13,15 @@
   z-index: 10000;
   pointer-events: auto;
   contain: strict;
-  background: var(--base);
-  color: var(--ink);
-
+  background: #fff;
+  color: #142345;
+  animation: brand-intro-opening 1170ms step-end both;
 }
 .brand-intro-lockup {
   display: flex;
   align-items: center;
   gap: clamp(11px, 2vw, 28px);
-  font: 800 clamp(1.4rem, 4.25vw, 3.75rem)/1 Inter, "Segoe UI", sans-serif;
-
+  font: 800 clamp(1.4rem, 4.25vw, 3.75rem)/1 Mulish, sans-serif;
 }
 .brand-intro-mark {
   width: 1.78em;
@@ -38,6 +43,9 @@
 .brand-intro-name i {
   font-style: normal;
   animation: brand-intro-letter 640ms calc(290ms + var(--i) * 62ms) cubic-bezier(.17,.78,.18,1) both;
+}
+@keyframes brand-intro-opening {
+  from, to { opacity: 1; }
 }
 @keyframes brand-intro-frame {
   from { transform: translateX(.62em) scale(1.16); }
@@ -67,12 +75,16 @@
   to { opacity: 0; transform: translateY(-.14em) scale(.98); }
 }
 @media (prefers-reduced-motion: reduce) {
-
+  .brand-intro { animation: brand-intro-opening 180ms step-end both; }
   .brand-intro * { animation: none !important; }
   .brand-intro-guides { visibility: hidden; }
 }
 @media print { .brand-intro { display: none !important; } }
 
-.brand-intro.finish { animation:brand-intro-clear 440ms both;pointer-events:none }
-#bechat-loading-step { position:absolute;top:calc(50% + 70px);left:0;right:0;text-align:center;color:var(--muted) }
+.brand-intro.finish { animation: brand-intro-clear 440ms 170ms both; }
+.brand-intro.finish .brand-intro-lockup { animation: brand-intro-signoff 320ms cubic-bezier(.5,0,.8,.45) both; }
+#bechat-loading-step { position:absolute;top:calc(50% + 70px);left:0;right:0;text-align:center;color:#506484;font:600 13px Mulish,sans-serif }
+@media (prefers-reduced-motion: reduce) {
+  .brand-intro.finish { animation: brand-intro-clear 1ms both; }
+}
 .deal-feed .brand-intro {display:none!important}

@@ -125,7 +125,18 @@ test("real HTTP server authenticates CRM employees in widget, web and iOS and is
   assert.equal((await req("/api/voice-text/file","POST",{})).status,401);
   assert.ok((await ok("/assets/animated-emoji.json")).length>600);
   const html=await (await req("/")).text();
-  assert.match(html,/data-build="[a-f0-9]+"/);
+  const build=html.match(/data-build="([a-f0-9]+)"/)?.[1];
+  assert.ok(build);
+  for(const [path,type] of [["channels/max.png","image/png"],["file-types/docx.svg","image/svg+xml"],["bechat-icon.png","image/png"],["mulish-latin.woff2","font/woff2"]]) {
+    const url="/assets/"+path+"?build="+build;
+    const response=await req(url,"HEAD");
+    assert.equal(response.status,200,path);
+    assert.ok(response.headers.get("content-type").startsWith(type),path);
+    assert.match(response.headers.get("cache-control"),/immutable/);
+    const etag=response.headers.get("etag");
+    assert.ok(etag);
+    assert.equal((await req(url,"GET",undefined,{"If-None-Match":etag})).status,304);
+  }
   for(const name of ["voice-player","attachments-menu","composer-media"]){
     assert.ok(html.includes(name+".js?build="));
     assert.equal((await req("/"+name+".js")).status,200);
@@ -241,6 +252,7 @@ test("real HTTP server authenticates CRM employees in widget, web and iOS and is
       Buffer.from("ok"),
     );
   seed.prepare("UPDATE chats SET meta=json_set(meta,'$.phone','+79990000001') WHERE id=?").run(privateChat);
+  seed.prepare("INSERT INTO avatars VALUES(?,?,?)").run(privateChat,"photo-v1","cGhvdG8=");
   const insertMessage=seed.prepare("INSERT INTO messages VALUES(?,?,?,?)");
   const days=["2026-11-17T10:15:03.000Z","2026-11-13T13:12:55.000Z"];
   for(let i=0;i<255;i++){
@@ -262,6 +274,10 @@ test("real HTTP server authenticates CRM employees in widget, web and iOS and is
   await ok("/api/contact-photos","POST",{lead:"999",contacts:[{id:"321",phones:["8 (999) 000-00-01"]}]},auth(accounts[33]));
   assert.equal((await ok("/api/state?entity=leads&entityId=999","GET",undefined,auth(accounts[33]))).chats[0].id,privateChat);
   assert.equal((await ok("/api/state?entity=leads&entityId=999","GET",undefined,auth(accounts[31]))).chats.length,0);
+  const avatars="/api/state?entity=leads&entityId=999&avatars="+privateChat;
+  assert.deepEqual((await ok(avatars,"GET",undefined,auth(accounts[33]))).avatars,[{id:privateChat,digest:"photo-v1",jpeg:"cGhvdG8="}]);
+  assert.deepEqual((await ok(avatars,"GET",undefined,auth(accounts[31]))).avatars,[]);
+  assert.deepEqual((await ok(avatars+"&view=direct&active=other","GET",undefined,auth(accounts[33]))).avatars,[]);
   const page=after=>ok("/api/deal-timeline?lead=999&after="+after,"GET",undefined,auth(accounts[33]));
   const first=await page(0), second=await page(first.next);
   assert.equal(first.items.length,250);

@@ -108,6 +108,18 @@ async def run():
     from vk_account import VK
     kind, directory, recent = sys.argv[1:4]
     worker = {"Telegram": Telegram, "WhatsApp": WhatsApp, "MAX": Max, "ВКонтакте": VK}[kind](directory, recent == "1")
+    background = set()
+
+    async def read_metadata(data):
+        try:
+            if data["op"] == "presence":
+                result = await asyncio.wait_for(worker.watch_presence(data["peer"]), 7)
+            else:
+                result = await asyncio.wait_for(worker.recover_media(data["peer"],data["ids"]), 27)
+            emit("result", request=data.get("request"), value=result)
+        except Exception as exc:
+            emit("result", request=data.get("request"), error=type(exc).__name__)
+
     async def read_commands():
         while True:
             line = await asyncio.to_thread(sys.stdin.buffer.readline)
@@ -126,10 +138,14 @@ async def run():
                     result = await worker.own_profile()
                 elif op == "identify_max" and worker.active:
                     result = await worker.identify_max(data["peer"])
-                elif op == "recover_media" and worker.active:
-                    result = await worker.recover_media(data["peer"],data["ids"])
-                elif op == "presence" and worker.active:
-                    result = await worker.watch_presence(data["peer"])
+                elif op in ("recover_media","presence") and worker.active:
+                    if len(background) >= 4:
+                        emit("result", request=data.get("request"), error="MetadataBusy")
+                    else:
+                        task=asyncio.create_task(read_metadata(data))
+                        background.add(task)
+                        task.add_done_callback(background.discard)
+                    continue
                 elif op == "media" and worker.active:
                     result = await worker.media_url(data["peer"],data["messageId"],data["slot"])
                 elif op == "send" and worker.active:
@@ -153,7 +169,7 @@ async def run():
     connection = asyncio.create_task(worker.start())
     controls = asyncio.create_task(read_commands())
     done, pending = await asyncio.wait([connection, controls], return_when=asyncio.FIRST_COMPLETED)
-    for task in pending:
+    for task in pending | background:
         task.cancel()
     for task in done:
         if not task.cancelled() and task.exception():

@@ -65,7 +65,7 @@ const authSettings = authConfig(env);
 const dbPath = resolve(env.BECHAT_DB || "data/bechat.sqlite");
 mkdirSync(dirname(dbPath), { recursive: true });
 const db = new DatabaseSync(dbPath);
-db.function("chat_fold", { deterministic:true }, value=>String(value??"").toLocaleLowerCase("ru"));
+db.function("chat_fold", { deterministic:true }, value=>String(value??"").toLocaleLowerCase("ru").replaceAll("ё","е"));
 db.exec(`PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;
 CREATE TABLE IF NOT EXISTS chats(id TEXT PRIMARY KEY,channel TEXT,peer TEXT,owner TEXT,meta TEXT,UNIQUE(channel,peer));
 CREATE TABLE IF NOT EXISTS messages(id TEXT PRIMARY KEY,chat TEXT REFERENCES chats(id),remote TEXT,body TEXT);
@@ -458,17 +458,32 @@ function recoverProviderHistory(row) {
   const meta=JSON.parse(row.meta),now=Date.now();
   if(!meta.accountId || !meta.remotePeer || (mediaRecoveryRequested.get(row.id)||0)>now)return;
   mediaRecoveryRequested.set(row.id,now+3600000);
-  const ids=many("SELECT remote FROM messages WHERE chat=? AND remote IS NOT NULL AND json_extract(body,'$.content') IS NULL AND json_extract(body,'$.text') IN ('[Вложение]','[Событие MAX]','[Вложение MAX]') ORDER BY rowid DESC LIMIT 20",row.id)
+  const ids=many(`SELECT remote FROM messages
+    WHERE chat=? AND remote IS NOT NULL AND (
+      json_extract(body,'$.text') IN ('[Вложение]','[Событие MAX]','[Вложение MAX]') OR
+      (?='MAX' AND EXISTS (SELECT 1 FROM json_each(body,'$.content')
+        WHERE json_extract(value,'$.kind')='call' AND json_extract(value,'$.duration')=86400
+          AND json_extract(value,'$.durationUnit') IS NULL))
+    ) ORDER BY rowid DESC LIMIT 20`,row.id,row.channel)
     .map(record=>record.remote).filter(value=>/^-?\d{1,20}$/.test(value));
-  if(ids.length)void accounts.recoverHistory(meta.accountId,meta.remotePeer,ids).catch(()=>{});
+  if(ids.length)void accounts.recoverHistory(meta.accountId,meta.remotePeer,ids).catch(()=>mediaRecoveryRequested.set(row.id,Date.now()+60000));
+}
+function normalizedCallContent(channel,items) {
+  if(channel!=="MAX" || !items?.some(item=>item.kind==="call" && !item.durationUnit)) return items;
+  return items.map(item=>{
+    if(item.kind!=="call" || item.durationUnit) return item;
+    // Older builds stored milliseconds as seconds, clipping values at 86400.
+    const duration=item.duration<86400 ? Math.floor(item.duration/1000) : 0;
+    return {...item,duration,durationUnit:"seconds"};
+  });
 }
 function requestPresence(row) {
   if(!row || row.channel==="SMS")return;
   const meta=JSON.parse(row.meta);
   const now=Date.now();
   if(!meta.accountId || !meta.remotePeer || (presenceRequested.get(row.id)||0)>now)return;
-  presenceRequested.set(row.id,now+90000);
-  void accounts.watchPresence(meta.accountId,meta.remotePeer).catch(()=>{});
+  presenceRequested.set(row.id,now+60000);
+  void accounts.watchPresence(meta.accountId,meta.remotePeer).catch(()=>presenceRequested.set(row.id,Date.now()+10000));
 }
 function updatePeerStates(rows) {
   for (const [chat, expires] of presenceRequested) {
@@ -887,6 +902,7 @@ const mime = {
   ".webp": "image/webp",
   ".png": "image/png",
   ".jpeg": "image/jpeg",
+  ".woff2": "font/woff2",
   ".mov": "video/quicktime",
   ".webm": "video/webm",
   ".m4a": "audio/mp4",
@@ -1065,7 +1081,7 @@ async function route(req, res) {
     return json(res, { service: "BeChat", status: "live" });
   if (path === "/healthz" && method === "GET") {
     if (!one("SELECT 1 AS healthy")?.healthy) bad(503, "База недоступна");
-    return json(res, { service: "BeChat", version: "1.6.0", status: "ok" });
+    return json(res, { service: "BeChat", version: "1.6.1", status: "ok" });
   }
   if (path==="/internal/analytics" && method==="GET") {
     if(!equal(env.BECHAT_ANALYTICS_TOKEN, req.headers.authorization?.replace(/^Bearer /,"")))bad(404,"Страница недоступна");
@@ -1337,7 +1353,7 @@ async function route(req, res) {
       const deal=await loadCardFor(u,"leads",lead);
       const staff=deal.responsibleId ? await readStaff() : null;
       const chats=many("SELECT * FROM chats").filter(r=>canSee(u,r,deal));
-      updatePeerStates(chats);
+      updatePeerStates(chats.slice(0,4));
       const byId=new Map(chats.map(r=>[r.id,metadata(r)]));
       const presence=Object.fromEntries(chats.map(row=>[row.id,presenceByChat.get(row.id)||null]));
       if (!chats.length) return json(res,{items:[],next:null,presence});
@@ -1355,7 +1371,11 @@ async function route(req, res) {
       return json(res,{items,next:more?page.at(-1).cursor:null,presence});
     }
     if (path === "/api/state" && method === "GET") {
-      if(url.searchParams.get("view")!=="feed"){
+      const avatarQuery=url.searchParams.get("avatars");
+      const avatarIds=avatarQuery===null ? null : [...new Set(avatarQuery.split(","))];
+      if (avatarIds && (avatarIds.length>24 || avatarIds.some(id=>!(/^[\w.-]{1,120}$/).test(id))))
+        bad(400,"Неверный список фотографий");
+      if(!avatarIds && url.searchParams.get("view")!=="feed"){
         const day=new Date(Date.now()+10800000).toISOString().slice(0,10);
         if(!one("SELECT 1 FROM analytics_visits WHERE uid=? AND day=?",u.uid,day))
           run("INSERT OR IGNORE INTO analytics_visits VALUES(?,?)",u.uid,day);
@@ -1372,9 +1392,11 @@ async function route(req, res) {
       const group = staff?.find(person=>person.uid===String(u.uid) && person.eligible)?.group;
       const owners = scope === "team" ? (group ? staff.filter(person=>person.eligible && person.group===group && person.uid!==String(u.uid)).map(person=>person.uid) : []) : [String(u.uid)];
       const workspace = scope ? await loadWorkspace(u.uid,owners) : null;
-      const dealsByChat=automaticLinks.dealsFor(u.login);
-      const rows = (direct ? many("SELECT * FROM chats WHERE id=?",requested) : many("SELECT * FROM chats ORDER BY rowid DESC"))
+      const candidates = avatarIds ? many("SELECT * FROM chats WHERE id IN (SELECT value FROM json_each(?))",JSON.stringify(avatarIds)) :
+        direct ? many("SELECT * FROM chats WHERE id=?",requested) : many("SELECT * FROM chats ORDER BY rowid DESC");
+      const rows = candidates
         .flatMap((r) => {
+          if (direct && r.id!==requested) return [];
           if (requestedChannel && r.channel!==requestedChannel) return [];
           const m = metadata(r);
           if (scope === "team" && (r.owner!==corporateOwner ||
@@ -1392,12 +1414,17 @@ async function route(req, res) {
             readOnly: r.owner === corporateOwner ? !canSendCorporate(u,r,contextDeal) : Boolean(m.accountId && !personalAllowed(u)),
             corporate: r.owner === corporateOwner } }];
         });
+      if (avatarIds) {
+        const ids=rows.map(({r})=>r.id);
+        return json(res,{avatars:many("SELECT chat AS id,digest,jpeg FROM avatars WHERE chat IN (SELECT value FROM json_each(?))",JSON.stringify(ids))});
+      }
+      const dealsByChat=automaticLinks.dealsFor(u.login);
       const compact = direct || url.searchParams.get("view")==="inbox", feedOnly = url.searchParams.get("view")==="feed";
       const activeId = rows.find(({m})=>m.id===requested)?.m.id || rows[0]?.m.id;
       const options = deal && !feedOnly && !direct ? accountOptions(u, deal).filter(item=>!requestedChannel || item.channel===requestedChannel) : [];
       if(!feedOnly){
         const selected=rows.find(({m})=>m.id===activeId)?.r;
-        updatePeerStates([selected,...rows.slice(0,12).map(({r})=>r)]);
+        updatePeerStates([selected]);
         recoverProviderHistory(selected);
       }
       const size = Math.max(100,Math.min(2000,Number.parseInt(url.searchParams.get("limit")) || 100));
@@ -1425,6 +1452,7 @@ async function route(req, res) {
         searchMatch: url.searchParams.get("q") ? !!one("SELECT 1 FROM messages m LEFT JOIN message_views v ON v.message=m.id AND v.login=? WHERE m.chat=? AND COALESCE(v.hidden,0)=0 AND instr(chat_fold(COALESCE(v.edited_text,json_extract(m.body,'$.text'))),chat_fold(?))>0 LIMIT 1",u.login,m.id,trim(url.searchParams.get("q"),200)) : false,
         messages: data.reverse().concat(after.slice(0,40)).map(r => {
           const original=JSON.parse(r.body);
+          if(original.content) original.content=normalizedCallContent(m.channel,original.content);
           if(original.card) {
             const id=original.card.id;
             original.card={kind:original.card.kind,title:original.card.title,href:"/share/"+id+(original.side==="note" ? "?access="+auth.fileLink(req,"card-"+id).split("download=")[1] : "")};
@@ -1739,14 +1767,14 @@ async function route(req, res) {
           crmOrigin: authSettings.crm,
           accountId:authSettings.tenant,
           serviceOrigin: authSettings.origin,
-          version: "1.6.0",
+          version: "1.6.1",
         }) +
         ";",
     );
   }
   if (
     path !== "/" && path!=="/assets/animated-emoji.json" && path!=="/downloads/BeChat-SMS.apk" &&
-    !/^\/(?:[a-z][\w-]*\.(?:html|css|js|svg)|assets\/[\w.-]+\.(?:jpg|webp|pdf|js|bcmap|pfb|ttf|wasm|icc|txt))$/.test(
+    !/^\/(?:[a-z][\w-]*\.(?:html|css|js|svg)|assets\/(?:[\w-][\w.-]*\.(?:jpg|jpeg|png|webp|pdf|js|bcmap|pfb|ttf|woff2|wasm|icc|txt)|channels\/[\w-]+\.png|file-types\/[\w-]+\.svg))$/.test(
       path,
     )
   )
@@ -1762,10 +1790,17 @@ async function route(req, res) {
     data=data.toString().replace("<html ", '<html data-build="'+uiBuild+'" ')
       .replace(/(src|href)="([\w-]+\.(?:js|css))"/g, (all,key,name)=>key+'="'+name+'?build='+uiBuild+'"');
   }
+  const asset = path.startsWith("/assets/");
+  const cacheControl = asset ? (url.searchParams.get("build") === uiBuild ? "public, max-age=31536000, immutable" : "public, max-age=86400") : "no-cache";
+  const etag = '"' + createHash("sha256").update(data).digest("base64url") + '"';
+  if ((method === "GET" || method === "HEAD") && req.headers["if-none-match"] === etag)
+    return res.writeHead(304,{"Cache-Control":cacheControl,ETag:etag}).end();
   res.writeHead(200, {
     "Content-Type": mime[extname(file)] || "application/octet-stream",
     ...(path === "/downloads/BeChat-SMS.apk" ? { "Content-Disposition": 'attachment; filename="BeChat-SMS.apk"' } : {}),
-    "Cache-Control": path.startsWith("/assets/")?"private, max-age=86400":"no-cache",
+    "Cache-Control": cacheControl,
+    "Content-Length":Buffer.byteLength(data),
+    ETag:etag,
   });
   res.end(method === "HEAD" ? undefined : data);
 }

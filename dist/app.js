@@ -80,7 +80,16 @@ const chIcon = channel => ({ SMS:"mail", WhatsApp:"whatsapp", Telegram:"telegram
 const messengerMark = channel => '<span class="avatar messenger-mark ' + chIcon(channel) + '" aria-hidden="true">' +
   channelBadge(channel) + '</span>';
 const channelAssets={Telegram:"telegram",WhatsApp:"whatsapp",MAX:"max","ВКонтакте":"vk"};
-const channelBadge = channel => channelAssets[channel] ? '<img class="channel-badge" alt="" src="/assets/channels/'+channelAssets[channel]+'.png">' : icon(chIcon(channel));
+const assetUrl = path => path+(document.documentElement.dataset.build ? '?build='+encodeURIComponent(document.documentElement.dataset.build) : '');
+const channelBadge = channel => '<span class="channel-badge" aria-hidden="true">'+icon(chIcon(channel))+
+  (channelAssets[channel] ? '<img data-badge hidden alt="" src="'+assetUrl('/assets/channels/'+channelAssets[channel]+'.png')+'">' : '')+'</span>';
+document.addEventListener("load",event=>{
+  const img=event.target;
+  if(img instanceof HTMLImageElement && img.matches("[data-badge],[data-avatar]")) {
+    img.hidden=false;
+    img.parentElement?.classList.add(img.hasAttribute("data-avatar")?"has-photo":"has-icon");
+  }
+},true);
 const time = (t) =>
   new Date(t).toLocaleTimeString("ru-RU", {
     hour: "2-digit",
@@ -102,7 +111,63 @@ const select = (label, name, items, chosen) =>
 function form(action, body, label = "Сохранить") {
   return `<form data-form="${action}">${body}<button class="primary" type="submit">${label}</button></form>`;
 }
-const photos = new Map();
+const photos = new Map(), avatarRetry = new Map(), visibleAvatars = new Set();
+let avatarTimer, avatarLoading = false;
+const avatarObserver = new IntersectionObserver(entries=>{
+  for(const entry of entries) {
+    const node=entry.target.querySelector("img[data-avatar]");
+    if(!node)continue;
+    if(entry.isIntersecting)visibleAvatars.add(node);
+    else visibleAvatars.delete(node);
+  }
+  scheduleAvatars();
+},{rootMargin:"80px"});
+
+function clearAvatars() {
+  clearTimeout(avatarTimer);
+  avatarTimer=undefined;
+  avatarObserver.disconnect();
+  visibleAvatars.clear(); photos.clear(); avatarRetry.clear();
+}
+function scheduleAvatars() {
+  if (!avatarTimer && !avatarLoading && token && visibleAvatars.size)
+    avatarTimer=setTimeout(loadAvatars,24);
+}
+async function loadAvatars() {
+  avatarTimer=undefined;
+  if (!token || dealFeedMode) return;
+  const sourceToken=token, chats=new Map(state.chats.map(chat=>[chat.id,chat]));
+  const ids=new Map();
+  for (const node of visibleAvatars) {
+    const chat=chats.get(node.dataset.avatar);
+    if (!node.isConnected || !chat?.avatarVersion || node.hasAttribute("src")) {
+      visibleAvatars.delete(node);
+      if(node.parentElement)avatarObserver.unobserve(node.parentElement);
+    } else if(ids.size<24 && (avatarRetry.get(chat.id)||0)<=Date.now()) ids.set(chat.id,chat.avatarVersion);
+  }
+  if (!ids.size) return;
+  avatarLoading=true;
+  const params=stateParams();
+  params.set("avatars",[...ids.keys()].join(","));
+  try {
+    const response=await api("state?"+params);
+    if(sourceToken!==token)return;
+    for (const {id,digest,jpeg} of response.avatars||[]) {
+      if (ids.get(id)!==digest || !jpeg) continue;
+      photos.delete(id);
+      photos.set(id,{digest,src:"data:image/jpeg;base64,"+jpeg});
+    }
+    while (photos.size>256) photos.delete(photos.keys().next().value);
+  } catch {} finally {
+    avatarLoading=false;
+    if (sourceToken===token) {
+      const retry=Date.now()+15000;
+      for (const id of ids.keys()) if (photos.get(id)?.digest!==ids.get(id)) avatarRetry.set(id,retry);
+      paintPhotos();
+    }
+    scheduleAvatars();
+  }
+}
 let threadChat="";
 const threadItems=new WeakMap();
 const stableThreadMarkup=value=>value.replace(/(\?download=)[A-Za-z0-9_.-]+/g,"$1");
@@ -170,18 +235,20 @@ const thumbnailObserver=new IntersectionObserver(entries=>{
 
 function paintPhotos() {
   for(const img of document.querySelectorAll("img[data-photo]:not([src])")) thumbnailObserver.observe(img);
-  for (const node of document.querySelectorAll("img[data-avatar]")) {
-    const chat = state.chats.find(x=>x.id===node.dataset.avatar);
+  const chats=new Map(state.chats.map(chat=>[chat.id,chat]));
+  for (const node of document.querySelectorAll("img[data-avatar]:not([src])")) {
+    const chat=chats.get(node.dataset.avatar);
     if (!chat?.avatarVersion || !token) continue;
-    const key=chat.id+":"+chat.avatarVersion;
-    if (!photos.has(key)) photos.set(key,fetch(scopedPath("/api/avatar/"+encodeURIComponent(chat.id),chat),{headers:{Authorization:"Bearer "+token}})
-      .then(r=>{if(!r.ok) throw Error(); return r.blob();}).then(blob=>URL.createObjectURL(blob))
-      .catch(()=>{photos.delete(key); return "";}));
-    photos.get(key).then(src=>{if(src && node.isConnected){node.src=src;node.hidden=false;}});
+    const photo=photos.get(chat.id);
+    if (photo?.digest===chat.avatarVersion) {
+      avatarObserver.unobserve(node.parentElement);
+      visibleAvatars.delete(node);
+      node.src=photo.src;
+    } else avatarObserver.observe(node.parentElement);
   }
 }
 function avatar(x, badge = false) {
-  return `<span class="avatar contact-avatar">${channelBadge(x.channel)}${x.avatarVersion ? '<img hidden alt="" class="contact-photo" data-avatar="'+esc(x.id)+'">' : ""}${badge && x.avatarVersion ? `<i class="chan">${channelBadge(x.channel)}</i>` : ""}</span>`;
+  return `<span class="avatar contact-avatar" data-photo-version="${esc(x.avatarVersion||"")}">${channelBadge(x.channel)}${x.avatarVersion ? '<img hidden alt="" class="contact-photo" data-avatar="'+esc(x.id)+'">' : ""}${badge && x.avatarVersion ? `<i class="chan">${channelBadge(x.channel)}</i>` : ""}</span>`;
 }
 function toast(msg) {
   $("#toast").textContent = msg;
@@ -230,12 +297,16 @@ async function api(path, method = "GET", data) {
   return val;
 }
 let refreshGeneration = 0, historyLimit = 100, aroundMessage = "", knownRevision = "";
-async function refresh() {
-  const generation = ++refreshGeneration;
+function stateParams() {
   const params = new URLSearchParams({view:dealFeedMode?"feed":phoneMode?"direct":"inbox",active,limit:String(historyLimit)});
   if (workspaceMode) params.set("workspace",workspaceScope);
-  if (active && aroundMessage) params.set("around",aroundMessage);
   if (requestedChannel) params.set("channel",requestedChannel);
+  return params;
+}
+async function refresh() {
+  const generation = ++refreshGeneration;
+  const params=stateParams();
+  if (active && aroundMessage) params.set("around",aroundMessage);
   if (dealFeedMode && feedParams.get("timeline")==="1") params.set("timeline","1");
   if (query.trim()) params.set("q",query.trim());
   const s = await api("state?"+params);
@@ -254,7 +325,7 @@ async function refresh() {
   crm = s.crm;
   crmOrigin = s.crmOrigin || "";
   const channelMatches = item => !requestedChannel || item.channel === requestedChannel;
-  state = { chats: s.chats.filter(channelMatches), templates: s.templates, sharedSms:s.sharedSms, options:(s.options || []).filter(channelMatches), team:s.team };
+  state = { chats: s.chats.filter(channelMatches), templates: s.templates, sharedSms:s.sharedSms, options:(s.options || []).filter(channelMatches), team:s.team, searchQuery:params.get("q")||"" };
   if (!c()) active = state.chats.find(chat=>chat.id===s.selected)?.id || state.chats[0]?.id || "";
 }
 let phonePanel = {}, openingPhone = false;
@@ -307,6 +378,12 @@ function renderRail() {
     .map(([act, ico, label])=>`<button class="navbtn${folder===act?" sel":""}" data-act="${act}">${icon(ico)}<span>${label}</span></button>`)
     .join("");
 }
+let chatListMarkup = "";
+function setChatList(markup) {
+  if(chatListMarkup===markup)return;
+  chatListMarkup=markup;
+  $("#chatlist").innerHTML=markup;
+}
 function renderList() {
   const counts = state.chats.filter((x) => !x.archived),
     titles = { inbox: "Входящие", pinned: "Закреплённые", archive: "Архив" };
@@ -325,29 +402,23 @@ function renderList() {
         `<button class="tab ${v === tab ? "sel" : ""}" data-tab="${v}">${t}<span>${n}</span></button>`,
     )
     .join("");
+  const normalize=value=>String(value||"").toLowerCase().replaceAll("ё","е");
+  const q=normalize(query.trim());
+  const byContact=x=>[x.name,x.phone,x.smsNumber,x.channel,x.company,x.username,x.currentDealName]
+    .some(field=>normalize(field).includes(q));
+  const byMessage=x=>state.searchQuery===query.trim() && x.searchMatch || x.messages.some(m=>normalize(m.text).includes(q));
   const items = state.chats
     .filter(
       (x) =>
         (folder === "archive" ? x.archived : !x.archived) &&
         (folder !== "pinned" || x.pinned) &&
         (tab !== "unanswered" || x.unanswered) &&
-        (x.searchMatch || [
-          x.phone,
-          x.name,
-          x.channel,
-          x.company,
-          x.username,
-          ...x.messages.map((m) => m.text),
-        ]
-          .join(" ")
-          .toLowerCase()
-          .includes(query.toLowerCase())),
+        (!q || byContact(x) || byMessage(x)),
     )
     .sort((a, b) =>
       (b.messages.at(-1)?.at || "").localeCompare(a.messages.at(-1)?.at || ""),
     );
-  const list = (pinned, label) => {
-    const rows = items.filter((x) => !!x.pinned === pinned);
+  const list = (rows, label, pinned=false) => {
     return rows.length
       ? `<div class="sectioncap">${pinned ? icon("pin") : ""}${label}</div>` +
           rows
@@ -361,6 +432,8 @@ function renderList() {
             .join("")
       : "";
   };
+  const chats=q ? list(items.filter(byContact),"Контакты") + list(items.filter(x=>!byContact(x)&&byMessage(x)),"Сообщения") :
+    list(items.filter(x=>x.pinned),"Закреплённые",true) + list(items.filter(x=>!x.pinned),folder==="archive"?"В архиве":"Переписка");
   const assistant = '<button class="chatrow feedback-entry '+(feedbackOpen?"sel":"")+'" data-act="feedback"><span class="avatar feedback-avatar"><img src="/bechat-mark.svg" alt=""></span><span class="rowtext"><span class="rowhead"><b>Обратная связь BeChat</b>'+icon("pin")+'</span><span class="rowdesc">Сообщить об ошибке или предложить идею</span></span></button>';
   if (dealMode) {
     const contacts=new Map();
@@ -373,7 +446,7 @@ function renderList() {
       if (!channels.has(addressKey)) channels.set(addressKey,[]);
       channels.get(addressKey).push({account,recipient,option,index});
     }));
-    const options=[...contacts.values()].map(({name,channels})=>
+    const options=[...contacts.values()].filter(({name,channels})=>!q || normalize(name).includes(q) || [...channels.keys()].some(key=>normalize(key).includes(q))).map(({name,channels})=>
       '<div class="deal-recipient"><strong>'+esc(name)+'</strong>'+[...channels.values()].map(choices=>{
         const {account,recipient,option,index}=choices[0];
         const attr=choices.length===1 ? 'data-option="'+option+'" data-recipient="'+index+'"' :
@@ -381,14 +454,12 @@ function renderList() {
         return '<button class="deal-start" type="button" '+attr+'>'+channelBadge(account.channel)+'<span>'+esc(account.channel)+'</span><small>'+esc(recipient.address)+'</small></button>';
       }).join("")+'</div>').join("");
     $("#tabs").innerHTML = "";
-    $("#chatlist").innerHTML = assistant + ((list(true,"Закреплённые") + list(false,"Переписка") +
+    setChatList(assistant + ((chats +
       (options ? '<div class="sectioncap">Начать переписку</div>'+options : "")) ||
-      '<p class="quickempty">У этой сделки пока нет доступных переписок.</p>');
+      '<p class="quickempty">'+(q?"Совпадений нет":"У этой сделки пока нет доступных переписок.")+'</p>'));
     return;
   }
-  $("#chatlist").innerHTML =
-    assistant + ((list(true,"Закреплённые")+list(false,folder==="archive"?"В архиве":query.trim()?"Результаты поиска":"Переписка")) ||
-    '<p class="quickempty">Диалогов пока нет</p>');
+  setChatList(assistant + (chats || '<p class="quickempty">'+(q?"Совпадений нет":"Диалогов пока нет")+'</p>'));
 }
 function messageFiles(m) {
   return m.files?.length ? m.files : m.file ? [m.file] : [];
@@ -408,8 +479,8 @@ function fileIcon(file) {
     xlt:"xlsx",xltx:"xlsx",xltm:"xlsx",ods:"xlsx",csv:"csv",ppt:"pptx",pptx:"pptx",odp:"pptx",
     pdf:"pdf",txt:"txt",log:"txt",md:"txt",zip:"zip",rar:"zip","7z":"zip",gz:"zip",html:"html",htm:"html",
   }[ext] || (file.mime?.startsWith("audio/")?"audio":file.mime?.startsWith("video/")?"video":"");
-  return type ? '<img class="type-icon" src="/assets/file-types/'+type+'.svg" alt="" width="27" height="30">' :
-    '<span class="type-icon type-generic" aria-hidden="true">'+esc(/^[a-z0-9]{1,5}$/.test(ext)?ext.toUpperCase():"ФАЙЛ")+'</span>';
+  return '<span class="type-icon" aria-hidden="true"><span class="type-generic">'+esc(/^[a-z0-9]{1,5}$/.test(ext)?ext.toUpperCase():"ФАЙЛ")+'</span>'+
+    (type?'<img data-badge hidden src="'+assetUrl('/assets/file-types/'+type+'.svg')+'" alt="" width="27" height="30">':"")+'</span>';
 }
 function fileHtml(m) {
   const files=messageFiles(m);
@@ -450,7 +521,9 @@ function messageContent(m) {
 function nativeCard(item) {
   const coordinates="latitude" in item ? item.latitude.toFixed(5)+", "+item.longitude.toFixed(5) : "";
   const point=coordinates ? "https://www.openstreetmap.org/?mlat="+item.latitude+"&mlon="+item.longitude+"#map=16/"+item.latitude+"/"+item.longitude : "";
-  const duration=item.duration ? Math.floor(item.duration/60)+":"+String(Math.round(item.duration%60)).padStart(2,"0") : "";
+  const seconds=Math.round(item.duration||0);
+  const pad=value=>String(value).padStart(2,"0");
+  const duration=seconds ? (seconds>=3600?Math.floor(seconds/3600)+":"+pad(Math.floor(seconds/60)%60):Math.floor(seconds/60))+":"+pad(seconds%60) : "";
   return '<section class="native-content '+item.kind+'"><strong>'+esc(item.title)+'</strong>'+
     (item.detail||duration ? '<small>'+esc([item.detail,duration].filter(Boolean).join(" · "))+'</small>' : "")+
     (item.options ? '<ul>'+item.options.map(value=>'<li>'+esc(value.text)+(value.votes===undefined?"":'<span>'+value.votes+'</span>')+'</li>').join("")+'</ul>' : "")+
@@ -458,8 +531,8 @@ function nativeCard(item) {
     '</section>';
 }
 const spanTags={bold:"strong",italic:"em",underline:"u",strike:"s",mono:"code"};
-function formattedText(text,ranges,interactive=false,highlight="") {
-  const {spans,signals}=BeChatText.annotate(text,ranges);
+function formattedText(text,ranges,interactive=false,highlight="",draft=false) {
+  const {spans,signals}=draft ? {spans:BeChatText.formats(text,ranges,null,true),signals:[]} : BeChatText.annotate(text,ranges);
   const hits=[];
   if(highlight?.trim()) {
     const needle=highlight.trim().toLocaleLowerCase("ru"),haystack=text.toLocaleLowerCase("ru");
@@ -475,6 +548,7 @@ function formattedText(text,ranges,interactive=false,highlight="") {
       for (const type of new Set(all.filter(r=>r.start<=start&&end<=r.end).map(r=>r.type))) {
         const tag=type==="hit"?"mark":spanTags[type];
         if(tag)out="<"+tag+">"+out+"</"+tag+">";
+        else if(draft && type==="link")out='<span class="draft-link">'+out+'</span>';
       }
       return out;
     }).join("");
@@ -638,7 +712,7 @@ function refreshPresence() {
     else if(minutes<60){
       const relative=new Intl.RelativeTimeFormat("ru",{numeric:"always"});
       value="Был(а) "+relative.format(-minutes,"minute");
-    } else if(dayKey(at)===dayKey(now))value="Был(а) сегодня в "+time(at);
+    } else if(minutes<1440)value="Был(а) "+Math.floor(minutes/60)+" ч назад";
     else {
       const yesterday=new Date(now);
       yesterday.setDate(yesterday.getDate()-1);
@@ -661,20 +735,91 @@ function renderHead() {
   refreshPresence();
 }
 function renderCompose() {
+  const composer=$("#composer");
   if (!c() || !editable()) {
     BeChatMedia.cancel();
-    $("#composer").innerHTML = c()?.readOnly ? '<div class="composewrap quickempty">Переписка доступна только для чтения</div>' : "";
+    composer.innerHTML = c()?.readOnly ? '<div class="composewrap quickempty">Переписка доступна только для чтения</div>' : "";
     return;
   }
   if (BeChatMedia.preserve(active,note) || BeChatAttachments.preserve(active,note)) return;
   const draft = draftBag()[active] || "";
-  $("#composer").innerHTML =
-    `<div class="composewrap${note?" note-compose":""}"><div class="composeactions"><button class="actionlink ${!note ? "sel" : ""}" data-act="message">${icon("chat")}Сообщение</button><button class="actionlink ${note ? "sel" : ""}" data-act="note">${icon("lock")}Заметка</button><button class="actionlink last" data-act="templates">${icon("bolt")}Шаблоны</button></div>${attachment || reply ? `<div class="attached">${icon(attachment ? "attach" : "reply")}${esc(attachment?.name || reply?.text)}${btn("clearattach", "close", "Убрать")}</div>` : ""}<div class="format-tools" hidden></div><div class="draft-preview" hidden></div><div class="composebox">${c().channel === "SMS" && !note ? btn("sms-time", "clock", "Запланировать SMS") : btn("attach", "attach", "Прикрепить файл")}<textarea id="draft" aria-label="Текст сообщения" placeholder="${note ? "Заметка для коллег…" : "Написать сообщение…"}" maxlength="4000">${esc(draft)}</textarea>${btn("emoji", "smile", "Эмодзи")}${note?'<button class="primary save-note" data-act="send">Сохранить заметку</button>':btn("send","send","Отправить","icon send")}</div>${c().channel === "SMS" && !note ? '<div class="sms-meter" id="sms-meter"></div>' : ""}</div>`;
+  const markup=
+    `<div class="composewrap${note?" note-compose":""}"><div class="composeactions"><button class="actionlink ${!note ? "sel" : ""}" data-act="message">${icon("chat")}Сообщение</button><button class="actionlink ${note ? "sel" : ""}" data-act="note">${icon("lock")}Заметка</button><button class="actionlink last" data-act="templates">${icon("bolt")}Шаблоны</button></div>${attachment || reply ? `<div class="attached">${icon(attachment ? "attach" : "reply")}${esc(attachment?.name || reply?.text)}${btn("clearattach", "close", "Убрать")}</div>` : ""}<div class="format-tools" role="toolbar" aria-label="Форматирование текста" hidden></div><div class="composebox">${c().channel === "SMS" && !note ? btn("sms-time", "clock", "Запланировать SMS") : btn("attach", "attach", "Прикрепить файл")}<div id="draft" class="draft-input" role="textbox" aria-multiline="true" aria-label="Текст сообщения" contenteditable="plaintext-only" data-placeholder="${note ? "Заметка для коллег…" : "Написать сообщение…"}"></div>${btn("emoji", "smile", "Эмодзи")}${note?'<button class="primary save-note" data-act="send">Сохранить заметку</button>':btn("send","send","Отправить","icon send")}</div>${c().channel === "SMS" && !note ? '<div class="sms-meter" id="sms-meter"></div>' : ""}</div>`;
+  const previous=$("#draft"), sameDraft=previous?.dataset.key===draftKey();
+  if (sameDraft && composerLayout===markup) {
+    if (draft!==draftValue()) writeDraft(previous,draft);
+    BeChatMedia.sync();
+    updateSmsMeter();
+    return;
+  }
+  const focused=sameDraft && document.activeElement===previous, selection=focused && draftSelection(previous);
+  composer.innerHTML=markup;
+  composerLayout=markup;
+  const input=$("#draft");
+  input.dataset.key=draftKey();
+  writeDraft(input,draft);
+  if(focused) {
+    input.focus({preventScroll:true});
+    if(selection)setDraftSelection(input,selection.start,selection.end);
+  }
   const clip = $('#composer [data-act="attach"]');
   if (clip) { clip.setAttribute("aria-haspopup","menu"); clip.setAttribute("aria-expanded","false"); }
   BeChatMedia.mount();
   updateSmsMeter();
-  renderDraftPreview();
+  showFormatTools();
+}
+let composerLayout = "";
+const draftValue = (input=$("#draft"))=>input?.textContent || "";
+function writeDraft(input,text) {
+  const html=formattedText(text,formatDrafts.get(draftKey())||[],false,"",true)+(text.endsWith("\n")?"<br>":"");
+  if(input.innerHTML!==html)input.innerHTML=html;
+  input.dataset.empty=String(!text);
+}
+function draftSelection(input=$("#draft")) {
+  const selection=document.getSelection();
+  if (!input || !selection?.rangeCount || !input.contains(selection.anchorNode) || !input.contains(selection.focusNode)) return null;
+  const range=selection.getRangeAt(0), prefix=document.createRange();
+  prefix.selectNodeContents(input);
+  prefix.setEnd(range.startContainer,range.startOffset);
+  const start=prefix.toString().length;
+  return {start,end:start+range.toString().length};
+}
+function setDraftSelection(input,start,end=start) {
+  const walker=document.createTreeWalker(input,NodeFilter.SHOW_TEXT), range=document.createRange();
+  range.selectNodeContents(input);
+  range.collapse(false);
+  let node, offset=0, foundStart=false;
+  while((node=walker.nextNode())) {
+    const stop=offset+node.length;
+    if(!foundStart && start<=stop) {range.setStart(node,start-offset);foundStart=true;}
+    if(foundStart && end<=stop) {range.setEnd(node,end-offset);break;}
+    offset=stop;
+  }
+  const selection=document.getSelection();
+  selection.removeAllRanges();
+  selection.addRange(range);
+}
+function syncDraft(input,value,selection,redraw) {
+  const key=draftKey(), previous=formatDrafts.get(key)||[];
+  formatDrafts.set(key,BeChatText.edited(draftBag()[active]||"",value,previous));
+  draftBag()[active]=value;
+  input.dataset.empty=String(!value);
+  if (redraw && (previous.length || value!==draftValue(input) || !value || value.endsWith("\n"))) {
+    writeDraft(input,value);
+    if(selection)setDraftSelection(input,Math.min(value.length,selection.start),Math.min(value.length,selection.end));
+  }
+  showFormatTools();
+  BeChatMedia.sync();
+  updateSmsMeter();
+}
+function replaceDraftSelection(text) {
+  const input=$("#draft");
+  if(!input || sending)return;
+  const value=draftValue(input);
+  const {start,end}=draftSelection(input)||{start:value.length,end:value.length};
+  const inserted=text.replace(/\r\n?/g,"\n").slice(0,4000-value.length+end-start).replace(/[\uD800-\uDBFF]$/,"");
+  const caret=start+inserted.length;
+  syncDraft(input,value.slice(0,start)+inserted+value.slice(end),{start:caret,end:caret},true);
 }
 const formatLabels={bold:"Полужирный",italic:"Курсив",underline:"Подчёркнутый",strike:"Зачёркнутый",link:"Гиперссылка",mono:"Моноширинный",clear:"Убрать форматирование"};
 const formatMarks={bold:"<b>Ж</b>",italic:"<em>К</em>",underline:"<u>Ч</u>",strike:"<s>З</s>",link:icon("external"),mono:"<code>Т</code>",clear:"×"};
@@ -683,21 +828,15 @@ function supportedFormats() {
   const channel=note?"Telegram":c()?.channel;
   return BeChatText.supported[channel]||[];
 }
-function renderDraftPreview() {
-  const preview=$(".draft-preview"), input=$("#draft"), ranges=formatDrafts.get(draftKey())||[];
-  if (!preview || !input) return;
-  preview.hidden=!ranges.length;
-  preview.innerHTML=ranges.length ? formattedText(input.value,ranges) : "";
-}
 function showFormatTools() {
   const input=$("#draft"), tools=$(".format-tools");
   if (!tools || !input || document.activeElement!==input) return;
-  const {selectionStart:start,selectionEnd:end}=input;
+  const {start=0,end=0}=draftSelection(input)||{};
   if(start===end) {
     tools.hidden=true;selectedText=null;
     return;
   }
-  selectedText={key:draftKey(),value:input.value,start,end};
+  selectedText={key:draftKey(),value:draftValue(input),start,end};
   const available=supportedFormats(), ranges=formatDrafts.get(draftKey())||[];
   tools.innerHTML=[...BeChatText.styles,"clear"].map(type=>{
     const disabled=type!=="clear" && !available.includes(type);
@@ -708,7 +847,7 @@ function showFormatTools() {
 }
 function applyDraftFormat(type, url) {
   const input=$("#draft"), selection=selectedText;
-  if(!selection || selection.key!==draftKey() || selection.value!==input?.value)return;
+  if(!input || !selection || selection.key!==draftKey() || selection.value!==draftValue(input))return;
   const {start,end}=selection, old=formatDrafts.get(draftKey())||[];
   const existing=old.find(r=>r.type===type&&r.start<=start&&r.end>=end);
   const ranges=old.flatMap(r=>{
@@ -716,14 +855,28 @@ function applyDraftFormat(type, url) {
     return [r.start<start?{...r,end:start}:null,r.end>end?{...r,start:end}:null].filter(Boolean);
   });
   if(type!=="clear" && (!existing || url))ranges.push({type,start,end,...(url?{url}:{})});
-  formatDrafts.set(draftKey(),BeChatText.formats(input.value,ranges,note?"Telegram":c().channel,true));
-  renderDraftPreview();
+  formatDrafts.set(draftKey(),BeChatText.formats(selection.value,ranges,note?"Telegram":c().channel,true));
+  writeDraft(input,selection.value);
   input.focus({preventScroll:true});
-  input.setSelectionRange(start,end);
+  setDraftSelection(input,start,end);
   showFormatTools();
 }
 document.addEventListener("selectionchange",showFormatTools);
-document.addEventListener("select",showFormatTools);
+document.addEventListener("beforeinput",event=>{
+  if(event.target.id!=="draft" || event.isComposing)return;
+  if(event.inputType==="insertParagraph" || event.inputType==="insertLineBreak") {
+    event.preventDefault();
+    replaceDraftSelection("\n");
+  }
+});
+document.addEventListener("paste",event=>{
+  if(event.target.id!=="draft")return;
+  event.preventDefault();
+  replaceDraftSelection(event.clipboardData?.getData("text/plain")||"");
+});
+document.addEventListener("drop",event=>{
+  if(event.target.closest("#draft"))event.preventDefault();
+});
 document.addEventListener("pointerdown",event=>{
   if(event.target.closest(".format-tools [data-style]"))event.preventDefault();
 });
@@ -933,7 +1086,7 @@ async function send() {
     throw Error("Для SMS доступен только текст");
 
   sending = true;
-  $("#draft").disabled = true;
+  $("#draft").contentEditable = "false";
   const trimStart=raw.length-raw.trimStart().length;
   const formats=BeChatText.formats(txt,(formatDrafts.get(draftKey())||[]).map(r=>({...r,
     start:Math.max(0,r.start-trimStart),end:Math.min(txt.length,r.end-trimStart)})),isNote?"Telegram":x.channel);
@@ -1004,7 +1157,7 @@ async function send() {
     $("#draft")?.focus();
   } finally {
     sending = false;
-    if ($("#draft")) $("#draft").disabled = false;
+    if ($("#draft")) $("#draft").contentEditable = "plaintext-only";
   }
 }
 let feedbackOpen=false, feedbackSequence=0;
@@ -1622,13 +1775,9 @@ document.addEventListener("submit", (e) => {
 });
 document.addEventListener("input", (e) => {
   if (e.target.id === "draft") {
-    const value=e.target.value, key=draftKey();
-    formatDrafts.set(key,BeChatText.edited(draftBag()[active]||"",value,formatDrafts.get(key)||[]));
-    draftBag()[active] = e.target.value;
-    renderDraftPreview();
-    showFormatTools();
-    BeChatMedia.sync();
-    updateSmsMeter();
+    const value=draftValue(e.target), selection=draftSelection(e.target);
+    const composing=e.isComposing;
+    syncDraft(e.target,composing?value:value.slice(0,4000).replace(/[\uD800-\uDBFF]$/,""),selection,!composing);
   }
   if (e.target.id === "query") {
     query = e.target.value;
@@ -1693,7 +1842,8 @@ document.addEventListener("keydown", (e) => {
   if (
     e.key === "/" &&
     !$("#modal").open &&
-    !["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement.tagName)
+    !["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement.tagName) &&
+    !document.activeElement.isContentEditable
   ) {
     e.preventDefault();
     $("#query").focus();
@@ -1722,12 +1872,10 @@ async function boot() {
       if (!token || document.hidden) continue;
       while (busy || sending) await pause(120);
       const el=$("#thread"), bottom=el.scrollHeight-el.clientHeight-el.scrollTop<35;
-      const old = JSON.stringify(state), focused=document.activeElement?.id==="draft";
-      const position=focused ? $("#draft").selectionStart : 0;
+      const old = JSON.stringify(state);
       await refresh();
       if(!feedbackOpen && old!==JSON.stringify(state)){
         render(bottom);
-        if (focused && $("#draft")) {$("#draft").focus(); $("#draft").setSelectionRange(position,position);}
       }
       if (update.revision!==before) await pause(180);
     } catch {await pause(1200);}
