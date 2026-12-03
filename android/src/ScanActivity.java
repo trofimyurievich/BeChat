@@ -2,14 +2,19 @@ package ru.onbequick.bechat.sms;
 
 import android.app.Activity;
 import android.content.Intent;
+import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.RectF;
 import android.view.Gravity;
 import android.hardware.Camera;
 import android.os.Bundle;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
+import android.view.View;
 import android.widget.Button;
 import android.widget.FrameLayout;
+import android.widget.LinearLayout;
 import android.widget.TextView;
 import com.google.zxing.BinaryBitmap;
 import com.google.zxing.PlanarYUVLuminanceSource;
@@ -27,29 +32,76 @@ public final class ScanActivity extends Activity implements SurfaceHolder.Callba
 
     @Override public void onCreate(Bundle bundle) {
         super.onCreate(bundle);
+        GatewayStyle style = new GatewayStyle(this);
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(Color.BLACK);
         SurfaceView preview = new SurfaceView(this);
         root.addView(preview, new FrameLayout.LayoutParams(-1, -1));
         preview.getHolder().addCallback(this);
-        hint = new TextView(this);
-        hint.setGravity(Gravity.CENTER);
-        hint.setTextColor(Color.WHITE);
-        hint.setTextSize(17);
-        hint.setText("Наведите камеру на QR-код из BeQuick");
-        hint.setBackgroundColor(0xD90C142B);
-        FrameLayout.LayoutParams banner = new FrameLayout.LayoutParams(-1, getResources().getDisplayMetrics().heightPixels / 9, Gravity.BOTTOM);
-        root.addView(hint, banner);
-        Button cancel = new Button(this);
-        cancel.setText("Закрыть");
-        cancel.setOnClickListener(v -> finish());
-        root.addView(cancel, new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.END));
+        root.addView(new ScanGuide(style), new FrameLayout.LayoutParams(-1, -1));
+        LinearLayout banner = new LinearLayout(this);
+        banner.setOrientation(LinearLayout.VERTICAL);
+        banner.setPadding(style.dp(20), style.dp(18), style.dp(20), style.dp(18));
+        banner.setBackground(style.shape(0xEC0C142B, 18, 0x4AB7C8FF));
+        banner.addView(style.text("Сканирование QR-кода", 18, Color.WHITE, true));
+        hint = style.text("Наведите камеру на QR-код из раздела SMS в BeQuick.", 14, 0xFFCED8F5, false);
+        LinearLayout.LayoutParams detail = new LinearLayout.LayoutParams(-1, -2);
+        detail.topMargin = style.dp(8);
+        banner.addView(hint, detail);
+        FrameLayout.LayoutParams info = new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM);
+        info.setMargins(style.dp(20), 0, style.dp(20), style.dp(24));
+        root.addView(banner, info);
+        Button cancel = style.button("Закрыть", false, this::finish);
+        cancel.setTextColor(Color.WHITE);
+        cancel.setBackground(style.shape(0xEC0C142B, 24, 0x4AB7C8FF));
+        FrameLayout.LayoutParams close = new FrameLayout.LayoutParams(-2, style.dp(48), Gravity.TOP | Gravity.END);
+        close.setMargins(0, style.dp(16), style.dp(20), 0);
+        root.addView(cancel, close);
         root.setOnApplyWindowInsetsListener((view, insets) -> {
             view.setPadding(insets.getSystemWindowInsetLeft(), insets.getSystemWindowInsetTop(),
                 insets.getSystemWindowInsetRight(), insets.getSystemWindowInsetBottom());
             return insets;
         });
         setContentView(root);
+    }
+
+    private static final class ScanGuide extends View {
+        private final Paint stroke = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final RectF guide = new RectF();
+        private final int inset;
+
+        ScanGuide(GatewayStyle style) {
+            super(style.activity);
+            setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+            inset = style.dp(56);
+            stroke.setColor(0xFFDCE6FF);
+            stroke.setStrokeWidth(style.dp(3));
+            stroke.setStrokeCap(Paint.Cap.ROUND);
+        }
+
+        @Override protected void onDraw(Canvas canvas) {
+            int width = getWidth();
+            int height = getHeight();
+            float size = Math.min(width - inset * 2f, height * .48f);
+            if (size <= 0) return;
+            float x = (width - size) / 2f;
+            float y = (height - size) * .44f;
+            guide.set(x, y, x + size, y + size);
+            canvas.save();
+            canvas.clipOutRect(guide);
+            canvas.drawColor(0x75060A19);
+            canvas.restore();
+            float corner = size * .105f;
+            mark(canvas, guide.left, guide.top, corner, corner);
+            mark(canvas, guide.right, guide.top, -corner, corner);
+            mark(canvas, guide.left, guide.bottom, corner, -corner);
+            mark(canvas, guide.right, guide.bottom, -corner, -corner);
+        }
+
+        private void mark(Canvas canvas, float x, float y, float dx, float dy) {
+            canvas.drawLine(x, y, x + dx, y, stroke);
+            canvas.drawLine(x, y, x, y + dy, stroke);
+        }
     }
 
     @Override public void surfaceCreated(SurfaceHolder holder) {

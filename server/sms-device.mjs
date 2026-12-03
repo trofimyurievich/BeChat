@@ -64,6 +64,7 @@ export function phoneSms(db, { transaction, normalize, blocked, transition, impo
     });
     if (new Set(sims.map(s=>s.slot)).size !== sims.length || new Set(sims.map(s=>s.sender)).size !== sims.length)
       fail(400, "Укажите отдельный номер для каждой SIM.");
+    sims.sort((a,b) => a.slot - b.slot);
     const id = randomUUID(), credential = input.credential === undefined ? token() : input.credential, now = Date.now();
     if (typeof credential !== "string" || !secretFormat.test(credential)) fail(400,"Недействительный ключ телефона.");
     return transaction(() => {

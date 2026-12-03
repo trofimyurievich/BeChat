@@ -4,19 +4,23 @@ import android.Manifest;
 import android.app.Activity;
 import android.content.Intent;
 import android.content.res.ColorStateList;
-import android.graphics.Typeface;
-import android.graphics.drawable.GradientDrawable;
+import android.graphics.Color;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.Settings;
 import android.telephony.SubscriptionInfo;
 import android.text.InputType;
 import android.util.Base64;
 import android.view.Gravity;
+import android.view.View;
+import android.view.WindowInsets;
 import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.EditText;
+import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -25,25 +29,34 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 import java.security.SecureRandom;
 import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ExecutorService;
 
 @SuppressWarnings("deprecation")
 public final class MainActivity extends Activity {
-    private static final int CAPTURE=5, CAMERA=6, SIM=7, NOTICES=8;
-    private static final int NIGHT=0xFF0C142B, INK=0xFFECF1FF, MUTED=0xFFB2BEDD, ACCENT=0xFFB9C9FF;
+    private static final int CAPTURE = 5, CAMERA = 6, SIM = 7, NOTICES = 8;
+    private static final String REQUESTED_SIM = "sms-request-install-time";
     private final ExecutorService network = Executors.newSingleThreadExecutor();
     private final Handler ui = new Handler(Looper.getMainLooper());
+    private final ArrayList<SimField> simFields = new ArrayList<>();
+    private GatewayStyle style;
     private LinearLayout layout;
     private TextView status;
+    private EditText manualField;
     private String code = "";
     private String deviceKey = "";
+    private String manualCode = "";
+    private String pairError = "";
     private boolean pairing;
+    private boolean manualOpen;
+    private boolean cameraDenied;
+    private boolean displayedAccess;
     private final Runnable tick = new Runnable() {
         @Override public void run() {
             if (status != null) {
                 if (SmsRelay.session(MainActivity.this) == null) show();
-                else status.setText(SmsRelay.active(MainActivity.this) ? SmsRelay.status(MainActivity.this) : "На паузе");
+                else updateStatus();
             }
             ui.postDelayed(this, 2500);
         }
@@ -54,143 +67,295 @@ public final class MainActivity extends Activity {
         if (saved != null) {
             code = saved.getString("code", "");
             deviceKey = saved.getString("deviceKey", "");
+            manualCode = saved.getString("manualCode", "");
+            manualOpen = saved.getBoolean("manualOpen");
+            cameraDenied = saved.getBoolean("cameraDenied");
         }
         show();
     }
 
     @Override public void onResume() {
         super.onResume();
-        if (SmsRelay.session(this) != null && SmsRelay.active(this)) startRelay();
+        if (displayedAccess != allowedToRelay()) {
+            SmsRelay.status(this, "Подключаемся к BeChat…");
+            show();
+        }
+        if (allowedToRelay() && SmsRelay.session(this) != null && SmsRelay.active(this)) startRelay();
         ui.post(tick);
     }
+
     @Override public void onPause() { ui.removeCallbacks(tick); super.onPause(); }
     @Override public void onDestroy() { network.shutdown(); super.onDestroy(); }
+
     @Override public void onSaveInstanceState(Bundle bundle) {
         bundle.putString("code", code);
         bundle.putString("deviceKey", deviceKey);
+        bundle.putString("manualCode", manualField == null ? manualCode : manualField.getText().toString());
+        bundle.putBoolean("manualOpen", manualOpen);
+        bundle.putBoolean("cameraDenied", cameraDenied);
         super.onSaveInstanceState(bundle);
     }
 
-    private int dp(int value) { return Math.round(value * getResources().getDisplayMetrics().density); }
-    private void spaced(android.view.View view, int margin) {
-        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1, -2); p.topMargin = dp(margin);
-        layout.addView(view,p);
+    private int dp(int value) { return style.dp(value); }
+
+    private void spaced(View view, int margin) {
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
+        params.topMargin = dp(margin);
+        layout.addView(view, params);
     }
-    private TextView title(String text, int size, int color, boolean bold) {
-        TextView view = new TextView(this);
-        view.setText(text); view.setTextColor(color); view.setTextSize(size); view.setLineSpacing(dp(2), 1f);
-        if (bold) view.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        return view;
+
+    private void rule(int margin) {
+        View rule = new View(this);
+        rule.setBackgroundColor(style.divider);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, dp(1));
+        params.topMargin = dp(margin);
+        layout.addView(rule, params);
     }
-    private Button action(String text, boolean primary, Runnable fn) {
-        Button button = new Button(this);
-        button.setAllCaps(false); button.setText(text); button.setTextSize(16); button.setMinHeight(dp(52));
-        button.setTextColor(primary ? NIGHT : ACCENT);
-        GradientDrawable shade = new GradientDrawable();
-        shade.setColor(primary ? ACCENT : 0xFF182750); shade.setCornerRadius(dp(12));
-        button.setBackground(new android.graphics.drawable.RippleDrawable(ColorStateList.valueOf(0x2F6287FF),shade,null));
-        button.setOnClickListener(v -> fn.run());
-        spaced(button, 12);
-        return button;
+
+    private void action(String text, boolean primary, Runnable fn) {
+        spaced(style.button(text, primary, fn), 12);
     }
-    private EditText field(String hint, int inputType) {
+
+    private EditText field(String label, String hint, int inputType) {
         EditText view = new EditText(this);
-        view.setTextColor(INK); view.setHintTextColor(MUTED); view.setHint(hint); view.setTextSize(16);
-        view.setSingleLine(true); view.setInputType(inputType); view.setMinHeight(dp(50));
-        view.setBackgroundTintList(ColorStateList.valueOf(0xFF526792));
+        view.setTextColor(style.ink);
+        view.setHintTextColor(style.muted);
+        view.setHint(hint);
+        view.setContentDescription(label);
+        view.setTextSize(16);
+        view.setSingleLine(true);
+        view.setInputType(inputType);
+        view.setMinHeight(dp(50));
+        view.setPadding(dp(14), dp(12), dp(14), dp(12));
+        view.setBackground(style.shape(style.surface, 12, style.divider));
         return view;
+    }
+
+    private void heading(String step, String title, String detail) {
+        TextView hint = style.text(step, 13, style.accent, true);
+        spaced(hint, 32);
+        TextView headline = style.text(title, 32, style.ink, true);
+        if (Build.VERSION.SDK_INT >= 28) headline.setAccessibilityHeading(true);
+        spaced(headline, 10);
+        spaced(style.text(detail, 16, style.muted, false), 12);
     }
 
     private void show() {
         status = null;
+        if (manualField != null) manualCode = manualField.getText().toString();
+        manualField = null;
+        ArrayList<SimField> drafts = new ArrayList<>(simFields);
+        simFields.clear();
+        displayedAccess = allowedToRelay();
+        style = new GatewayStyle(this);
+        style.applyWindow();
         ScrollView scroll = new ScrollView(this);
-        scroll.setFillViewport(true); scroll.setBackgroundColor(NIGHT);
+        scroll.setFillViewport(true);
+        scroll.setBackgroundColor(style.background);
+        FrameLayout content = new FrameLayout(this);
         layout = new LinearLayout(this);
-        layout.setOrientation(LinearLayout.VERTICAL); layout.setGravity(Gravity.CENTER_VERTICAL);
+        layout.setOrientation(LinearLayout.VERTICAL);
+        layout.setFocusableInTouchMode(true);
+        int width = Math.min(dp(496), getResources().getDisplayMetrics().widthPixels);
+        content.addView(layout, new FrameLayout.LayoutParams(width, -2, Gravity.TOP | Gravity.CENTER_HORIZONTAL));
         scroll.setOnApplyWindowInsetsListener((view, insets) -> {
-            layout.setPadding(dp(26) + insets.getSystemWindowInsetLeft(), dp(28) + insets.getSystemWindowInsetTop(),
-                dp(26) + insets.getSystemWindowInsetRight(), dp(28) + insets.getSystemWindowInsetBottom());
+            int left = insets.getSystemWindowInsetLeft(), right = insets.getSystemWindowInsetRight();
+            int top = insets.getSystemWindowInsetTop(), bottom = insets.getSystemWindowInsetBottom();
+            if (Build.VERSION.SDK_INT >= 30) {
+                android.graphics.Insets safe = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+                left = safe.left; right = safe.right; top = safe.top;
+                bottom = Math.max(safe.bottom, insets.getInsets(WindowInsets.Type.ime()).bottom);
+            }
+            FrameLayout.LayoutParams size = (FrameLayout.LayoutParams) layout.getLayoutParams();
+            int available = Math.max(0, getResources().getDisplayMetrics().widthPixels - left - right);
+            if (size.width != Math.min(dp(496), available)) {
+                size.width = Math.min(dp(496), available);
+                layout.setLayoutParams(size);
+            }
+            content.setPadding(left, top, right, bottom);
             return insets;
         });
-        scroll.addView(layout, new ScrollView.LayoutParams(-1,-2));
-        ImageView mark = new ImageView(this);
-        mark.setImageResource(R.drawable.ic_bechat);
-        layout.addView(mark, new LinearLayout.LayoutParams(dp(54), dp(54)));
+        layout.setPadding(dp(24), dp(20), dp(24), dp(32));
+        scroll.addView(content, new ScrollView.LayoutParams(-1, -2));
+        header();
         JSONObject session = SmsRelay.session(this);
-        if (session != null) connected(session);
-        else if (!code.isEmpty()) chooseSim();
+        if (!displayedAccess) access(session != null);
+        else if (session != null) connected(session);
+        else if (!code.isEmpty()) chooseSim(drafts);
         else scan();
         setContentView(scroll);
+        layout.requestFocus();
+    }
+
+    private void header() {
+        LinearLayout bar = new LinearLayout(this);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        ImageView mark = new ImageView(this);
+        mark.setImageResource(R.drawable.ic_bechat);
+        mark.setBackground(style.shape(0xFF121E43, 13, Color.TRANSPARENT));
+        mark.setClipToOutline(true);
+        mark.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        bar.addView(mark, new LinearLayout.LayoutParams(dp(42), dp(42)));
+        LinearLayout.LayoutParams name = new LinearLayout.LayoutParams(0, -2, 1);
+        name.setMarginStart(dp(10));
+        bar.addView(style.text("BeChat SMS", 17, style.ink, true), name);
+        Button theme = style.button(style.dark ? "Светлая" : "Тёмная", false, () -> {
+            if (pairing) return;
+            style.toggle();
+            show();
+        });
+        theme.setTextSize(13);
+        theme.setContentDescription(style.dark ? "Включить светлую тему" : "Включить тёмную тему");
+        bar.addView(theme, new LinearLayout.LayoutParams(-2, dp(48)));
+        spaced(bar, 0);
+        rule(17);
+    }
+
+    private boolean allowedToRelay() {
+        return SmsRelay.smsAllowed(this) && SmsRelay.permitted(this, Manifest.permission.READ_PHONE_STATE);
+    }
+
+    private void openSettings() {
+        startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", getPackageName(), null)));
+    }
+
+    private boolean canAskAgain() {
+        return shouldShowRequestPermissionRationale(Manifest.permission.READ_PHONE_STATE) ||
+            shouldShowRequestPermissionRationale(Manifest.permission.SEND_SMS) ||
+            shouldShowRequestPermissionRationale(Manifest.permission.RECEIVE_SMS);
+    }
+
+    private long installTime() {
+        try {
+            return getPackageManager().getPackageInfo(getPackageName(), 0).lastUpdateTime;
+        } catch (android.content.pm.PackageManager.NameNotFoundException error) {
+            return 0L;
+        }
+    }
+
+    private void askForSim() {
+        ArrayList<String> missing = new ArrayList<>();
+        for (String permission : SmsRelay.SIM_PERMISSIONS)
+            if (!SmsRelay.permitted(this, permission)) missing.add(permission);
+        if (!missing.isEmpty()) requestPermissions(missing.toArray(new String[0]), SIM);
+    }
+
+    private void access(boolean linked) {
+        heading(linked ? "Телефон привязан" : "Шаг 1 из 3 · Разрешения", "Разрешите SMS и SIM",
+            "BeChat будет отправлять и принимать SMS с рабочей SIM-карты этого телефона.");
+        boolean requested = getPreferences(MODE_PRIVATE).getLong(REQUESTED_SIM, -1L) == installTime();
+        if (!requested) {
+            action("Разрешить доступ", true, this::askForSim);
+        } else {
+            spaced(style.text("Доступ пока закрыт. В настройках приложения откройте «Разрешения» и разрешите SMS и телефон.", 15, style.warning, false), 22);
+            action("Открыть настройки", true, this::openSettings);
+            if (canAskAgain()) action("Повторить запрос", false, this::askForSim);
+            if (!SmsRelay.smsAllowed(this)) {
+                rule(24);
+                spaced(style.text("Android блокирует SMS?", 15, style.ink, true), 18);
+                spaced(style.text("Если разрешение SMS в настройках недоступно, установите BeChat SMS по кабелю из комплекта для ПК. Инструкция есть в разделе SMS в BeQuick.", 14, style.muted, false), 8);
+            }
+        }
+        if (!code.isEmpty()) spaced(style.text("QR-код сохранён. После разрешения откроется выбор SIM.", 13, style.muted, false), 20);
     }
 
     private void scan() {
-        spaced(title("BeChat SMS", 35, INK, true), 18);
-        spaced(title("Подключите телефон с рабочей SIM-картой. SMS из сделок будут уходить с её номера.", 17, MUTED, false), 12);
-        spaced(title("В BeQuick откройте «Настройки → Корпоративные каналы BeChat → SMS» и нажмите «Подключить телефон».", 15, MUTED, false), 17);
+        heading("Шаг 2 из 3 · QR-код", "Подключите телефон", "Откройте настройки BeQuick на компьютере и перейдите в раздел «Корпоративные каналы BeChat» → «SMS».");
+        spaced(style.text("Нажмите «Подключить телефон» и наведите камеру на QR-код.", 16, style.ink, false), 20);
         action("Отсканировать QR-код", true, () -> {
             if (SmsRelay.permitted(this, Manifest.permission.CAMERA)) launchScanner();
+            else if (cameraDenied && !shouldShowRequestPermissionRationale(Manifest.permission.CAMERA)) openSettings();
             else requestPermissions(new String[]{Manifest.permission.CAMERA}, CAMERA);
         });
-        EditText entered = field("Одноразовый код", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
-        spaced(entered, 18);
-        action("Подключиться по коду", false, () -> {
-            String value = entered.getText().toString().trim().replaceFirst("^bechat-sms:", "");
-            if (!value.matches("[A-Za-z0-9_-]{43}")) entered.setError("Скопируйте код из BeQuick целиком.");
-            else accept(value);
-        });
+        if (cameraDenied && !SmsRelay.permitted(this, Manifest.permission.CAMERA)) {
+            spaced(style.text("Доступ к камере закрыт. Разрешите его в настройках или введите код вручную.", 14, style.warning, false), 12);
+        }
+        rule(28);
+        if (!manualOpen) {
+            action("Ввести код вручную", false, () -> { manualOpen = true; show(); });
+        } else {
+            spaced(style.text("Код из BeQuick", 15, style.ink, true), 18);
+            manualField = field("Код из BeQuick", "Вставьте одноразовый код", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+            manualField.setText(manualCode);
+            spaced(manualField, 9);
+            action("Подключиться по коду", false, () -> {
+                String value = manualField.getText().toString().trim().replaceFirst("^bechat-sms:", "");
+                if (!value.matches("[A-Za-z0-9_-]{43}")) manualField.setError("Скопируйте код из BeQuick целиком.");
+                else accept(value);
+            });
+        }
     }
 
     private void launchScanner() { startActivityForResult(new Intent(this, ScanActivity.class), CAPTURE); }
+
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
-        super.onActivityResult(requestCode,resultCode,data);
+        super.onActivityResult(requestCode, resultCode, data);
         if (requestCode == CAPTURE && resultCode == RESULT_OK && data != null) accept(data.getStringExtra("code"));
     }
+
     private void accept(String value) {
-        if (value == null) return;
+        if (value == null || !value.matches("[A-Za-z0-9_-]{43}")) return;
         if (!value.equals(code)) deviceKey = "";
-        code = value; show();
-        if (!SmsRelay.smsAllowed(this) || !SmsRelay.permitted(this, Manifest.permission.READ_PHONE_STATE))
-            requestPermissions(SmsRelay.SIM_PERMISSIONS, SIM);
+        code = value;
+        pairError = "";
+        show();
     }
 
     private static final class SimField {
         final SubscriptionInfo sim;
         final CheckBox use;
         final EditText number, name;
+
         SimField(SubscriptionInfo sim, CheckBox use, EditText number, EditText name) {
-            this.sim=sim; this.use=use; this.number=number; this.name=name;
+            this.sim = sim;
+            this.use = use;
+            this.number = number;
+            this.name = name;
         }
     }
 
-    private void chooseSim() {
-        spaced(title("Рабочие SIM-карты", 30, INK, true), 18);
-        spaced(title("Отметьте SIM для BeChat. Проверьте номер: его увидят в настройках сотрудники.", 16, MUTED, false), 10);
-        java.util.List<SubscriptionInfo> subscriptions = SmsRelay.subscriptions(this);
-        if (!SmsRelay.smsAllowed(this) || !SmsRelay.permitted(this, Manifest.permission.READ_PHONE_STATE)) {
-            spaced(title("Разрешите приложению видеть SIM-карты, отправлять и получать SMS.", 15, ACCENT, false), 18);
-            action("Разрешить доступ к SIM и SMS", true, () -> requestPermissions(SmsRelay.SIM_PERMISSIONS,SIM));
-        } else if (subscriptions.isEmpty()) {
-            spaced(title("Активных SIM-карт нет. Проверьте SIM в настройках Android.", 15, ACCENT, false), 15);
-            action("Обновить список", false, this::show);
+    private void chooseSim(ArrayList<SimField> drafts) {
+        heading("Шаг 3 из 3 · SIM-карта", "Выберите рабочую SIM", "Проверьте номер. Сотрудники увидят его в BeChat при выборе канала для переписки.");
+        List<SubscriptionInfo> subscriptions = SmsRelay.subscriptions(this);
+        if (subscriptions.isEmpty()) {
+            spaced(style.text("Активных SIM-карт нет. Проверьте SIM в настройках Android.", 15, style.warning, false), 22);
+            action("Обновить список", true, this::show);
         } else {
-            ArrayList<SimField> fields = new ArrayList<>();
             for (SubscriptionInfo sim : subscriptions) {
+                SimField draft = null;
+                for (SimField field : drafts) if (field.sim.getSubscriptionId() == sim.getSubscriptionId()) draft = field;
+                rule(22);
                 CheckBox use = new CheckBox(this);
-                use.setText("SIM " + (sim.getSimSlotIndex()+1) + " · " + sim.getDisplayName()); use.setTextColor(INK); use.setTextSize(16);
-                use.setChecked(subscriptions.size() == 1); spaced(use,14);
-                EditText number = field("Номер, например +7 999 …", InputType.TYPE_CLASS_PHONE);
-                number.setText(SmsRelay.knownNumber(this,sim));
-                EditText name = field("Название для сотрудников", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
-                number.setEnabled(use.isChecked()); name.setEnabled(use.isChecked());
+                use.setText("SIM " + (sim.getSimSlotIndex() + 1) + " · " + sim.getDisplayName());
+                use.setTextColor(style.ink);
+                use.setTextSize(17);
+                use.setMinHeight(dp(48));
+                use.setButtonTintList(ColorStateList.valueOf(style.accent));
+                use.setChecked(draft == null ? subscriptions.size() == 1 : draft.use.isChecked());
+                spaced(use, 4);
+                EditText number = field("Номер рабочей SIM", "+7 999 …", InputType.TYPE_CLASS_PHONE);
+                number.setText(draft == null ? SmsRelay.knownNumber(this, sim) : draft.number.getText().toString());
+                EditText name = field("Название канала", "Например, «Отдел продаж»", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+                if (draft != null) name.setText(draft.name.getText());
+                number.setEnabled(use.isChecked());
+                name.setEnabled(use.isChecked());
                 use.setOnCheckedChangeListener((control, value) -> { number.setEnabled(value); name.setEnabled(value); });
-                spaced(number,0); spaced(name,0);
-                fields.add(new SimField(sim,use,number,name));
+                spaced(style.text("Номер рабочей SIM", 14, style.ink, true), 4);
+                spaced(number, 8);
+                spaced(style.text("Название канала · необязательно", 14, style.ink, true), 12);
+                spaced(name, 8);
+                simFields.add(new SimField(sim, use, number, name));
             }
-            TextView result = title("",15,ACCENT,false);
-            action("Подтвердить подключение", true, () -> pair(fields,result));
-            spaced(result,6);
+            TextView result = style.text(pairError, 14, style.warning, true);
+            action("Подключить телефон", true, () -> pair(new ArrayList<>(simFields), result));
+            spaced(result, 10);
         }
-        action("Вернуться к QR-коду", false, () -> { if (!pairing) { code = ""; show(); } });
+        action("Вернуться к QR-коду", false, () -> {
+            if (pairing) return;
+            code = "";
+            pairError = "";
+            show();
+        });
     }
 
     private void pair(ArrayList<SimField> fields, TextView result) {
@@ -208,6 +373,8 @@ public final class MainActivity extends Activity {
             }
             if (sims.length() == 0) { result.setText("Отметьте рабочую SIM."); return; }
             pairing = true;
+            pairError = "";
+            result.setTextColor(style.accent);
             result.setText("Привязываем телефон…");
             if (deviceKey.isEmpty()) {
                 byte[] key = new byte[32];
@@ -220,6 +387,7 @@ public final class MainActivity extends Activity {
                 try {
                     JSONObject session = SmsRelay.request("pair", "", request);
                     if (!SmsRelay.setSession(this, session)) throw new IllegalStateException();
+                    SmsRelay.status(this, "Подключаемся к BeChat…");
                     runOnUiThread(() -> {
                         if (isDestroyed()) return;
                         pairing = false; code = ""; deviceKey = ""; show(); startRelay();
@@ -229,41 +397,75 @@ public final class MainActivity extends Activity {
                 } catch (Exception error) {
                     runOnUiThread(() -> {
                         pairing=false;
-                        result.setText(error instanceof SmsRelay.HttpError ? error.getMessage() : "Проверьте интернет на телефоне и попробуйте ещё раз.");
+                        pairError = error instanceof SmsRelay.HttpError ? error.getMessage() : "Проверьте интернет на телефоне и попробуйте ещё раз.";
+                        result.setTextColor(style.warning);
+                        result.setText(pairError);
                     });
                 }
             });
-        } catch (Exception error) { pairing = false; result.setText("Проверьте выбранные SIM."); }
+        } catch (Exception error) {
+            pairing = false;
+            result.setTextColor(style.warning);
+            result.setText("Проверьте выбранные SIM.");
+        }
     }
 
     private void connected(JSONObject session) {
-        spaced(title("Телефон подключён", 32, INK, true),18);
-        status = title(SmsRelay.active(this) ? SmsRelay.status(this) : "На паузе", 16, ACCENT, true);
-        spaced(status,10);
+        heading("Корпоративный канал", "Телефон подключён", "Оставьте телефон включённым, с интернетом и мобильной связью.");
+        status = style.text("", 16, style.accent, true);
+        status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        spaced(status, 18);
+        updateStatus();
         JSONArray sims = session.optJSONArray("sims");
         if (sims != null) for (int i = 0; i < sims.length(); i++) {
             JSONObject sim = sims.optJSONObject(i);
-            if (sim != null) spaced(title(sim.optString("number"),20,INK,true),15);
+            if (sim == null) continue;
+            rule(18);
+            spaced(style.text(sim.optString("number"), 22, style.ink, true), 16);
+            String name = sim.optString("name");
+            if (!name.isEmpty()) spaced(style.text(name, 14, style.muted, false), 5);
         }
-        spaced(title("Оставьте телефон включённым и подключённым к интернету. Доступ к номеру выдаётся в настройках BeQuick.",15,MUTED,false),18);
-        action(SmsRelay.active(this) ? "Поставить на паузу" : "Возобновить", true, () -> {
+        rule(18);
+        spaced(style.text("Доступ сотрудников к переписке настраивается в BeQuick.", 14, style.muted, false), 18);
+        action(SmsRelay.active(this) ? "Поставить на паузу" : "Возобновить", !SmsRelay.active(this), () -> {
             boolean active = !SmsRelay.active(this);
-            SmsRelay.active(this,active);
-            if (active) startRelay();
-            else stopService(new Intent(this,RelayService.class));
+            SmsRelay.active(this, active);
+            if (active) {
+                SmsRelay.status(this, "Подключаемся к BeChat…");
+                startRelay();
+            } else stopService(new Intent(this, RelayService.class));
             show();
         });
-        if (!SmsRelay.smsAllowed(this)) action("Разрешить работу с SMS", false, () -> requestPermissions(SmsRelay.SIM_PERMISSIONS,SIM));
+    }
+
+    private void updateStatus() {
+        boolean active = SmsRelay.active(this);
+        String current = active ? SmsRelay.status(this) : "На паузе";
+        if (!current.contentEquals(status.getText())) {
+            status.setText(current);
+            status.setTextColor("На связи с BeChat".equals(current) ? style.success : style.accent);
+        }
     }
 
     private void startRelay() {
-        try { startForegroundService(new Intent(this,RelayService.class)); }
-        catch (RuntimeException error) { SmsRelay.status(this,"Откройте приложение, чтобы возобновить связь"); }
+        try { startForegroundService(new Intent(this, RelayService.class)); }
+        catch (RuntimeException error) { SmsRelay.status(this, "Откройте приложение, чтобы возобновить связь"); }
     }
 
     @Override public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] result) {
-        super.onRequestPermissionsResult(requestCode,permissions,result);
-        if (requestCode == CAMERA && SmsRelay.permitted(this,Manifest.permission.CAMERA)) launchScanner();
-        if (requestCode == SIM) show();
+        super.onRequestPermissionsResult(requestCode, permissions, result);
+        if (requestCode == CAMERA) {
+            cameraDenied = !SmsRelay.permitted(this, Manifest.permission.CAMERA);
+            if (cameraDenied) {
+                manualOpen = true;
+                show();
+            } else launchScanner();
+        }
+        if (requestCode == SIM) {
+            getPreferences(MODE_PRIVATE).edit().putLong(REQUESTED_SIM, installTime()).apply();
+            if (allowedToRelay()) SmsRelay.status(this, "Подключаемся к BeChat…");
+            show();
+            if (allowedToRelay() && SmsRelay.session(this) != null && SmsRelay.active(this)) startRelay();
+        }
     }
 }

@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import net from "node:net";
+import { DatabaseSync } from "node:sqlite";
 
 test("Android SMS is SIM-scoped, deduplicated and read-only for a supervisor with CRM access", async t => {
   const dir = mkdtempSync(join(tmpdir(),"bechat-sms-"));
@@ -76,7 +77,13 @@ test("Android SMS is SIM-scoped, deduplicated and read-only for a supervisor wit
     return bearer((await ok("/auth/exchange","POST",{ticket,verifier:proof,client:"widget"})).token);
   }
   const [unrelated, supervisor, manager] = await Promise.all([31,32,33].map(login));
-  const createPairing = async () => (await ok(panel,"POST",{op:"sms",settings:{op:"pair-phone"}},admin)).sms.pairing.code;
+  const createPairing = async () => {
+    const now = Date.now();
+    const { sms: { pairing } } = await ok(panel,"POST",{op:"sms",settings:{op:"pair-phone"}},admin);
+    assert.match(`bechat-sms:${pairing.code}`,/^bechat-sms:[A-Za-z0-9_-]{43}$/);
+    assert.ok(pairing.expires >= now + 600000 && pairing.expires <= Date.now() + 600000);
+    return pairing.code;
+  };
   assert.equal((await request(panel)).status,404);
   assert.equal((await request("/api/sms","POST",{op:"pair-phone"},manager)).status,403);
   const roster = await ok(panel,"GET",undefined,admin);
@@ -91,14 +98,34 @@ test("Android SMS is SIM-scoped, deduplicated and read-only for a supervisor wit
   await ok(panel,"POST",personalAccess("33",false),admin);
   assert.ok((await personalAccounts()).every(account=>account.personalBlocked));
   const pairBody = { code:await createPairing(),label:"Тестовый Android",credential:randomBytes(32).toString("base64url"),
-    sims:[{slot:11,number:"+79990000100"},{slot:12,number:"+79990000200"}] };
+    sims:[{slot:12,number:"+79990000200"},{slot:11,number:"+79990000100"}] };
+  const expiredCode = await createPairing();
+  const db = new DatabaseSync(join(dir,"test.db"),{timeout:1000});
+  try {
+    const digest = createHash("sha256").update(expiredCode).digest("base64url");
+    assert.equal(db.prepare("UPDATE sms_pairings SET expires=? WHERE proof=?").run(Date.now()-1,digest).changes,1);
+  } finally { db.close(); }
+  assert.equal((await request("/sms-device/pair","POST",{...pairBody,code:expiredCode})).status,410);
+  assert.equal((await request("/sms-device/pair","POST",{...pairBody,sims:[]})).status,400);
+  assert.equal((await request("/sms-device/sync","POST",{slots:[11]})).status,401);
   const phone = await ok("/sms-device/pair","POST",pairBody);
-  assert.equal(phone.sims.length,2);
+  assert.deepEqual(phone.sims.map(sim=>sim.slot),[11,12]);
   assert.deepEqual(await ok("/sms-device/pair","POST",pairBody),phone);
   assert.equal((await request("/sms-device/pair","POST",{...pairBody,credential:randomBytes(32).toString("base64url")})).status,410);
   const [sim, second] = phone.sims;
   const deviceAuth = bearer(phone.credential);
   const sync = (slots,events=[])=>ok("/sms-device/sync","POST",{slots,events},deviceAuth);
+  const conflicting = {code:await createPairing(),credential:randomBytes(32).toString("base64url"),
+    sims:[{slot:21,number:"+79990000300"},{slot:22,number:second.number}]};
+  assert.equal((await request("/sms-device/pair","POST",conflicting)).status,409);
+  assert.equal((await request("/sms-device/sync","POST",{slots:[21]},bearer(conflicting.credential))).status,401);
+  const beforeHeartbeat = await ok(panel,"GET",undefined,admin);
+  assert.equal(beforeHeartbeat.sms.phones.length,1);
+  assert.deepEqual(beforeHeartbeat.sms.simRoutes.map(s=>s.online),[false,false]);
+  assert.equal((await ok("/sms-device/pair","POST",{...conflicting,sims:[conflicting.sims[0]]})).sims.length,1);
+  const pairedSecondPhone = (await ok(panel,"GET",undefined,admin)).sms.phones[1];
+  await ok(panel,"POST",{op:"sms",settings:{op:"disconnect-phone",id:pairedSecondPhone.id}},admin);
+  assert.deepEqual(await sync([]),{acknowledged:[],jobs:[]});
   const setAccess = (id,uid,mode,enabled=true)=>({op:"access",accountId:id,changes:[{uid,mode,enabled}]});
   assert.equal((await request(panel,"POST",setAccess(sim.id,"34","send"),admin)).status,409);
   await ok(panel,"POST",{op:"access",accountId:sim.id,changes:[
@@ -106,7 +133,7 @@ test("Android SMS is SIM-scoped, deduplicated and read-only for a supervisor wit
   ]},admin);
   await sync([11]);
   const live = await ok(panel,"GET",undefined,admin);
-  assert.deepEqual(live.sms.simRoutes.map(s=>s.online),[true,false]);
+  assert.deepEqual(live.sms.simRoutes.map(s=>s.online),[true,false,false]);
   assert.equal(live.sms.pairing,undefined);
   assert.ok(!JSON.stringify(live).includes(phone.credential));
   const context = "?lead=100&phone=%2B79990000001";
