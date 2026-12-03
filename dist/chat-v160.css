@@ -7,6 +7,12 @@
 #workspace-tabs {margin-bottom:5px}
 .contact-avatar,.feedback-avatar {position:relative;flex:none}
 .contact-avatar > .channel-badge,.feedback-avatar > img {width:80%;height:80%}
+.contact-avatar[data-channel="SMS"] > .channel-badge,.messenger-mark.sms > .channel-badge {
+  width:100%;
+  height:100%;
+  border-radius:50%;
+  overflow:hidden;
+}
 .contact-avatar > .contact-photo {position:absolute;inset:0;width:100%;height:100%;border-radius:50%;object-fit:cover}
 .contact-avatar i.chan {z-index:1;display:none;place-items:center;padding:1px}
 .contact-avatar.has-photo i.chan {display:grid}

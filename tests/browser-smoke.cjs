@@ -177,6 +177,15 @@ const { chromium } = require("playwright"),
         }
         console.log(mode, repeat ? "repeat" : "first", duration, times);
         if (!repeat || mode !== "workspace=1" || process.argv[2]) continue;
+        const smsAvatar = fr.locator('.chatrow .contact-avatar[data-channel="SMS"]');
+        assert.ok(await smsAvatar.evaluate(el => {
+          const badge = el.querySelector(".channel-badge");
+          const style = getComputedStyle(badge);
+          return badge.offsetWidth === el.clientWidth && badge.offsetHeight === el.clientHeight &&
+            style.borderRadius === "50%" && style.overflow === "hidden";
+        }), "SMS icon should fill the circular avatar");
+        if (process.env.BECHAT_SHOTS)
+          await smsAvatar.screenshot({path: path.join(process.env.BECHAT_SHOTS, "sms-avatar.png")});
         await frame.evaluate(() => {
           for (const id of ["b", "a"])
             document.querySelector('[data-chat="' + id + '"]').click();
