@@ -31,4 +31,14 @@ jobs:
           node tests/browser-widget.cjs widget-public
           BECHAT_BROWSER=webkit node tests/mobile-navigation.cjs
           bash tests/workbook-container.sh
-
+  compose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 scripts/release.py
+      - name: Run and restore the packaged Compose stack
+        run: |
+          unzip -q build/release/BeChat-Server-*.zip -d build/compose-candidate
+          cd build/compose-candidate
+          bash tests/compose-candidate.sh

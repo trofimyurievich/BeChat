@@ -1,6 +1,8 @@
-name: BeChat iPhone Release
+name: BeChat iPhone Build
 on:
   workflow_dispatch:
+  push:
+    branches: ['codex/bechat-*-ci']
 permissions:
   contents: read
 jobs:
@@ -19,4 +21,3 @@ jobs:
             ${{ runner.temp }}/iphone/ios-sha256.txt
             ${{ runner.temp }}/iphone/macho-platform.txt
           if-no-files-found: error
-
