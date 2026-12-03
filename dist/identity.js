@@ -8,9 +8,6 @@ function pendingIdentity() {
   if ($("#modal").open && activeModal==="login") $("#modal").close();
   activeModal="";
   document.body.classList.add("bechat-auth-pending");
-  let status=document.getElementById("bechat-auth-pending");
-  if (!status) {status=document.createElement("p");status.id="bechat-auth-pending";status.setAttribute("role","status");document.body.append(status);}
-  status.textContent="Открываем BeChat…";
 }
 function loginProblem(message) {
   if (typeof dealFeedMode!=="undefined" && dealFeedMode) {
@@ -74,6 +71,12 @@ async function makeProof() {
   };
 }
 function clearIdentity() {
+  ++refreshGeneration;
+  recentThreads.clear();
+  senderPhotos.clear();
+  broadcast=null;
+  manualUnread.clear();
+  clearTimeout(presenceTimer);
   token = "";
   if(typeof thumbnails!=="undefined"){for(const p of thumbnails.values())p.then(src=>{if(src)URL.revokeObjectURL(src);}); thumbnails.clear();}
   if (typeof photos!=="undefined") clearAvatars();
@@ -83,7 +86,8 @@ function clearIdentity() {
   } catch {}
   state = { chats: [], templates: [] };
   active = "";
-  Object.assign(profile, { name: "", role: "", founder: false });
+  if(profile.avatar)URL.revokeObjectURL(profile.avatar);
+  Object.assign(profile, { crmUserId:"", avatar:"", name: "", role: "", founder: false });
   BeChatVoice.clear();
   if(dealFeedMode){publishedHistory="";timelineGeneration++;loadingHistory="";feedParent("history",{lead:feedParams.get("entityId"),items:[]});}
   for (const store of [drafts,noteDrafts,modeDrafts, attempts, smsSchedule])
@@ -139,8 +143,9 @@ async function acceptSession(value) {
   }
   closeModal();
   render();
+  if (phoneMode) await openPhoneChat();
+  if(token!==value)return;
   const opening=finishBrandLoading();
-  if (phoneMode) void openPhoneChat();
   if (embeddedCRM && !dealFeedMode && ctx.get("open")==="settings") {
     await opening;
     if(token===value)await handle("settings");
@@ -153,13 +158,13 @@ async function redeem(code, verifier, client) {
     const challenge=enc64(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(verifier)));
     let cached;
     try {cached=sessionStorage.getItem("bechat-widget-session");} catch {}
-    const resume=async(session)=>fetch("/auth/widget-resume",{method:"POST",credentials:"include",headers:{
+    const resume=async(session)=>fetch("/auth/widget-resume",{signal:AbortSignal.timeout(15000),method:"POST",credentials:"include",headers:{
       "Content-Type":"application/json",...(session?{Authorization:"Bearer "+session}:{})
     },body:JSON.stringify({assertion:code,challenge})});
     let result=await resume(cached);
-    if (!result.ok && cached) result=await resume("");
+    if ([401,403].includes(result.status) && cached) result=await resume("");
     for (const delay of [200,500,1000,1600]) {
-      if (result.ok || !embeddedCRM) break;
+      if (result.ok || !embeddedCRM || ![401,409].includes(result.status)) break;
       await new Promise(resolve=>setTimeout(resolve,delay));
       result=await resume("");
     }
@@ -167,6 +172,7 @@ async function redeem(code, verifier, client) {
     code=(await result.json()).ticket;
   }
   const response = await fetch("/auth/exchange", {
+    signal:AbortSignal.timeout(15000),
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ ticket: code, verifier, client }),
@@ -178,6 +184,7 @@ async function redeem(code, verifier, client) {
 async function beginSignIn() {
   const cfg = window.BECHAT_CONFIG;
   if (!cfg?.crmOrigin) {
+    if(embeddedCRM)return loginProblem("Не настроен вход из amoCRM.");
     authStatus("Откройте BeChat по адресу сервера организации.");
     return;
   }
@@ -274,7 +281,7 @@ async function bootIdentity() {
   if (embeddedCRM) {
     token = "";
     pendingIdentity();
-    await beginSignIn();
+    await beginSignIn().catch(error=>loginProblem(error.message));
     return;
   }
   const result = new URLSearchParams(location.hash.slice(1));
@@ -325,18 +332,11 @@ async function bootIdentity() {
   }
   showAmoLogin();
 }
-const loadingStep=setTimeout(()=>{
-  const step=document.getElementById("bechat-loading-step");
-  if(step)step.hidden=false;
-},Math.max(0,5000-performance.now()));
 let brandFinish;
 function finishBrandLoading(){
   if(brandFinish)return brandFinish;
   const loader=document.getElementById("bechat-loading");
-  clearTimeout(loadingStep);
   if(!loader) return Promise.resolve();
-  const step=document.getElementById("bechat-loading-step");
-  if(step)step.hidden=true;
   const opening=loader.getAnimations().find(animation=>animation.animationName==="brand-intro-opening");
   brandFinish=(async()=>{
     if(opening)await opening.finished.catch(()=>{});
@@ -347,3 +347,13 @@ function finishBrandLoading(){
   })();
   return brandFinish;
 }
+
+window.addEventListener("message",event=>{
+  const data=event.data;
+  if(!embeddedCRM || !token || event.source!==parent || event.origin!==window.BECHAT_CONFIG?.crmOrigin ||
+     data?.type!=="bechat:employee-photo" || String(profile.crmUserId)!==data.uid || !(data.blob instanceof Blob))return;
+  if(profile.avatar)URL.revokeObjectURL(profile.avatar);
+  profile.avatar=URL.createObjectURL(data.blob);
+  const holder=$("#modal.settings-window footer button");
+  if(holder){const img=new Image();img.alt="";img.src=profile.avatar;holder.firstElementChild.replaceWith(img);}
+});

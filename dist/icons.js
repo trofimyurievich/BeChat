@@ -50,6 +50,7 @@ const paths = {
   brief:
     '<rect x="3" y="7" width="18" height="13" rx="2"/><path d="M8 7V4h8v3M3 12q9 5 18 0"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
+  sms: '<rect width="24" height="24" rx="6" fill="#27bd54" stroke="none"/><path fill="white" stroke="none" d="M12 4C.8 4 1 15 7 17l-1.5 3 5-2C23 19 24 4 12 4Z"/>',
   mail: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 6 9 7 9-7"/>',
   bolt: '<path d="m13 2-9 12h7l-1 8 10-13h-7Z"/>',
   clock: '<circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2"/>',

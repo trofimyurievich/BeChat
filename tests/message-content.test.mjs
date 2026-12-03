@@ -22,3 +22,8 @@ test("provider format support, UTF-16 offsets and in-place draft edits preserve 
   assert.deepEqual(text.formats(message,ranges,"Telegram"),[ranges[0],ranges[2]]);
   assert.deepEqual(text.edited(message,"О, "+message,[ranges[0]]),[{type:"bold",start:6,end:12}]);
 });
+
+test("Russian abbreviations do not create visit actions",()=>{
+  const s="Доп.проф. курс, труд.функция, проф.стандарт. Сайт пример.рф или https://example.org/path";
+  assert.deepEqual(text.annotate(s).signals.filter(x=>x.type==="link").map(x=>s.slice(x.start,x.end)),["пример.рф","https://example.org/path"]);
+});

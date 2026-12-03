@@ -15,7 +15,7 @@
   contain: strict;
   background: #fff;
   color: #142345;
-  animation: brand-intro-opening 1170ms step-end both;
+  animation: brand-intro-opening 1240ms step-end both;
 }
 .brand-intro-lockup {
   display: flex;
@@ -70,10 +70,6 @@
   from { opacity: 1; visibility: visible; }
   to { opacity: 0; visibility: hidden; }
 }
-@keyframes brand-intro-signoff {
-  from { opacity: 1; transform: none; }
-  to { opacity: 0; transform: translateY(-.14em) scale(.98); }
-}
 @media (prefers-reduced-motion: reduce) {
   .brand-intro { animation: brand-intro-opening 180ms step-end both; }
   .brand-intro * { animation: none !important; }
@@ -81,10 +77,12 @@
 }
 @media print { .brand-intro { display: none !important; } }
 
-.brand-intro.finish { animation: brand-intro-clear 440ms 170ms both; }
-.brand-intro.finish .brand-intro-lockup { animation: brand-intro-signoff 320ms cubic-bezier(.5,0,.8,.45) both; }
-#bechat-loading-step { position:absolute;top:calc(50% + 70px);left:0;right:0;text-align:center;color:#506484;font:600 13px Mulish,sans-serif }
-@media (prefers-reduced-motion: reduce) {
-  .brand-intro.finish { animation: brand-intro-clear 1ms both; }
+.brand-intro.finish { animation: brand-intro-clear 120ms both; }
+@media (prefers-reduced-motion: no-preference) {
+  body:not(.no-motion) .brand-intro .brand-intro-lockup {
+    animation: brand-wait 1.6s 1240ms ease-in-out infinite;
+  }
 }
+@keyframes brand-wait { 50% { opacity: .72; } }
+.no-motion .brand-intro, .no-motion .brand-intro * { animation: none !important; }
 .deal-feed .brand-intro {display:none!important}

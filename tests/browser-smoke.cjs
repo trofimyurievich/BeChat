@@ -1,0 +1,297 @@
+const { chromium } = require("playwright"),
+  fs = require("fs"),
+  path = require("path"),
+  wait = (ms) => new Promise((r) => setTimeout(r, ms));
+(async () => {
+  const browser = await chromium.launch({ channel: "chrome" });
+  try {
+    const p = await browser.newPage({ viewport: { width: 1280, height: 820 } });
+    p.setDefaultTimeout(5000);
+    p.on("pageerror", (e) => console.log("ERROR", e.message));
+    const calls = [],
+      errors = [];
+    p.on("pageerror", (e) => errors.push(e.message));
+    const assert = require("node:assert/strict");
+    await p.addInitScript(() => {
+      if (location.hostname !== "chat.test") return;
+      const check = () => {
+        if (
+          !document.querySelector("#bechat-loading") &&
+          document.querySelector("#thread .msg") &&
+          document.querySelector("#draft")
+        ) {
+          parent.postMessage({ ready: Date.now() }, "https://crm.test");
+          return;
+        }
+        requestAnimationFrame(check);
+      };
+      requestAnimationFrame(check);
+    });
+    await p.setContent("<p>BeChat PDF smoke test</p>");
+    const pdf = await p.pdf();
+    const voice = Buffer.alloc(8044);
+    voice.write("RIFF");
+    voice.writeUInt32LE(voice.length - 8, 4);
+    voice.write("WAVEfmt ", 8);
+    voice.writeUInt32LE(16, 16);
+    voice.writeUInt16LE(1, 20);
+    voice.writeUInt16LE(1, 22);
+    voice.writeUInt32LE(8000, 24);
+    voice.writeUInt32LE(16000, 28);
+    voice.writeUInt16LE(2, 32);
+    voice.writeUInt16LE(16, 34);
+    voice.write("data", 36);
+    voice.writeUInt32LE(8000, 40);
+    await p.route("**/*", async (r) => {
+      const u = new URL(r.request().url()),
+        f = u.pathname.slice(1) || "index.html";
+      if (u.host === "crm.test")
+        return r.fulfill({
+          contentType: "text/html",
+          body: `<style>iframe{position:fixed;inset:0;width:100%;height:100%;border:none}</style><button id="go">start</button><script>onmessage=e=>{if(e.data.ready)window.ms=e.data.ready-start;if(e.data.type==='bechat:sso:ready')e.source.postMessage({type:'bechat:sso:result',ticket:'fixture',nonce:e.data.nonce},e.origin)};go.onclick=()=>{window.start=Date.now();document.body.insertAdjacentHTML('beforeend','<iframe src="https://chat.test/?embed=1&crmUser=1&'+location.search.slice(1)+'"></iframe>')}</script>`,
+        });
+      if (f === "config.js")
+        return r.fulfill({
+          contentType: "application/javascript",
+          body: 'window.BECHAT_CONFIG={crmOrigin:"https://crm.test"}',
+        });
+      if (f === "auth/exchange")
+        return r.fulfill({ json: { token: "a".repeat(43) } });
+      if (f === "api/changes") return;
+      if (f === "api/files/testpdf")
+        return r.fulfill({ body: pdf, contentType: "application/pdf" });
+      if (f.startsWith("api/files/voice"))
+        return r.fulfill({ body: voice, contentType: "audio/wav" });
+      if (f.endsWith("/media") && u.searchParams.get("kind") === "documents")
+        return r.fulfill({
+          json: {
+            items: [
+              {
+                id: "testpdf",
+                name: "Test.pdf",
+                mime: "application/pdf",
+                at: "2026-11-01T12:00:00Z",
+                message: "pdf",
+              },
+            ],
+          },
+        });
+      if (f.endsWith("/media"))
+        return r.fulfill({
+          json: {
+            items: [0, 1, 2, 3].map((n) => ({
+              id: "image" + n,
+              kind: "photo",
+              mime: "image/jpeg",
+              name: "Example.jpg",
+              message: "m" + n,
+              at: n === 3 ? "2026-09-08T14:40:00Z" : "2026-10-01T14:00:00Z",
+            })),
+          },
+        });
+      if (f.startsWith("api/files/image"))
+        return r.fulfill({ path: path.resolve("dist/assets/field.jpg") });
+      if (f.endsWith("/messages")) {
+        const body = r.request().postDataJSON();
+        calls.push([f, body.id]);
+        if (calls.length === 2) return r.abort();
+        return r.fulfill({ json: { id: body.id, status: "sent" } });
+      }
+      if (f === "api/accounts")
+        return r.fulfill({
+          json: ["Telegram", "MAX", "WhatsApp", "ВКонтакте"].map((channel) => ({
+            channel,
+            ready: channel === "WhatsApp",
+          })),
+        });
+      if (f === "api/state") {
+        let selected = u.searchParams.get("active") || "a";
+        await wait(selected === "b" ? 420 : 100);
+        return r.fulfill({
+          json: {
+            revision: "1",
+            profile: {
+              name: "Тестовый менеджер",
+              role: "Менеджер",
+              crmUserId: "1",
+            },
+            sharedSms: { connected: true, sender: "Тест" },
+            crmOrigin: "https://crm.test",
+            templates: [],
+            channels: [],
+            options: [],
+            selected,
+            chats: ["a", "b", "c"].map((id, i) => ({
+              id,
+              name: "Контакт " + id,
+              contactId: "42",
+              channel: ["Telegram", "MAX", "SMS"][i],
+              messages: (id === selected
+                ? ["История " + id, "Новое " + id]
+                : ["Новое " + id]
+              ).map((text, j) => ({
+                id: id + text,
+                side: "out",
+                text,
+                status: ["read", "sent", "delivered"][i],
+                at: "2026-12-01T09:00:00Z",
+              })),
+            })),
+          },
+        });
+      }
+      if (f.startsWith("api/"))
+        return r.fulfill({ json: { items: [], polls: [] } });
+      let file = path.resolve(process.argv[2] || "dist", f);
+      return fs.existsSync(file)
+        ? r.fulfill({ path: file })
+        : r.fulfill({ status: 404, body: "" });
+    });
+    for (const mode of ["entity=leads&entityId=1", "workspace=1"])
+      for (const repeat of [false, true]) {
+        await p.goto("https://crm.test/?" + mode);
+        await p.click("#go");
+        await p.waitForFunction(() => window.ms > 0);
+        const fr = p.frameLocator("iframe"),
+          frame = p
+            .frames()
+            .find((f) => f.url().startsWith("https://chat.test"));
+        const duration = await p.evaluate(() => window.ms);
+        const times = [];
+        for (const id of ["b", "a", "b"]) {
+          const elapsed = await frame.evaluate(async (id) => {
+            const t = performance.now();
+            document.querySelector('[data-chat="' + id + '"]').click();
+            while (
+              !document
+                .querySelector("#thread")
+                .innerText.includes("История " + id)
+            ) {
+              if (performance.now() - t > 3000) throw Error("History timeout");
+              await new Promise(requestAnimationFrame);
+            }
+            await new Promise(requestAnimationFrame);
+            return Math.round(performance.now() - t);
+          }, id);
+          times.push(elapsed);
+        }
+        console.log(mode, repeat ? "repeat" : "first", duration, times);
+        if (!repeat || mode !== "workspace=1" || process.argv[2]) continue;
+        await frame.evaluate(() => {
+          for (const id of ["b", "a"])
+            document.querySelector('[data-chat="' + id + '"]').click();
+        });
+        await wait(550);
+        assert.match(await fr.locator("#thread").innerText(), /История a/);
+        assert.doesNotMatch(
+          await fr.locator("#thread").innerText(),
+          /История b/,
+        );
+        assert.equal(
+          await fr.locator(".contact-link").getAttribute("href"),
+          "https://crm.test/contacts/detail/42",
+        );
+        await fr.locator("[data-act=info]").click();
+        await fr.locator("[data-act=media]").click();
+        await fr.locator(".visual .picture-open img[src]").first().waitFor();
+        assert.equal(await fr.locator(".visual h3").count(), 2);
+        await fr.locator(".visual .picture-open").first().click();
+        await fr.locator("#photo-surface img").waitFor();
+        assert.equal(
+          await fr
+            .locator("#photo-surface img")
+            .evaluate((img) => img.naturalWidth),
+          1350,
+        );
+        await fr.locator("#photo-close").click();
+        await fr.locator('[data-gallery="documents:0"]').click();
+        await fr.locator('[data-file="testpdf"]').click();
+        await fr.locator("#file-preview canvas").first().waitFor();
+        await fr.locator("#viewer-close").click();
+        await fr.locator("#modal [data-act=close]").click();
+        await fr.locator("[data-act=detailsclose]").click();
+        await frame.evaluate(() => {
+          window.plays = [];
+          const play = Audio.prototype.play;
+          Audio.prototype.play = function () {
+            window.plays.push(this.src);
+            return play.call(this);
+          };
+          for (const id of ["voice1", "voice2"]) {
+            c().messages.push({
+              id,
+              side: "in",
+              at: "2026-12-01T12:30:00Z",
+              file: {
+                id,
+                kind: "audio",
+                name: "Voice.wav",
+                mime: "audio/wav",
+                download: "/api/files/" + id,
+              },
+            });
+          }
+          render();
+        });
+        await fr.locator(".voice-play").first().click();
+        await frame.waitForFunction(() => window.plays.length === 2);
+        await wait(650);
+        assert.equal(await frame.evaluate(() => window.plays.length), 2);
+        await fr.locator(".voice-play").first().click();
+        await fr.locator(".voice-play").first().click();
+        await wait(650);
+        assert.equal(await frame.evaluate(() => window.plays.length), 3);
+        if (process.env.BECHAT_SHOTS)
+          await p.screenshot({
+            path: path.join(process.env.BECHAT_SHOTS, "chat.jpg"),
+          });
+        await fr.locator("[data-act=settings]").first().click();
+        await fr.locator(".provider-row .has-icon").first().waitFor();
+        await fr.locator("#modal").evaluate(el=>Promise.all(el.getAnimations().map(anim=>anim.finished)));
+        if (process.env.BECHAT_SHOTS)
+          await p.screenshot({
+            path: path.join(process.env.BECHAT_SHOTS, "settings.jpg"),
+          });
+        for (const section of ["themes", "polls", "setup", "exit", "sms"]) {
+          await fr.locator('[data-section="' + section + '"]').click();
+          assert.equal(await fr.locator("#modal[open]").count(), 1);
+          if (section === "themes") {
+            await fr.locator(".palette summary").nth(1).click();
+            await fr.locator("[data-choose-theme=summer]").click();
+            assert.equal(
+              await fr.locator("html").getAttribute("data-chat-theme"),
+              "summer",
+            );
+            await fr.locator("[data-choose-theme=undo]").click();
+            assert.equal(
+              await fr.locator("html").getAttribute("data-chat-theme"),
+              "dark",
+            );
+          }
+        }
+        assert.match(await fr.locator("#settings-content").innerText(), /Тест/);
+        await p.mouse.click(50, 70);
+        await fr.locator("#modal").waitFor({ state: "hidden" });
+        await fr.locator('[data-chat="b"]').click({ button: "right" });
+        await fr.locator("#row-unread").click();
+        assert.equal(await fr.locator(".unread-dot").count(), 1);
+        await fr.locator('[data-act="broadcast"]').click();
+        await fr.locator(".recipient input").nth(0).check();
+        await fr.locator(".recipient input").nth(1).check();
+        await fr.locator("#modal textarea").fill("Test");
+        await fr.locator("#modal [type=submit]").click();
+        await fr.locator("#retry-batch").click();
+        await fr.locator("#finish-batch").waitFor();
+        assert.equal(calls.length, 3);
+        assert.deepEqual(calls[1], calls[2]);
+        assert.notEqual(calls[0][0], calls[1][0]);
+        await fr.locator("#finish-batch").click();
+        console.log(
+          "Race, gallery, viewer, PDF, voice autoplay/pause, theme, settings, backdrop, contact, unread and retry passed",
+        );
+      }
+    assert.deepEqual(errors, []);
+  } finally {
+    await browser.close();
+  }
+})();

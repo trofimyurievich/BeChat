@@ -82,6 +82,13 @@ test("pairing, private messages, revocation and shared-account isolation", async
     });
     assert.ok(!events.find((e) => e.remoteId === "too-early"));
     child.send({ type: "ready", identity: "111", label: "My profile" });
+    if(channel==="Telegram"){
+      child.send({type:"typing",peer:"123",active:true});
+      assert.equal(events.at(-1).peer,a.pick(own.login,channel)+":123");
+      assert.equal(events.at(-1).typing,true);
+      child.send({type:"typing",peer:"123",active:false});
+      assert.equal(events.at(-1).active,false);
+    }
     child.send({
       type: "message",
       peer: "123",
@@ -131,6 +138,25 @@ test("pairing, private messages, revocation and shared-account isolation", async
   await a.connect({ login: corporateOwner }, { channel:"MAX" });
   processes.at(-1).send({ type:"ready", identity:"113", label:"Corporate" });
   const account = a.pick(corporateOwner, "MAX");
+  await a.connect(own,{channel:"MAX"});
+  const personal=processes.at(-1);
+  personal.send({type:"ready",identity:"114",label:"Personal"});
+  const second=a.pick(own.login,"MAX");
+  assert.equal((await a.profile(own.login,"MAX",second)).name,"Personal");
+  assert.equal((await a.profile(corporateOwner,"MAX",account)).name,"Corporate");
+  await assert.rejects(a.profile(own.login,"MAX",account));
+  t.mock.timers.enable({apis:["setTimeout"]});
+  personal.kill();
+  assert.equal(a.list(own.login).find(r=>r.channel==="MAX").status,"offline");
+  t.mock.timers.tick(2000);
+  const resumed=processes.at(-1);
+  assert.notEqual(resumed,personal);
+  resumed.send({type:"ready",identity:"114",label:"Personal"});
+  assert.equal(a.pick(own.login,"MAX"),second);
+  resumed.send({type:"revoked"});
+  t.mock.timers.tick(61000);
+  assert.equal(processes.at(-1),resumed);
+  assert.equal(a.pick(own.login,"MAX"),null);
   assert.equal(a.setCorporateMember(account, "21", true), true);
   assert.equal(a.setCorporateMember(account, "22", true), true);
   assert.equal(a.setCorporateMember(account, "21", true), false);

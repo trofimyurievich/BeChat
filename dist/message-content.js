@@ -90,6 +90,8 @@
     for (const match of text.matchAll(linkPattern)) {
       let name=match[0].replace(/[,.!?;:]+$/,"");
       while(name.endsWith(")") && name.split(")").length>name.split("(").length)name=name.slice(0,-1);
+      // Bare Cyrillic abbreviations ("доп.проф") are not web addresses.
+      if(!/^https?:\/\//i.test(name) && !/\.(?:[a-z]{2,63}|xn--[a-z0-9-]+|рф|рус|москва|онлайн|сайт|дети|бел|укр|қаз)(?=[:/?#]|$)/i.test(name))continue;
       const end=match.index+name.length, url=link(name);
       if(url && free(match.index,end)) signals.push({type:"link",start:match.index,end,url});
     }

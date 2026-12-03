@@ -2,8 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { dealReader, matchesDeal, recipientChoices } from "../server/deal-access.mjs";
 
+const field = (field_name, value) => ({ field_name, values: [{ value }] });
+
 test("a clicked phone uses only the identifiers of that contact and keeps CRM user context", async () => {
-  const field = (field_name, value) => ({ field_name, values: [{ value }] });
   const calls = [];
   const read = dealReader(async (type, id, uid, withRelations) => {
     calls.push({ type, id, uid, withRelations });
@@ -28,4 +29,24 @@ test("a clicked phone uses only the identifiers of that contact and keeps CRM us
   await assert.rejects(() => read({ uid: 21 }, "leads", "100", "+79999999999"), { http: 404 });
   assert.equal(calls[0].withRelations, "contacts");
   assert.equal(calls[3].uid, "22");
+});
+
+test("workspace overlaps bounded contact batches and never imports an unrelated contact",async()=>{
+  const {workspaceReader}=await import("../server/deal-access.mjs");
+  let concurrent=0,peak=0,calls=0;
+  const read=workspaceReader(async(type,uid,filter,ids)=>{
+    assert.equal(uid,"7");
+    if(type==="leads")return Array.from({length:241},(_,i)=>({id:i+1,responsible_user_id:7,_embedded:{contacts:[{id:i+500}]}}));
+    assert.ok(ids.length<=80);
+    calls++;peak=Math.max(peak,++concurrent);
+    await new Promise(resolve=>setImmediate(resolve));
+    concurrent--;
+    return ids.map(id=>({id,custom_fields_values:[field("Телефон","+79990000"+id)]}))
+      .concat({id:"9999",custom_fields_values:[field("Телефон","+79999999999")]});
+  });
+  const result=await read("7",["7"]);
+  assert.equal(result.size,241);
+  assert.equal(peak,3);
+  assert.equal(await read("7",["7"]),result);
+  assert.equal(calls,4);
 });

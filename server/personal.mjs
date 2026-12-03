@@ -33,7 +33,7 @@ export function createPersonal(db, onMessage, options = {}) {
   );
   const issues = new Map();
   const running = new Map(),
-    retries = new Map();
+    retries = new Map(), reconnectAttempts = new Map();
   db.exec(`CREATE TABLE IF NOT EXISTS direct_accounts(id TEXT PRIMARY KEY,owner TEXT NOT NULL,channel TEXT NOT NULL,external TEXT,label TEXT NOT NULL DEFAULT '',status TEXT NOT NULL,history INTEGER NOT NULL DEFAULT 0);
     CREATE UNIQUE INDEX IF NOT EXISTS direct_active_owner ON direct_accounts(owner,channel) WHERE status!='removed';
     CREATE UNIQUE INDEX IF NOT EXISTS direct_active_identity ON direct_accounts(channel,external) WHERE external IS NOT NULL AND status!='removed';`);
@@ -175,7 +175,7 @@ export function createPersonal(db, onMessage, options = {}) {
         if (event.error && p.op==="media") console.warn("MAX media lookup:",/^[a-zA-Z]{1,60}$/.test(event.error)?event.error:"Error");
         if (event.error)
           p.reject(
-            Object.assign(Error(p.op === "resolve" ? "Контакт не найден по этому номеру или поиск ограничен настройками профиля." : "Мессенджер отклонил операцию"), { http: 422 }),
+            Object.assign(Error(p.op === "media" ? "Мессенджер не предоставил файл. Попробуйте открыть его снова." : p.op === "resolve" ? "Контакт не найден по этому номеру или поиск ограничен настройками профиля." : "Мессенджер отклонил операцию"), { http: 422 }),
           );
         else p.resolve(event.value);
         return;
@@ -230,6 +230,7 @@ export function createPersonal(db, onMessage, options = {}) {
           return;
         }
         clearTimeout(expire);
+        reconnectAttempts.delete(a.id);
         live.online = true;
         live.prompt = null;
         live.vkState = null;
@@ -245,6 +246,10 @@ export function createPersonal(db, onMessage, options = {}) {
         const peer = String(event.peer || "");
         if (peer && peer.length <= 150) onMessage({receipt:true,channel:a.channel,accountId:a.id,owner:a.owner,
           peer:a.id+":"+peer,basis:event.basis,position:event.position,remoteId:String(event.remote||"").slice(0,220),status:event.status});
+      } else if (event.type === "typing" && live.online && a.channel==="Telegram") {
+        if (/^[1-9]\d{0,18}$/.test(event.peer)) onMessage({
+          typing:true, active:event.active===true, owner:a.owner, channel:a.channel, accountId:a.id, peer:a.id+":"+event.peer,
+        });
       } else if (event.type === "presence" && live.online && ["Telegram","MAX","WhatsApp","ВКонтакте"].includes(a.channel)) {
         const peer=String(event.peer||"");
         if (/^-?\d{1,24}(?:@lid)?$/.test(peer)) onMessage({
@@ -339,14 +344,17 @@ export function createPersonal(db, onMessage, options = {}) {
       if (current && live.error) issues.set(a.id, live.error);
       if (!current || live.closing) return;
       set(a.id, current.external ? "offline" : "failed");
-      if (current.external)
+      if (current.external) {
+        const attempt=reconnectAttempts.get(a.id)||0;
+        reconnectAttempts.set(a.id,attempt+1);
         retries.set(
           a.id,
           setTimeout(() => {
             const next = row(a.id);
             if (next && next.status === "offline") start(next);
-          }, 60000).unref(),
+          }, Math.min(60000,2000*2**Math.min(attempt,5))).unref(),
         );
+      }
     };
     child.once("error", stopped);
     child.once("close", stopped);
@@ -432,6 +440,7 @@ export function createPersonal(db, onMessage, options = {}) {
     db.prepare("UPDATE direct_accounts SET status='removed' WHERE id=?").run(
       id,
     );
+    reconnectAttempts.delete(id);
     clearTimeout(retries.get(id));
     retries.delete(id);
     const live = running.get(id);
@@ -544,8 +553,9 @@ export function createPersonal(db, onMessage, options = {}) {
     vkCallback,
     corporateMembers, assignCorporate, setCorporateMember, choices, permitsCorporate,
     hasPersonal(owner, id) { const account = row(id); return Boolean(account?.owner === owner && account.external); },
-    async profile(owner, channel) {
-      const account = owned(owner, channel);
+    async profile(owner, channel, accountId) {
+      const account = accountId ? row(accountId) : owned(owner, channel);
+      if(account?.owner!==owner || account.channel!==channel)fail(404,"Профиль недоступен");
       if (!account?.external || !running.get(account.id)?.online)
         fail(409, "Подключите этот профиль, чтобы открыть его данные");
       const value = await request(running.get(account.id), "own_profile", {}, 12000);

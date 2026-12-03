@@ -1,0 +1,63 @@
+name: Publish BeChat
+on:
+  push:
+    tags: ['v*.*.*']
+permissions:
+  contents: read
+jobs:
+  server:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Check version and run tests
+        run: |
+          test "v$(node -p 'require("./package.json").version')" = "$GITHUB_REF_NAME"
+          test "v$(node -p 'require("./widget/manifest.json").widget.version')" = "$GITHUB_REF_NAME"
+          npm test
+          python3 -B tests/test_personal_content.py
+      - name: Package server with the signed Android relay
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download sms-v1.2.2 --pattern BeChat-SMS.apk
+          echo "643f2f4c6f578eee177e7d02415a83954b86172b7e2af07d887d367bacceee3f  BeChat-SMS.apk" | sha256sum -c -
+          python3 scripts/release.py --apk BeChat-SMS.apk
+          cp BeChat-SMS.apk build/release/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: server
+          path: build/release/
+          if-no-files-found: error
+  iphone:
+    runs-on: macos-15-intel
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash ios/build.sh "$RUNNER_TEMP/iphone"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: iphone
+          path: ${{ runner.temp }}/iphone/BeChat.ipa
+          if-no-files-found: error
+  publish:
+    needs: [server, iphone]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+          path: release
+      - name: Publish verified archives
+        working-directory: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum *.zip *.apk *.ipa > SHA256SUMS.txt
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "BeChat ${GITHUB_REF_NAME#v}" --generate-notes \
+            *.zip *.apk *.ipa SHA256SUMS.txt

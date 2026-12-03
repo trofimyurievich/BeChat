@@ -113,10 +113,16 @@ export function workspaceReader(readCollection) {
       for (const record of page) if (crmId(record.id) && allowed.has(String(record.responsible_user_id))) leads.set(String(record.id),record);
     }
     const ids = [...new Set([...leads.values()].flatMap(contactIds))];
-    for (let start=0; start<ids.length; start+=80) {
-      const batch = new Set(ids.slice(start,start+80));
-      const page = await readCollection("contacts",uid,"id",[...batch]);
-      for (const item of page) if (batch.has(String(item.id))) contacts.set(String(item.id),item);
+    // Keep the CRM filter size and employee context, overlap at most three requests.
+    for (let offset=0; offset<ids.length; offset+=240) {
+      const batches=[];
+      for(let start=offset;start<Math.min(ids.length,offset+240);start+=80)
+        batches.push(ids.slice(start,start+80));
+      const pages=await Promise.all(batches.map(batch=>readCollection("contacts",uid,"id",batch)));
+      pages.forEach((page,i)=>{
+        const requested=new Set(batches[i]);
+        for(const item of page)if(requested.has(String(item.id)))contacts.set(String(item.id),item);
+      });
     }
     const byKey = new Map();
     const ordered = [...leads.values()].sort((a,b)=>(b.updated_at||0)-(a.updated_at||0));

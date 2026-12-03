@@ -1,4 +1,5 @@
 import { chatKeys, crmLinks, telegramName } from "./crm-links.mjs";
+import { organizationSms } from "./organization-sms.mjs";
 import { crmId, dealReader, workspaceReader, matchesDeal, phoneNumber, recipientChoices } from "./deal-access.mjs";
 import { restoreMaxChats } from "./max-reconnect.mjs";
 import { makeCard, cardPages, cardAnnouncement } from "./cards.mjs";
@@ -487,15 +488,23 @@ function requestPresence(row) {
   void accounts.watchPresence(meta.accountId,meta.remotePeer).catch(()=>presenceRequested.set(row.id,Date.now()+10000));
 }
 function updatePeerStates(rows) {
+  for(const [chat,until] of typingUntil)if(until<=Date.now())typingUntil.delete(chat);
   for (const [chat, expires] of presenceRequested) {
     if (expires <= Date.now()) presenceRequested.delete(chat);
   }
   for (const row of new Set(rows.filter(Boolean))) requestPresence(row);
 }
+const typingUntil=new Map();
 function ingest(v) {
-  if(v.presence) {
+  if(v.typing || v.presence) {
     const row=one("SELECT id FROM chats WHERE owner=? AND channel=? AND peer=? AND json_extract(meta,'$.accountId')=?",v.owner,v.channel,v.peer,v.accountId);
     if(!row)return;
+    if(v.typing) {
+      if(v.active)typingUntil.set(row.id,Date.now()+6000);
+      else if(!typingUntil.delete(row.id))return;
+      signal(row.id);
+      return;
+    }
     const before=presenceByChat.get(row.id);
     const timed=["online","offline"].includes(v.kind);
     const now=Math.floor(Date.now()/1000);
@@ -562,6 +571,7 @@ function ingest(v) {
       v.accountId ? { accountId: v.accountId, remotePeer: v.remotePeer } : {},
     ),
     meta = JSON.parse(row.meta);
+  if(!v.history && !v.outgoing)typingUntil.delete(row.id);
   const saved = one("SELECT * FROM messages WHERE id=? OR (chat=? AND remote=?) LIMIT 1",mid,row.id,v.remoteId);
   const target = v.reply?.remote && one("SELECT body FROM messages WHERE chat=? AND remote=?", row.id, v.reply.remote);
   const originalMessage = target && JSON.parse(target.body);
@@ -945,7 +955,11 @@ async function attachmentSource(f,row,res,range="") {
           if(!dest) break;
           target=new URL(dest,target);
         }
-        if(!upstream?.ok) {await upstream?.body?.cancel();bad(410,"MAX не предоставил вложение");}
+        if(!upstream?.ok) {
+          await upstream?.body?.cancel();
+          if(upstream?.status===429 || upstream?.status>=500)bad(503,"Хранилище MAX временно недоступно. Повторите открытие файла.");
+          bad(410,"MAX не предоставил вложение");
+        }
         const source=Readable.fromWeb(upstream.body);
       const size=Number(upstream.headers.get("content-length"));
       if(size>0 && !upstream.headers.get("content-encoding"))source.mediaLength=size;
@@ -1083,7 +1097,7 @@ async function route(req, res) {
     return json(res, { service: "BeChat", status: "live" });
   if (path === "/healthz" && method === "GET") {
     if (!one("SELECT 1 AS healthy")?.healthy) bad(503, "База недоступна");
-    return json(res, { service: "BeChat", version: "1.6.1", status: "ok" });
+    return json(res, { service: "BeChat", version: "1.6.5", status: "ok" });
   }
   if (path==="/internal/analytics" && method==="GET") {
     if(!equal(env.BECHAT_ANALYTICS_TOKEN, req.headers.authorization?.replace(/^Bearer /,"")))bad(404,"Страница недоступна");
@@ -1232,13 +1246,14 @@ async function route(req, res) {
         ${order} LIMIT 41 OFFSET ?`,
         u.login,chat.id,page*40);
       const more=rows.length>40;
+      const scope=new URLSearchParams(context ? {entity:context.type,entityId:context.id,...(context.phone?{phone:context.phone}:{})} : {}).toString();
       const items=rows.slice(0,40).flatMap(({message,body})=>{
         const m=JSON.parse(body);
         return (m.files?.length?m.files:m.file?[m.file]:[]).filter(file=>{
           const mime=file.mime||"";
           const category = /^(image|video)\//.test(mime)||/\.tgs$/i.test(file.name) ? "visual" : mime.startsWith("audio/") ? "voice" : "documents";
           return category===kind;
-        }).map(file=>({...file,message,at:m.at}));
+        }).map(file=>({...file,message,at:m.at,download:auth.fileLink(req,file.id)+(scope?"&"+scope:"")}));
       });
       return json(res,{items,more});
     }
@@ -1271,6 +1286,13 @@ async function route(req, res) {
       return json(res,contacts.filter(c=>c?.id).map(c=>({id:String(c.id),photos:
         many("SELECT DISTINCT c.channel,a.jpeg FROM crm_chat_links l JOIN chats c ON c.id=l.chat JOIN avatars a ON a.chat=c.id WHERE l.owner=? AND l.lead=? AND l.contact=? AND c.owner=?",u.login,String(lead),String(c.id),u.login)
         .map(r=>({channel:r.channel,src:"data:image/jpeg;base64,"+r.jpeg}))})));
+    }
+    if (path.startsWith("/api/sender-photo/") && method==="GET") {
+      const chat=await scopedChat(decodeURIComponent(path.slice("/api/sender-photo/".length)));
+      const {accountId}=JSON.parse(chat.meta);
+      if(!accountId)bad(404,"Нет аккаунта отправителя");
+      const {photo}=await accounts.profile(chat.owner,chat.channel,accountId);
+      return json(res,{accountId,photo:photo||""});
     }
     if (path.startsWith("/api/avatar/") && method==="GET") {
       const chat=await scopedChat(path.slice(12));
@@ -1408,10 +1430,13 @@ async function route(req, res) {
       const team = canReviewTeam(u);
       if (scope && !["mine","team"].includes(scope)) bad(400,"Неизвестный список диалогов.");
       if (scope === "team" && !team) bad(403,"Руководитель может выдать право «Контроль» для общего канала.");
-      const staff = scope || deal?.responsibleId ? await readStaff() : null;
+      const [staff,mine] = await Promise.all([
+        scope || deal?.responsibleId ? readStaff() : null,
+        scope==="mine" ? loadWorkspace(u.uid,[String(u.uid)]) : null,
+      ]);
       const group = staff?.find(person=>person.uid===String(u.uid) && person.eligible)?.group;
       const owners = scope === "team" ? (group ? staff.filter(person=>person.eligible && person.group===group && person.uid!==String(u.uid)).map(person=>person.uid) : []) : [String(u.uid)];
-      const workspace = scope ? await loadWorkspace(u.uid,owners) : null;
+      const workspace = mine || (scope ? await loadWorkspace(u.uid,owners) : null);
       const candidates = avatarIds ? many("SELECT * FROM chats WHERE id IN (SELECT value FROM json_each(?))",JSON.stringify(avatarIds)) :
         direct ? many("SELECT * FROM chats WHERE id=?",requested) : many("SELECT * FROM chats ORDER BY rowid DESC");
       const rows = candidates
@@ -1427,7 +1452,15 @@ async function route(req, res) {
           if (workspace ? !contextDeal : !canSee(u,r,deal)) return [];
           const sim = r.channel === "SMS" && m.smsRoute && smsService.devices.route(m.smsRoute);
           const identity = contextDeal && keys.find(key => contextDeal.keys.has(key));
-          return [{ r, contextDeal, matching, m: { ...m, ...(identity ? { name:contextDeal.keys.get(identity) || m.name } : {}),
+          const contacts = new Set(keys.filter(key=>contextDeal?.keys.has(key) && contextDeal.contactByKey?.has(key))
+            .map(key=>contextDeal.contactByKey.get(key)));
+          const contactId = contextDeal && !contextDeal.contactByKey
+            ? one("SELECT min(contact) AS id FROM crm_chat_links WHERE chat=? AND owner=? AND lead=? HAVING count(DISTINCT contact)=1",
+                r.id,u.login,contextDeal.id)?.id
+            : contacts.size===1 ? [...contacts][0] : null;
+          return [{ r, contextDeal, matching, m: { ...m,
+            ...(contextDeal ? {contactId} : {}),
+            ...(identity ? { name:contextDeal.keys.get(identity) || m.name } : {}),
             ...(sim ? { simId:sim.id, smsSender:sim.sender, smsOnline:smsService.devices.online(sim) } : {}),
             ...(contextDeal ? { currentDeal:contextDeal.id,currentDealName:contextDeal.name,
               responsibleName:staffName(contextDeal.responsibleId,staff) } : {}),
@@ -1448,6 +1481,7 @@ async function route(req, res) {
         recoverProviderHistory(selected);
       }
       const size = Math.max(100,Math.min(2000,Number.parseInt(url.searchParams.get("limit")) || 100));
+      const senderNames=new Map(many("SELECT id,label FROM direct_accounts WHERE status!='removed'").map(a=>[a.id,a.label]));
       const chats = rows.map(({ m, contextDeal, matching }) => {
         const limit = feedOnly && url.searchParams.get("timeline")==="1" ? 0 : feedOnly ? 6 : compact ? (activeId===m.id ? size : 1) : -1;
         const anchorId = compact && activeId===m.id ? trim(url.searchParams.get("around"),120) : "";
@@ -1464,8 +1498,10 @@ async function route(req, res) {
         const hasLater=after.length>40;
         return {
         ...m,
+        accountLabel: senderNames.get(m.accountId),
         linkedLeads:workspace ? matching.map(card=>card.id) : dealsByChat.get(m.id)||[],
         ...(workspace ? {linkedLeadNames:Object.fromEntries(matching.map(card=>[card.id,card.name]))} : {}),
+        ...(typingUntil.get(m.id)>Date.now()?{typingMs:typingUntil.get(m.id)-Date.now()}:{}),
         ...(presenceByChat.has(m.id)
           ? {presence:presenceByChat.get(m.id)} : {}),
         hasEarlier, hasLater,
@@ -1492,7 +1528,7 @@ async function route(req, res) {
       return json(res, {
         uiBuild, selected:activeId, revision:revision(u.login), chats, options, team,
         templates: many("SELECT * FROM templates ORDER BY title"),
-        sharedSms: smsService.overview(false),
+        sharedSms: organizationSms(smsService,u,grants),
         channels: [
           ...new Set([
             ...(personalAllowed(u) ? accounts.available(u.login) : []),
@@ -1787,7 +1823,7 @@ async function route(req, res) {
           crmOrigin: authSettings.crm,
           accountId:authSettings.tenant,
           serviceOrigin: authSettings.origin,
-          version: "1.6.1",
+          version: "1.6.5",
         }) +
         ";",
     );

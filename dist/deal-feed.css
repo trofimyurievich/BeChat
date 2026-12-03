@@ -12,6 +12,4 @@ body.deal-feed > :not(#deal-conversations,#modal,#toast) { display:none!importan
 #deal-conversations footer,.feed-choices { display:flex; gap:6px; flex-wrap:wrap; justify-content:flex-end; padding-top:5px; }
 #deal-conversations button { color:#d5e4ff; background:#182a4c; border:1px solid #3a5072; border-radius:5px; padding:5px 9px; cursor:pointer; }
 
-#bechat-auth-pending {display:none}
-body.bechat-auth-pending > :not(#bechat-auth-pending) {visibility:hidden}
-body.bechat-auth-pending > #bechat-auth-pending {display:grid!important;place-items:center;position:fixed;inset:0;margin:0;font:14px system-ui;color:var(--text);background:var(--bg);z-index:1000}
+body.bechat-auth-pending > :not(#bechat-loading) {visibility:hidden}

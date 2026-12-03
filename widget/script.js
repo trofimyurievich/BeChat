@@ -32,7 +32,7 @@ define(["jquery"], function ($) {
       WhatsApp: ["#75dda8", "M6 17 4 21l5-1a9 9 0 1 0-3-3Zm3-10 .9-.3 1.4 2.7-1 1c.7 1.9 1.8 3 3.8 3.7l1-1 2.7 1.4-.3.9c-.4 1.7-2 2-3.3 1.4-3.3-1.3-5.8-3.8-7-7.1C7 8.5 7.4 7.4 9 7Z"],
       MAX: ["#c2aaff", "M12 2.5c5.8 0 9.5 3.9 9.5 9.1 0 5.3-3.9 9.1-9.2 9.1-1.6 0-3.3-.4-4.6-1.2-1 .9-2.7 1.8-4 1.8-.8 0-.8-.7-.5-1.4.4-1.2.4-2.8.2-4.4a9.3 9.3 0 0 1-.9-3.9c0-5.2 3.8-9.1 9.5-9.1Zm.2 5c-2.8 0-4.7 1.8-4.7 4.5 0 1.5.4 2.8.2 3.8l1.5-.8c.9.9 2 1.3 3.1 1.3 2.7 0 4.6-1.9 4.6-4.5 0-2.5-2-4.3-4.7-4.3Z"],
       "ВКонтакте": ["#85b9ff", "M4 7h3c.2 4.4 2.1 6.3 3.6 6.7V7h2.8v3.8c1.5-.2 3-1.9 3.5-3.8h2.8c-.4 2.4-2.3 4.1-3.6 4.8 1.3.6 3.5 2.1 4.3 5.2h-3.1c-.6-1.9-2-3.4-3.9-3.6V17H13C7.4 17 4.2 13.2 4 7Z"],
-      SMS: ["#adc4ff", "M3 5h18v14H3zm2 2v1l7 5 7-5V7l-7 5z"],
+      SMS: ["#27bd54", "M12 2C-1 2-1 16 6 18l-2 4 6-3C25 21 26 2 12 2Z"],
     };
     const menuRequests = new Map(), menuGroups = new WeakMap();
     let menuSequence = 0;
@@ -45,6 +45,10 @@ define(["jquery"], function ($) {
 .bechat-caption .card-widgets__widget__caption__logo,.bechat-caption .card-widgets__widget__caption__logo_min {display:none!important}
 .bechat-caption .bechat-badge {display:inline-flex;align-items:center;gap:9px;pointer-events:none;font:600 13px/1.2 system-ui,sans-serif;color:inherit}
 .bechat-badge svg {width:25px;height:25px;flex:none}
+#bechat-panel .bechat-panel-close {color:white}
+#bechat-panel .bechat-panel-close:hover {color:#ff485d}
+#bechat-panel .bechat-panel-close:focus-visible {outline:2px solid white}
+@media(prefers-reduced-motion:no-preference){#bechat-panel .bechat-panel-close {transition:color .16s}}
 .bechat-phone-mark {width:18px;height:18px;display:inline-grid;place-items:center;flex:none;margin-right:6px;vertical-align:middle}
 .bechat-phone-mark svg {width:100%;height:100%;display:block}
 .bechat-channel {display:inline-flex;flex:none;width:17px;height:17px;vertical-align:middle}
@@ -93,7 +97,7 @@ define(["jquery"], function ($) {
       const actions = document.querySelectorAll('.card-cf-actions-tip .js-cf-actions-item[data-type="phone"][data-widget]');
       const visited = new Set();
       for (const action of actions) {
-        if (action.textContent.trim() !== "Написать через BeChat") continue;
+        if (!action.dataset.bechatPhone && action.textContent.trim() !== "Написать через BeChat") continue;
         const menu = action.closest(".card-cf-actions-tip");
         if (visited.has(menu)) continue;
         visited.add(menu);
@@ -122,9 +126,10 @@ define(["jquery"], function ($) {
           group.bechatKey = key;
           menuGroups.set(menu,group);
         }
-        if (action.nextElementSibling !== group) action.after(group);
+        const reopened=!group.isConnected || group.previousElementSibling!==action;
+        if (reopened) action.after(group);
         let request = menuRequests.get(key);
-        if (!request || (group.bechatRequest !== request && request.until < Date.now())) {
+        if (!request || ((reopened || group.bechatRequest !== request) && request.until < Date.now())) {
           request = startMenuRequest(key,phone);
         }
         sendMenuRequest(request);
@@ -153,7 +158,7 @@ define(["jquery"], function ($) {
       feed.contentWindow.postMessage({type:"bechat:menu:channels",phone:request.phone,requestId:request.id},new URL(feed.src).origin);
     }
     function paintPhoneMenu(group,request) {
-      if (group.bechatRequest===request && group.bechatResult===request.result && group.bechatFrame===request.frame) return;
+      if (group.childElementCount && group.bechatRequest===request && group.bechatResult===request.result && group.bechatFrame===request.frame) return;
       group.bechatRequest = request;
       group.bechatResult = request.result;
       group.bechatFrame = request.frame;
@@ -425,6 +430,20 @@ define(["jquery"], function ($) {
       }
       if (originFrame && message?.type==="bechat:sso:active" && String(message.uid)===currentUID()) {
         authorizedFrames.set(originFrame,String(message.uid));
+        const user=(window.AMOCRM||window.APP)?.constant("user");
+        if(originFrame!==feed && typeof user?.avatar==="string" && user.avatar){
+          const frame=originFrame, uid=String(user.id), dest=event.origin;
+          (async()=>{
+            const url=new URL(user.avatar,location.origin);
+            if(url.protocol!=="https:" || ![location.hostname,"st1.amocrm.ru","st2.amocrm.ru","st3.amocrm.ru"].includes(url.hostname))return;
+            const response=await fetch(url,{referrerPolicy:"no-referrer"});
+            if(!response.ok)return;
+            const blob=await response.blob();
+            if(blob.size>2000000 || !["image/jpeg","image/png","image/webp"].includes(blob.type))return;
+            if(frame.isConnected && currentUID()===uid && authorizedFrames.get(frame)===uid)
+              frame.contentWindow.postMessage({type:"bechat:employee-photo",uid,blob},dest);
+          })().catch(()=>{});
+        }
         if (originFrame === feed) dressPhoneMenu();
         return;
       }
@@ -742,8 +761,9 @@ define(["jquery"], function ($) {
       panel.setAttribute("aria-label","Переписка BeChat");
       panel.style.cssText="position:fixed;right:0;bottom:0;z-index:10000;display:grid;grid-template-columns:minmax(0,1fr) 36px;grid-template-rows:minmax(0,1fr);align-items:start;background:#0c1732;overflow:hidden;box-sizing:border-box;border-left:1px solid #65769a";
       const close=document.createElement("button");
-      close.type="button"; close.title="Закрыть переписку"; close.setAttribute("aria-label",close.title); close.textContent="×";
-      close.style.cssText="grid-column:2;grid-row:1;align-self:start;justify-self:end;margin-top:12px;width:32px;height:32px;border:0;border-radius:12px 0 0 12px;background:#26498c;color:white;cursor:pointer;font:24px/1 system-ui";
+      close.type="button"; close.title="Закрыть переписку"; close.setAttribute("aria-label",close.title); close.className="bechat-panel-close";
+      close.innerHTML='<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M6 18 18 6"/></svg>';
+      close.style.cssText="grid-column:2;grid-row:1;align-self:start;justify-self:end;margin-top:12px;width:32px;height:32px;border:0;border-radius:12px 0 0 12px;background:transparent;cursor:pointer;padding:0;display:grid;place-items:center";
       close.addEventListener("click",leave);
       const content=frame(!workspace,false,workspace)[0];
       if(settings){const url=new URL(content.src);url.searchParams.set("open","settings");content.src=url.href;}
@@ -836,7 +856,7 @@ define(["jquery"], function ($) {
         observer?.disconnect();
         const card=location.pathname.startsWith("/leads/detail/");
         observer=new MutationObserver(()=>{mountSidebar();if(card)mountFeed();});
-        observer.observe(document.body,{childList:true,subtree:true,...(card?{attributes:true,attributeFilter:["class","data-point"]}:{})});
+        observer.observe(document.body,{childList:true,subtree:true,...(card?{attributes:true,attributeFilter:["class","data-point","data-value"]}:{})});
         mountSidebar();
         if(card)mountFeed();
         return true;

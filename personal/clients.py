@@ -115,7 +115,7 @@ class Telegram(Runtime):
     async def start(self):
         from telethon import TelegramClient, events
         from telethon.errors import SessionPasswordNeededError
-        from telethon.tl.types import User, UpdateUserStatus
+        from telethon.tl.types import User, UpdateUserStatus, UpdateUserTyping, SendMessageTypingAction
         c = self.client = TelegramClient(str(self.dir / "telegram"), int(os.environ["TG_API_ID"]),
               os.environ["TG_API_HASH"], device_model="BeChat", system_version="Server", app_version="1.1.0",
               catch_up=True)
@@ -157,6 +157,10 @@ class Telegram(Runtime):
                     m.date,historical,file,reply={"remote":str(reply_to)} if reply_to else None,
                     formats=telegram_formats(m),content=cards)
         self.process_message=process
+        @c.on(events.Raw(UpdateUserTyping))
+        async def typing_changed(update):
+            emit("typing", peer=str(update.user_id), active=isinstance(update.action, SendMessageTypingAction))
+
         @c.on(events.Raw(UpdateUserStatus))
         async def status_changed(update):
             if update.user_id in self.profiles:
@@ -504,7 +508,7 @@ class Max(Runtime):
             return (await self.client.get_file_by_id(chat_id,remote,item.file_id)).url
         if getattr(item,"video_id",None) is not None:
             return (await self.client.get_video_by_id(chat_id,remote,item.video_id)).url
-        return getattr(item,"base_url",None) or getattr(item,"url",None)
+        return getattr(item,"base_raw_url",None) or getattr(item,"url",None) or getattr(item,"base_url",None)
 
     async def contact(self, user, refresh=False):
         me = self.client.me.contact.id

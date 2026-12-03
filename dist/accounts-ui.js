@@ -66,26 +66,51 @@ function actionRow(name, label, detail, ico = "chat") {
   );
 }
 function settingsNav() {
-  return modalBtn("settings", "settings", "К настройкам");
+  return modalBtn("settings", "back", "Назад");
 }
-async function openPersonalAccounts() {
-  const rows = await api("accounts");
-  modal(
-    "Мои аккаунты",
-    rows
-      .map((a) =>
-        actionRow(
-          "account:" + a.channel,
-          a.channel,
-          a.id
-            ? (a.label || messengerTypes[a.channel]) + " · " + a.description
-            : messengerTypes[a.channel],
-          chIcon(a.channel),
-        ),
-      )
-      .join("") + actionRow("profiles", "Мои профили", "Фото и данные подключённых мессенджеров", "chat") + settingsNav(),
-  );
+const settingsSections=[
+  ["accounts","user","Настройки аккаунта","Подключение аккаунтов","Подключите мессенджеры к своему аккаунту."],
+  ["themes","image","Темы оформления","Темы оформления","Внешний вид интерфейса"],
+  ["polls","poll","Мои опросы","Мои опросы","Ответы и результаты за последние три дня"],
+  ["sms","chat","SMS организации","SMS организации","Статус подключения"],
+  ["setup","file","Данные для настройки","Данные для настройки","Идентификаторы amoCRM"],
+  ["exit","lock","Выйти","Выйти из аккаунта?","Для повторного входа потребуется авторизация в amoCRM."],
+];
+function smsSummary(sms) {
+  if(!sms?.connected)return "Ожидает подключения учредителем";
+  const numbers=(sms.senders||[]).map(sim=>sim.name+" · "+(sim.online?"На связи":"Не в сети"));
+  if(sms.sender)numbers.unshift(sms.sender);
+  return numbers.join(", ") || "Подключено · нет права отправки";
 }
+async function showSettings(section){
+  clearTimeout(pollRefreshTimer);
+  ++pairingVersion;
+  clearTimeout(pairingTimer);
+  const index=settingsSections.findIndex(row=>row[0]===section);
+  const [,symbol,,title,subtitle]=settingsSections[index];
+  const nav=settingsSections.map(([key,ico,label])=>
+    `<button type="button" data-section="${key}" aria-current="${key===section}">${icon(ico)}${label}</button>`).join("");
+  modal("Настройки",`<nav class="settings-nav" aria-label="Разделы настроек"><small>Разделы</small>${nav}
+    <footer><button type="button" data-setting="profiles" aria-label="Мои профили" title="Мои профили">${profile.avatar?`<img alt="" src="${esc(profile.avatar)}">`:icon("user")}<span>${esc(profile.name)}<small>${esc(profile.role)}</small></span></button></footer></nav>
+    <section class="settings-page" data-page="${index+1}"><h3>${icon(symbol)}${title}</h3><p>${subtitle}</p>
+    <div id="settings-content" aria-live="polite">Загрузка…</div></section>`,"settings");
+  const panel=$("#settings-content");
+  if(section!=="accounts")$("#modal [aria-current=true]").focus({preventScroll:true});
+  if(section==="polls")return showMyPolls(panel);
+  if(section==="themes")panel.innerHTML=themeOptions();
+  if(section==="setup")panel.innerHTML=`<p>ID аккаунта: ${esc(window.BECHAT_CONFIG?.accountId||"—")}</p><p>Мой ID в amoCRM: ${esc(profile.crmUserId)}</p>`;
+  if(section==="sms")panel.innerHTML=`<p class="modalrow">${esc(smsSummary(state.sharedSms))}</p>`+
+    (isFounder()?modalBtn("sms-settings","settings","Управление SMS"):"");
+  if(section==="exit")panel.innerHTML=modalBtn("logout","lock","Выйти из BeChat");
+  if(section!=="accounts")return;
+  try {
+    const rows=await api("accounts");
+    if(!panel.isConnected || activeModal!=="settings")return;
+    panel.innerHTML=rows.map(row=>`<button type="button" class="provider-row" data-setting="account:${esc(row.channel)}">
+      ${channelBadge(row.channel)}<b>${esc(row.channel)}</b><span>${icon(row.ready?"check":"external")}${row.ready?"Подключен":row.id?"Настроить":"Подключить"}</span></button>`).join("");
+  } catch(error) {if(panel.isConnected)panel.textContent=error.message;}
+}
+function openPersonalAccounts(){return showSettings("accounts");}
 let profileRequest = 0;
 async function openMessengerProfiles(channel = "") {
   const run = ++profileRequest;
@@ -94,7 +119,7 @@ async function openMessengerProfiles(channel = "") {
   const selected = rows.find(row => row.channel === channel) || rows.find(row => row.ready) || rows[0];
   const controls = '<nav class="profile-channel-nav" aria-label="Мессенджеры">' + rows.map(row =>
     '<button type="button" class="actionlink" data-setting="profile:'+esc(row.channel)+'" aria-pressed="'+(row.channel === selected.channel)+'">'+
-    icon(chIcon(row.channel))+" "+esc(row.channel)+'</button>').join("")+"</nav>";
+    channelBadge(row.channel)+" "+esc(row.channel)+'</button>').join("")+"</nav>";
   const draw = (body) => modal("Мой профиль", controls+'<section class="messenger-profile">'+body+'</section>'+settingsNav(),"messenger-profile");
   const state = accountsLabel => '<div class="profile-banner"><strong>'+esc(selected.channel)+'</strong><p role="status">'+esc(accountsLabel)+'</p></div>';
   if (!selected.ready) return draw(state(selected.description) + actionRow("account:"+selected.channel, "Открыть подключение", "", chIcon(selected.channel)));
@@ -152,15 +177,15 @@ async function openAccount(channel, update = false) {
     return;
   const back = actionRow(
     "accounts",
-    "Мои мессенджеры",
-    "Все подключения",
-    "network",
+    "Назад",
+    "Настройки аккаунта",
+    "back",
   );
   const disconnect =
     a.id && editable()
       ? actionRow(
           "disconnect:" + channel,
-          a.ready ? "Отключить аккаунт" : "Отменить подключение",
+          a.ready || a.status==="offline" ? "Отключить аккаунт" : "Отменить подключение",
           "Завершить сеанс BeChat",
           "close",
         )
@@ -180,11 +205,9 @@ async function openAccount(channel, update = false) {
       "</b><small>Подключён</small></div>";
   else if (a.requirement)
     body = '<p class="pair-notice">' + esc(a.requirement) + "</p>";
-  else if (
-    a.status === "new" ||
-    a.status === "failed" ||
-    a.status === "offline"
-  ) {
+  else if(a.status==="offline")
+    body='<p role="status" class="pair-notice">Восстанавливаем связь. Данные входа сохранены.</p>';
+  else if (a.status==="new" || a.status==="failed") {
     body =
       (a.status === "new"
         ? ""
@@ -268,7 +291,7 @@ async function openAccount(channel, update = false) {
     render();
     return;
   }
-  if (["starting", "qr", "oauth", "code", "password", "confirming"].includes(a.status)) poll();
+  if (["offline", "starting", "qr", "oauth", "code", "password", "confirming"].includes(a.status)) poll();
 }
 document.addEventListener("click", (e) => {
   const b = e.target.closest("[data-setting]");
@@ -280,7 +303,7 @@ document.addEventListener("click", (e) => {
       clearTimeout(pairingTimer);
       return openPersonalAccounts();
     }
-    if (op === "my-polls") return showMyPolls();
+    if (op === "my-polls") return showSettings("polls");
     if (op === "profiles" || op === "profile") return openMessengerProfiles(channel);
     if (op === "account") return openAccount(channel);
     if (op === "disconnect") {

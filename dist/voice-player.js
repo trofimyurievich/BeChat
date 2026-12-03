@@ -8,7 +8,7 @@ const BeChatVoice = (() => {
   const blobs=new Map(), waves=new Map(), texts=new Map(), visible=new Set(), loads=new Map();
   let audio=null, playingId="", owner="", generation=0, analysing=0, listened=new Set();
   const cardNodes=id=>[...document.querySelectorAll(".voice-player")].filter(el=>el.dataset.voice===id);
-  const fileFor=id=>c()?.messages.flatMap(messageFiles).find(f=>f.id===id);
+  const fileFor=id=>c()?.messages.flatMap(messageFiles).find(f=>f.id===id) || galleryFiles.get(id);
   function markup(f,incoming) {
     const progress='<svg viewBox="0 0 200 30" preserveAspectRatio="none" aria-hidden="true"><path/></svg>';
     return '<div class="voice-player" data-voice="'+esc(f.id)+'" data-incoming="'+Boolean(incoming)+'">'+
@@ -51,7 +51,9 @@ const BeChatVoice = (() => {
     if(listened.size>500)listened.delete(listened.values().next().value);
     try{localStorage.setItem("bechat-listened:"+owner,JSON.stringify([...listened]));}catch{}
   }
+  let playback=0;
   function stop() {
+    ++playback;
     if(!audio)return;
     const old=playingId, player=audio;
     playingId="";audio=null;player.pause();
@@ -118,10 +120,10 @@ const BeChatVoice = (() => {
     for(const el of document.querySelectorAll(".voice-player")){paint(el);observer.observe(el);}
   }
   async function playerFor(id) {
-    if(playingId===id && audio)return audio;
+    if(playingId===id && audio){++playback;return audio;}
     const file=fileFor(id);
-    if(!file?.download)throw Error("Откройте запись ещё раз");
-    const epoch=generation, chat=active;
+    if(!file)throw Error("Откройте запись ещё раз");
+    const epoch=generation, chat=active, request=++playback;
     let source=blobs.get(id);
     if(!source){
       source=attachmentBlob(file).catch(error=>{blobs.delete(id);throw error;});
@@ -129,7 +131,7 @@ const BeChatVoice = (() => {
       if(blobs.size>4)blobs.delete(blobs.keys().next().value);
     }
     const blob=await source;
-    if(epoch!==generation || chat!==active)return null;
+    if(epoch!==generation || chat!==active || request!==playback)return null;
     if(playingId===id && audio)return audio;
     stop();
     const player=new Audio(URL.createObjectURL(blob));
@@ -138,7 +140,16 @@ const BeChatVoice = (() => {
     for(const name of ["loadedmetadata","timeupdate","play","pause","ended","durationchange"])player.addEventListener(name,()=>{
       if(audio!==player)return;
       if(name==="timeupdate" && player.currentTime>0.2)remember(id);
-      if(name==="ended")remember(id);
+      if(name==="ended"){
+        remember(id);
+        const queue=c()?.messages.flatMap(messageFiles).filter(isVoice)||[];
+        const index=queue.findIndex(file=>file.id===id);
+        const next=index>=0 && queue[index+1];
+        if(next)guarded(async()=>{
+          const following=await playerFor(next.id);
+          if(following && audio===following)await following.play();
+        });
+      }
       update(id);
     });
     player.addEventListener("error",()=>{if(audio===player){stop();toast("Не удалось воспроизвести голосовое");}});
