@@ -19,7 +19,16 @@ final class WorkspaceController: UIViewController, WKNavigationDelegate, WKScrip
     private lazy var scratch = FileManager.default.temporaryDirectory.appendingPathComponent("BeChat-attachments", isDirectory: true)
     override func viewDidLoad() {
         super.viewDidLoad()
-        title = "BeChat"; view.backgroundColor = night
+        title = "BeChat"
+        view.backgroundColor = night
+        let appearance = UINavigationBarAppearance()
+        appearance.configureWithOpaqueBackground()
+        appearance.backgroundColor = night
+        appearance.titleTextAttributes = [.foregroundColor: UIColor.white]
+        navigationItem.standardAppearance = appearance
+        navigationItem.scrollEdgeAppearance = appearance
+        navigationItem.compactAppearance = appearance
+        navigationController?.navigationBar.tintColor = accent
         navigationItem.rightBarButtonItem = UIBarButtonItem(image: UIImage(systemName:"gearshape"), style:.plain, target:self, action:#selector(changeServer))
         navigationItem.rightBarButtonItem?.accessibilityLabel = "Адрес сервера"
         let configuration = WKWebViewConfiguration()
