@@ -1,0 +1,51 @@
+
+> bechat@1.6.8 test:browser
+> node tests/browser-smoke.cjs && node tests/browser-composer.cjs && node tests/browser-widget.cjs && node tests/browser-session.cjs && node tests/mobile-navigation.cjs
+
+entity=leads&entityId=1 first 1515 [ 474, 26, 24 ]
+entity=leads&entityId=1 repeat 1394 [ 474, 26, 26 ]
+workspace=1 first 1402 [ 476, 24, 25 ]
+workspace=1 repeat 1402 [ 468, 23, 26 ]
+Race, gallery, viewer, PDF, voice autoplay/pause, theme, settings, backdrop, contact, unread and retry passed
+Switch counts 10/35/60 after GC [
+  { Documents: 4, JSEventListeners: 122, Nodes: 806 },
+  { Documents: 4, JSEventListeners: 122, Nodes: 806 },
+  { Documents: 4, JSEventListeners: 122, Nodes: 806 }
+]
+Composer, notes, replies, recipient change, lost ACK, refresh failure, send-to-clear ms [
+  9,  9, 13,  8, 9,
+  9, 10, 10, 10, 9,
+  8,  9
+]
+widget widget controls, phone, two accounts, sidebar, settings, focus, cleanup passed
+desktop session recovery, named dialogs, inline errors, feedback retry and cleanup OK
+mobile session recovery, named dialogs, inline errors, feedback retry and cleanup OK
+Browser chrome 158.0.8127.37
+portrait 320 568 manager OK
+portrait 390 844 manager OK
+portrait 412 915 manager OK
+portrait 320 568 observer OK
+portrait 390 844 observer OK
+portrait 412 915 observer OK
+workspace mine 844 390 OK
+workspace mine 740 320 OK
+workspace mine 667 375 OK
+workspace mine 641 360 OK
+workspace mine 640 360 OK
+workspace mine 568 320 OK
+workspace mine 915 412 OK
+workspace mine 1024 600 OK
+workspace team 844 390 OK
+workspace team 740 320 OK
+workspace team 667 375 OK
+workspace team 641 360 OK
+workspace team 640 360 OK
+workspace team 568 320 OK
+workspace team 915 412 OK
+workspace team 1024 600 OK
+desktop 1280 820 OK
+desktop 1024 656 OK
+desktop 853 547 OK
+desktop 640 410 OK
+touch hold, swipe, safe area, draft, theme OK
+widget-public widget controls, phone, two accounts, sidebar, settings, focus, cleanup passed

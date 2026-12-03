@@ -1,0 +1,7 @@
+package: name='ru.onbequick.bechat.sms' versionCode='5' versionName='1.2.2' platformBuildVersionName='16' platformBuildVersionCode='36' compileSdkVersion='36' compileSdkVersionCodename='16'
+Status: ok
+    topResumedActivity=ActivityRecord{ru.onbequick.bechat.sms/.MainActivity t8}
+Status: ok
+    topResumedActivity=ActivityRecord{ru.onbequick.bechat.sms/.MainActivity t9}
+Status: ok
+    topResumedActivity=ActivityRecord{ru.onbequick.bechat.sms/.MainActivity t6}

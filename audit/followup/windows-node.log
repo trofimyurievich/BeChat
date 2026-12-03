@@ -1,0 +1,55 @@
+✔ configuration rejects overlapping privileged roles (1.8044ms)
+✔ real HTTP server authenticates CRM employees in widget, web and iOS and isolates SMS configuration (1143.414ms)
+✔ broadcast journal survives a lost response, process death and a second client (1434.441ms)
+✔ polls accept same-site cookieless submissions, count one choice and expire after 72 hours (15.1013ms)
+✔ paired SIM, access and actual handset availability are distinct (2.458ms)
+✔ a lost response retries only the unconfirmed ID and overlapping clicks do not dispatch (25.2174ms)
+✔ link CRM cards by the exact messenger identity and release stale or ambiguous matches (23.0516ms)
+✔ a clicked phone uses only the identifiers of that contact and keeps CRM user context (6.7168ms)
+✔ workspace overlaps bounded contact batches and never imports an unrelated contact (13.0912ms)
+✔ feedback without a delivery channel stays unavailable (682.4602ms)
+✔ feedback retries acknowledge the same submission without forwarding twice (354.824ms)
+✔ reconnecting the same MAX profile merges duplicate peers and keeps history isolated (8.438ms)
+✔ dates, Russian relatives and links are classified in chat text (24.4763ms)
+✔ provider format support, UTF-16 offsets and in-place draft edits preserve selected text (3.554ms)
+✔ Russian abbreviations do not create visit actions (6.304ms)
+✔ pairing, private messages, revocation and shared-account isolation (45.0901ms)
+✔ Telegram keeps the largest photo, voice label, caption and UTF-16 formatting on upload (39.7496ms)
+✔ WhatsApp events remain scoped to the selected phone and retain receipt and file IDs (0.4037ms)
+✔ WhatsApp only submits a document after a confirmed media upload (2.1964ms)
+✔ read positions survive late history and are scoped to the personal account (2.7353ms)
+✔ late WhatsApp failure cannot reverse a confirmed delivery or read (577.4528ms)
+✔ readiness detects missing data table and exhausted disk while process stays live (811.6284ms)
+✔ cold backup, interrupted send, upgrade, fresh restore and rollback preserve history, key and queues (1096.4953ms)
+ℹ 1.6.7 → 1.6.8 upgrade 144 ms
+ℹ 1.6.7 → 1.6.8 restore 170 ms
+ℹ 1.6.7 → 1.6.7 rollback 167 ms
+✔ amoCRM retry survives a restart, and successful acknowledgement drains the real queue (10336.9064ms)
+✔ local operator sees degraded queues, provider, failed delivery and missing workbook without message contents (440.3438ms)
+✔ workbook diagnostics uses a CSV probe and rejects incorrect converter output (366.2009ms)
+✔ CRM timer survives SQLite writer contention and resumes after unlock (194.4295ms)
+✔ poll expiry timer survives SQLite writer contention and resumes after unlock (189.4333ms)
+✔ session expiry timer survives SQLite writer contention and resumes after unlock (193.1159ms)
+✔ setup mode remains live but never signals readiness (94.1094ms)
+✔ SQLite capacity exhaustion rolls back a partial write, existing history survives restart (320.9102ms)
+✔ Android SMS is SIM-scoped, deduplicated and read-only for a supervisor with CRM access (795.7594ms)
+✔ a missing handset report does not block the next message and both can be retried (10.2936ms)
+✔ SIM labels survive pairing and retry (3.5009ms)
+✔ only the first successful receipt imports a message (4.0827ms)
+✔ late success after definitive failure does not import a message (2.736ms)
+✔ expired handoff is never reissued and still accepts a late receipt (3.6014ms)
+✔ STOP in a known chat takes effect even behind a backlog during CRM outage (5.1611ms)
+✔ STOP before first pickup cancels the queue without handing off (2.7367ms)
+✔ delivery first, then late and repeated reports preserve the final state (3.3925ms)
+✔ a delayed CRM lookup cannot release a job that expired during sync (2.836ms)
+✔ permission loss stops issuing jobs and returning the SIM resumes the same queue (7.3135ms)
+✔ disconnect during CRM verification cannot relink a SIM or issue another job (2.9036ms)
+✔ losing the pairing response does not create a duplicate when the phone retries (1.9981ms)
+ℹ tests 44
+ℹ suites 0
+ℹ pass 44
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 14331.3501
