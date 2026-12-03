@@ -13,7 +13,8 @@ const { chromium } = require("playwright");
       });
       page.setDefaultTimeout(5000);
       const token="t".repeat(43), requests=[], errors=[];
-      let stateStatus=503;
+      let stateStatus=503, feedbackStatus=200, feedbackPosts=[], loseFeedback=false, pollStarted;
+      const changes=new Promise(resolve=>{pollStarted=resolve;});
       page.on("pageerror",error=>errors.push(error.message));
       await page.addInitScript(token=>sessionStorage.setItem("bechat-session-v2",token),token);
       await page.route("**/*",route=>{
@@ -29,7 +30,16 @@ const { chromium } = require("playwright");
             ],
           }],profile:{name:"QA",role:"Менеджер",crmUserId:"1"},options:[],templates:[],channels:[]}});
         }
-        if(pathname==="/api/changes")return;
+        if(pathname==="/api/changes"){pollStarted(route);return;}
+        if(pathname==="/api/feedback"){
+          if(route.request().method()==="POST"){
+            feedbackPosts.push(route.request().postDataJSON());
+            if(loseFeedback){loseFeedback=false;return route.abort();}
+            return route.fulfill({json:{ok:true}});
+          }
+          if(feedbackStatus===503)return route.fulfill({status:503,json:{error:"Тестовый сбой истории"}});
+          return route.fulfill({json:{items:[{kind:"bug",body:"Предыдущий отчёт сотрудника",at:Date.now(),delivered:false}]}});
+        }
         if(pathname==="/api/chats/qa" && route.request().method()==="PATCH")
           return route.fulfill({status:503,json:{error:"Диалог временно недоступен"}});
         if(pathname==="/config.js")return route.fulfill({contentType:"application/javascript",body:'window.BECHAT_CONFIG={crmOrigin:"https://crm.test"}'});
@@ -56,12 +66,38 @@ const { chromium } = require("playwright");
       assert.equal(await actions.isVisible(),true);
       await page.keyboard.press("Escape");
       await actions.waitFor({state:"hidden"});
+      if (mobile) await page.locator(".mobileback").tap();
+      feedbackStatus=503;
+      await choose(page.locator(".feedback-entry"));
+      const retryFeedback=page.getByRole("button",{name:"Загрузить историю снова"});
+      await retryFeedback.waitFor();
+      feedbackStatus=200;
+      await choose(retryFeedback);
+      const oldReport=page.getByText("Предыдущий отчёт сотрудника",{exact:true});
+      await oldReport.waitFor();
+      await choose(page.getByRole("button",{name:"Сообщить об ошибке",exact:true}));
+      await page.locator('#composer textarea[name="body"]').fill("Проверка повтора");
+      loseFeedback=true;
+      await choose(page.getByRole("button",{name:"Отправить",exact:true}));
+      await page.waitForFunction(()=>!busy);
+      await choose(page.getByRole("button",{name:"Отправить",exact:true}));
+      await page.waitForFunction(()=>!busy);
+      assert.equal(feedbackPosts.length,2);
+      assert.equal(feedbackPosts[1].id,feedbackPosts[0].id);
+      const pending=await Promise.race([changes,new Promise((_,reject)=>{
+        const timeout=setTimeout(()=>reject(new Error("No background poll")),5000);
+        timeout.unref();
+      })]);
+      await pending.fulfill({status:401,body:"Session expired",contentType:"text/plain"});
+      await page.getByRole("button",{name:"Войти через amoCRM"}).waitFor();
+      assert.equal(await oldReport.count(),0,"Expired account history remains mounted");
+      assert.equal(await page.locator("#composer textarea").count(),0);
       stateStatus=401;
       await page.reload();
       await page.getByRole("dialog",{name:"Вход в BeChat"}).getByRole("button",{name:"Войти через amoCRM"}).waitFor();
       assert.equal(await page.evaluate(()=>sessionStorage.getItem("bechat-session-v2")),null);
       assert.deepEqual(errors,[]);
-      console.log(mobile?"mobile":"desktop","session retry on 503, renewed data and fresh login on 401 OK");
+      console.log(mobile?"mobile":"desktop","session recovery, named dialogs, inline errors, feedback retry and cleanup OK");
       await page.close();
     }
   } finally {await browser.close();}

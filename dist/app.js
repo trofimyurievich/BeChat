@@ -321,7 +321,7 @@ async function api(path, method = "GET", data, chat) {
   const res = await fetch(scopedPath("/api/" + path,chat), {
     method,
     ...(method==="POST" && path.endsWith("/messages") ? {signal:AbortSignal.timeout(120000)} :
-      path.startsWith("broadcasts") || path.startsWith("state?") || path==="deal-channels" || path==="deal-open"
+      path==="feedback" || path.startsWith("broadcasts") || path.startsWith("state?") || path==="deal-channels" || path==="deal-open"
         ? {signal:AbortSignal.timeout(30000)} : {}),
     headers: {
       "Content-Type": "application/json",
@@ -1336,7 +1336,7 @@ async function send() {
     if ($("#draft")) $("#draft").contentEditable = "plaintext-only";
   }
 }
-let feedbackOpen=false, feedbackSequence=0;
+let feedbackOpen=false, feedbackSequence=0, feedbackAttempt=null;
 async function showFeedback(kind="") {
   feedbackOpen=true;
   clearTimeout(presenceTimer);
@@ -1354,15 +1354,28 @@ async function showFeedback(kind="") {
   const el=$("#thread");
   paintThread(el,"feedback",'<p class="quickempty">Загружаем историю…</p>');
   $("#composer").innerHTML="";
-  const {items}=await api("feedback");
+  let overview;
+  try {
+    overview=await api("feedback");
+  } catch {
+    if (!feedbackOpen || sequence!==feedbackSequence) return;
+    paintThread(el,"feedback",'<p class="quickempty" role="status">Не удалось загрузить историю обращений.</p>');
+    $("#composer").innerHTML='<div class="feedback-composer">'+
+      modalBtn("feedback-retry","down","Загрузить историю снова")+'</div>';
+    $("#composer [data-act=feedback-retry]").onclick=()=>guarded(()=>showFeedback(kind));
+    return;
+  }
   if(!feedbackOpen || sequence!==feedbackSequence)return;
+  const {items, available}=overview;
   const history=items.map(item=>'<div class="feedback-out"><span>'+esc(item.body)+'</span><small>'+
-    (item.kind==="bug"?"Ошибка":"Идея")+' · '+esc(time(item.at))+' · '+(item.delivered?"Доставлено":"В очереди")+
+    (item.kind==="bug"?"Ошибка":"Идея")+' · '+esc(time(item.at))+' · '+(item.delivered?"Доставлено":available===false?"Ожидает подключения канала":"В очереди")+
     (item.leadName?' · '+esc(item.leadName):"")+'</small></div>').join("");
   const actions='<div class="feedback-actions">'+modalBtn("feedback-bug","chat","Сообщить об ошибке")+modalBtn("feedback-idea","plus","Предложить идею")+'</div>';
   const composer=kind?form("feedback-"+kind,'<label class="formfield"><span>'+(kind==="bug"?"Что произошло?":"Что можно улучшить?")+'</span><textarea name="body" required maxlength="2200" rows="2" placeholder="Напишите сообщение…"></textarea></label>','Отправить'):"";
-  paintThread(el,"feedback",'<div class="feedback-dialog"><div class="feedback-in">Привет! Выберите, что хотите отправить команде BeChat.</div>'+history+'</div>');
-  $("#composer").innerHTML='<div class="feedback-composer">'+actions+composer+'</div>';
+  const intro=available===false ? "Отправка обращений временно недоступна." :
+    "Выберите, что хотите отправить команде BeChat.";
+  paintThread(el,"feedback",'<div class="feedback-dialog"><div class="feedback-in">'+intro+'</div>'+history+'</div>');
+  $("#composer").innerHTML=available===false ? "" : '<div class="feedback-composer">'+actions+composer+'</div>';
   el.scrollTop=el.scrollHeight;
 }
 async function handle(act) {
@@ -1688,8 +1701,15 @@ async function submit(action, fd) {
   if(action==="feedback-bug"||action==="feedback-idea"){
     const body=get("body");
     if(!body)throw Error("Напишите сообщение");
-    await api("feedback","POST",{id:sid(),kind:action.slice(9),body});
-    return showFeedback();
+    const kind=action.slice(9);
+    const scope=scopedPath("/api/feedback"), session=token;
+    if (feedbackAttempt?.kind!==kind || feedbackAttempt.body!==body || feedbackAttempt.scope!==scope)
+      feedbackAttempt={id:sid(),kind,body,scope};
+    const attempt=feedbackAttempt;
+    await api("feedback","POST",{id:attempt.id,kind,body});
+    if (session!==token) return;
+    if (feedbackAttempt===attempt) feedbackAttempt=null;
+    if (feedbackOpen) return showFeedback();
   }
   if (!editable()) throw Error("Требуются права менеджера");
   if (action === "new") {
