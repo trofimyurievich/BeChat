@@ -285,6 +285,10 @@ function avatar(x, badge = false) {
   return `<span class="avatar contact-avatar" data-channel="${esc(x.channel)}" data-photo-version="${esc(x.avatarVersion||"")}">${channelBadge(x.channel)}${x.avatarVersion ? '<img hidden alt="" class="contact-photo" data-avatar="'+esc(x.id)+'">' : ""}${badge && x.avatarVersion ? `<i class="chan">${channelBadge(x.channel)}</i>` : ""}</span>`;
 }
 function toast(msg) {
+  if ($("#modal").open) {
+    $("#modal-status").textContent = msg;
+    return;
+  }
   $("#toast").textContent = msg;
   $("#toast").classList.add("show");
   clearTimeout(toast.timer);
@@ -293,7 +297,8 @@ function toast(msg) {
 function modal(title, html, id = "") {
   activeModal = id;
   $("#modal").classList.toggle("settings-window",id==="settings");
-  $("#modal").setAttribute("closedby",id==="login"?"none":"any");
+  $("#modal").setAttribute("closedby", id==="login" ? "none" : "closerequest");
+  $("#modal-status").textContent = "";
   $("#modal>header button").hidden = id === "login";
   $("#modaltitle").textContent = title;
   if(id==="settings")$("#modaltitle").insertAdjacentHTML("afterbegin",icon("settings"));
@@ -324,17 +329,17 @@ async function api(path, method = "GET", data, chat) {
     },
     body: data === undefined ? undefined : JSON.stringify(data),
   });
-  const val = await res.json();
   if (!res.ok) {
+    const val = await res.json().catch(() => null);
     if (res.status === 401 && token===requestToken) {
       clearIdentity();
       showAmoLogin("Сессия завершена. Подтверждаем вход.");
       if(embeddedCRM) {widgetRetries=0;beginSignIn().catch(e=>loginProblem(e.message));}
       nativeApp()?.postMessage({ type: "expired" });
     }
-    throw Error(val.error || "Сервис временно недоступен");
+    throw Object.assign(Error(val?.error || "Сервис временно недоступен"), { http: res.status });
   }
-  return val;
+  return res.json();
 }
 let refreshGeneration = 0, historyLimit = 100, aroundMessage = "", knownRevision = "";
 function stateParams() {
@@ -1993,7 +1998,24 @@ document.addEventListener("keydown", (e) => {
     $("#query").focus();
   }
 });
-$("#modal").addEventListener("close",()=>{
+const mainDialog = $("#modal");
+let backdropPress = false;
+function onBackdrop(event) {
+  if (event.target !== mainDialog) return false;
+  const rect = mainDialog.getBoundingClientRect();
+  return event.clientX < rect.left || event.clientX >= rect.right ||
+    event.clientY < rect.top || event.clientY >= rect.bottom;
+}
+mainDialog.addEventListener("pointerdown", event => {
+  backdropPress = event.button === 0 && onBackdrop(event);
+});
+mainDialog.addEventListener("click", event => {
+  if (activeModal !== "login" && backdropPress && event.button === 0 && onBackdrop(event))
+    closeModal();
+  backdropPress = false;
+});
+mainDialog.addEventListener("close",()=>{
+  backdropPress = false;
   if(!$("#modal").open){activeModal="";++pairingVersion;clearTimeout(pairingTimer);}
 });
 $("#modal").addEventListener("cancel", (e) => {

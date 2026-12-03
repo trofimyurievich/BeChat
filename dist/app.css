@@ -952,6 +952,15 @@ dialog > header {
 .dangertext {
   color: var(--accent);
 }
+.modal-status {
+  margin: 0;
+  padding: 10px 14px;
+  border-top: 1px solid var(--line);
+  color: var(--ink);
+  background: var(--shade);
+  overflow-wrap: anywhere;
+}
+.modal-status:empty { display: none; }
 #toast {
   position: fixed;
   bottom: 22px;

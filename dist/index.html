@@ -103,6 +103,7 @@
               ><svg><use href="#i-search" /></svg
               ><input
                 id="query"
+                aria-label="Найти диалог"
                 placeholder="Найти диалог"
                 autocomplete="off"
               /></label
@@ -130,7 +131,7 @@
       </main>
       <aside id="details" class="details"></aside>
     </div>
-    <dialog id="modal">
+    <dialog id="modal" aria-labelledby="modaltitle">
       <header>
         <h2 id="modaltitle"></h2>
         <button class="icon" aria-label="Закрыть" data-act="close">
@@ -138,6 +139,7 @@
         </button>
       </header>
       <section id="modalbody"></section>
+      <p class="modal-status" id="modal-status" role="status"></p>
     </dialog>
     <dialog id="photo-viewer" aria-labelledby="photo-title">
       <header class="photo-bar">
