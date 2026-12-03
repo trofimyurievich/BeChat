@@ -1,39 +1,34 @@
 "use strict";
 const themes = [
-  ["dark", "Тёмная BeChat", "#03051c", "#1b3275", "assets/field.jpg"],
-  ["cosmos", "Космос", "#94d6fb", "#dafaff", 1],
-  ["cozy", "Уютная", "#85e3d9", "#c4f6f5", 2],
-  ["pink", "Изящная", "#f9c3d8", "#ffe3ef", 3],
-  ["summer", "Летний лес", "#b7dda5", "#ddf5c8", 4],
-  ["neon", "Неон", "#c2a1f8", "#e3d7ff", 5],
-  ["moscow", "Москва", "#ccdff9", "#f8ced1", 6],
-  ["peach", "Студия Лебедева", "#f2ccb5", "#ffebe0", 1],
-  ["simple", "Простая", "#eceff3", "#cee5ff", 0],
-  ["jade", "Нефрит", "#081711", "#17513f", 1],
-  ["iris", "Ирис", "#100c20", "#48389a", 2],
-  ["berry", "Ягода", "#190911", "#902650", 3],
-  ["lime", "Лайм", "#0e170c", "#325824", 4],
-  ["ocean", "Океан", "#07151f", "#18517b", 5],
-  ["amber", "Янтарь", "#191006", "#784116", 6],
-  ["graphite", "Графит", "#111216", "#34363e", 0],
-  ["teal", "Бирюза", "#051819", "#125052", 2],
-  ["coral", "Коралл", "#1c0d09", "#763923", 3],
-].map(([id, label, base, out, art], index) => {
+  ["dark", "Тёмная BeChat", "#03051c", "#1b3275"],
+  ["cosmos", "Космос", "#e5edf6", "#ccddf1"],
+  ["cozy", "Уютная", "#e3eeeb", "#cce4dc"],
+  ["pink", "Изящная", "#f0e7eb", "#ead4df"],
+  ["summer", "Летний лес", "#e6ede1", "#d4e4cc"],
+  ["neon", "Неон", "#ebe7f2", "#dbd1ec"],
+  ["moscow", "Москва", "#e8ecf1", "#efdce0"],
+  ["peach", "Студия Лебедева", "#f1e9e2", "#ebd9cb"],
+  ["simple", "Простая", "#eff0f2", "#dde5ed"],
+  ["jade", "Нефрит", "#111d19", "#2a4d3e"],
+  ["iris", "Ирис", "#1b1827", "#443954"],
+  ["berry", "Ягода", "#221820", "#56374a"],
+  ["lime", "Лайм", "#1a2118", "#3b4e31"],
+  ["ocean", "Океан", "#101e29", "#2e4c64"],
+  ["amber", "Янтарь", "#241d16", "#55432e"],
+  ["graphite", "Графит", "#1b1c20", "#3d3f47"],
+  ["teal", "Бирюза", "#122023", "#2c4c50"],
+  ["coral", "Коралл", "#241a18", "#563c35"],
+].map(([id, label, base, out], index) => {
   const dark = index === 0 || index >= 9;
-  const wallpaper =
-    id === "dark"
-      ? `url("${art}") center/cover`
-      : art
-        ? `linear-gradient(${base}cf,${base}cf),url("assets/settings-${art}.png") center/408px 372px`
-        : "none";
   return {
     id,
     label,
     dark,
     base,
     out,
-    wallpaper,
-    incoming: dark ? (index ? "#272d37" : "#081334") : "#ffffff",
+    incoming: !index ? "#081334" : dark
+      ? `color-mix(in srgb,${base} 80%,#737980)`
+      : `color-mix(in srgb,${base} 16%,white)`,
     ink: dark ? "#eef3ff" : "#15283a",
     group: index < 2 ? 0 : index < 9 ? 1 : 2,
   };
@@ -45,8 +40,15 @@ function palette(t) {
     "--chat-out": t.out,
     "--chat-in": t.incoming,
     "--chat-ink": t.ink,
-    "--chat-art": t.wallpaper,
+    "--chat-pattern": `url("/assets/wallpaper/${t.id}.webp")`,
+    "--chat-pattern-opacity": t.id === "simple" ? ".09" : t.dark ? ".095" : ".17",
   };
+}
+function reportBeChatTheme() {
+  const crmOrigin = window.BECHAT_CONFIG?.crmOrigin;
+  if (!crmOrigin || parent === window || new URLSearchParams(location.search).get("embed") !== "1") return;
+  const theme = themes.find((t) => t.id === document.documentElement.dataset.chatTheme);
+  if (theme) parent.postMessage({type: "bechat:theme", background: theme.base, ink: theme.ink}, crmOrigin);
 }
 function setBeChatTheme(value, persist = false) {
   const fallback = {
@@ -64,6 +66,7 @@ function setBeChatTheme(value, persist = false) {
   for (const [name, value] of Object.entries(palette(theme)))
     root.style.setProperty(name, value);
   document.querySelector('meta[name="theme-color"]').content = theme.base;
+  reportBeChatTheme();
   if (persist || (value && value !== theme.id))
     try {
       localStorage.setItem("bechat-theme", theme.id);

@@ -48,7 +48,7 @@ const { chromium } = require("playwright"),
       if (u.host === "crm.test")
         return r.fulfill({
           contentType: "text/html",
-          body: `<style>iframe{position:fixed;inset:0;width:100%;height:100%;border:none}</style><button id="go">start</button><script>onmessage=e=>{if(e.data.ready)window.ms=e.data.ready-start;if(e.data.type==='bechat:sso:ready')e.source.postMessage({type:'bechat:sso:result',ticket:'fixture',nonce:e.data.nonce},e.origin)};go.onclick=()=>{window.start=Date.now();document.body.insertAdjacentHTML('beforeend','<iframe src="https://chat.test/?embed=1&crmUser=1&'+location.search.slice(1)+'"></iframe>')}</script>`,
+          body: `<style>iframe{position:fixed;inset:0;width:100%;height:100%;border:none}</style><button id="go">start</button><script>onmessage=e=>{if(e.data.ready)window.ms=e.data.ready-start;if(e.data.type==='bechat:theme')window.themeBackground=e.data.background;if(e.data.type==='bechat:sso:ready')e.source.postMessage({type:'bechat:sso:result',ticket:'fixture',nonce:e.data.nonce},e.origin)};go.onclick=()=>{window.start=Date.now();document.body.insertAdjacentHTML('beforeend','<iframe src="https://chat.test/?embed=1&crmUser=1&'+location.search.slice(1)+'"></iframe>')}</script>`,
         });
       if (f === "config.js")
         return r.fulfill({
@@ -265,17 +265,74 @@ const { chromium } = require("playwright"),
           await fr.locator('[data-section="' + section + '"]').click();
           assert.equal(await fr.locator("#modal[open]").count(), 1);
           if (section === "themes") {
-            await fr.locator(".palette summary").nth(1).click();
-            await fr.locator("[data-choose-theme=summer]").click();
-            assert.equal(
-              await fr.locator("html").getAttribute("data-chat-theme"),
-              "summer",
-            );
-            await fr.locator("[data-choose-theme=undo]").click();
-            assert.equal(
-              await fr.locator("html").getAttribute("data-chat-theme"),
-              "dark",
-            );
+            const surfaces = [".top", ".rail", ".inbox", ".chathead", ".wallpaper",
+              ".composewrap", ".composebox", "#modal", ".settings-page"];
+            const colors = () => frame.evaluate(selectors => selectors.map(selector =>
+              getComputedStyle(document.querySelector(selector)).backgroundColor), surfaces);
+            const original = await colors();
+            for (const [id, group, color] of [["summer", 1, "#e6ede1"], ["ocean", 2, "#101e29"]]) {
+              await fr.locator(".palette summary").nth(group).click();
+              await fr.locator(`[data-choose-theme="${id}"]`).click();
+              await p.waitForFunction(value => window.themeBackground === value, color);
+              const active = await colors();
+              for (const [i, selector] of surfaces.entries())
+                assert.notEqual(active[i], original[i], `${selector} should use the ${id} palette`);
+              await frame.evaluate(() => Promise.all(document.getAnimations()
+                .filter(animation => Number.isFinite(animation.effect?.getComputedTiming().endTime))
+                .map(animation => animation.finished.catch(() => {}))));
+              if (process.env.BECHAT_SHOTS)
+                await p.screenshot({path: path.join(process.env.BECHAT_SHOTS, `theme-${id}-settings.png`)});
+              await p.mouse.click(50, 70);
+              await fr.locator("#modal").waitFor({state: "hidden"});
+              if (process.env.BECHAT_SHOTS)
+                await p.screenshot({path: path.join(process.env.BECHAT_SHOTS, `theme-${id}.png`)});
+              await fr.locator("[data-act=settings]").first().click();
+              await fr.locator('[data-section="themes"]').click();
+              await fr.locator("[data-choose-theme=undo]").click();
+              assert.deepEqual(await colors(), original);
+            }
+            const themeAssets = await frame.evaluate(() => themes.map(theme => ({
+              id: theme.id, src: palette(theme)["--chat-pattern"].slice(5, -2),
+            })));
+            assert.equal(new Set(themeAssets.map(({src}) => src)).size, 18);
+            for (const {id, src} of themeAssets) {
+              const results = await frame.evaluate(async ({id, src}) => {
+                setBeChatTheme(id);
+                const image = new Image();
+                image.src = src;
+                await image.decode();
+                const ctx = document.createElement("canvas").getContext("2d", {willReadFrequently:true});
+                const luminance = color => {
+                  ctx.clearRect(0,0,1,1);
+                  ctx.fillStyle = color;
+                  ctx.fillRect(0,0,1,1);
+                  return [...ctx.getImageData(0,0,1,1).data].slice(0,3).reduce((sum,byte,i) => {
+                    const srgb = byte / 255;
+                    return sum + [0.2126,0.7152,0.0722][i] *
+                      (srgb <= 0.04045 ? srgb / 12.92 : ((srgb + 0.055) / 1.055) ** 2.4);
+                  },0);
+                };
+                const contrast = (text, background) => {
+                  const levels = [text, background].map(luminance).sort((a,b) => b-a);
+                  return (levels[0]+0.05)/(levels[1]+0.05);
+                };
+                const value = (selector, property) => getComputedStyle(document.querySelector(selector))[property];
+                return {
+                  header: contrast(value(".top", "color"), value(".top", "backgroundColor")),
+                  hint: contrast(value(".snip", "color"), value(".inbox", "backgroundColor")),
+                  message: contrast(value(".msg.out .bubble", "color"), value(".msg.out .bubble", "backgroundColor")),
+                  settings: contrast(value(".settings-page", "color"), value(".settings-page", "backgroundColor")),
+                };
+              }, {id, src});
+              for (const [region, ratio] of Object.entries(results))
+                assert.ok(ratio >= 4.5, `${id} ${region} contrast ${ratio.toFixed(2)}`);
+            }
+            await frame.evaluate(() => setBeChatTheme("dark"));
+            assert.equal(await frame.evaluate(() => {
+              const wallpaper = document.querySelector(".wallpaper");
+              const layer = getComputedStyle(wallpaper, "::before");
+              return layer.maskMode === "luminance" && layer.maskImage.includes("/wallpaper/dark.webp");
+            }), true);
           }
         }
         assert.match(await fr.locator("#settings-content").innerText(), /Тест/);

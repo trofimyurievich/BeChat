@@ -151,7 +151,10 @@ async function acceptSession(value) {
     if(token===value)await handle("settings");
   }
   widgetRetries=0;
-  if(embeddedCRM) parent.postMessage({type:"bechat:sso:active",uid:profile.crmUserId},window.BECHAT_CONFIG.crmOrigin);
+  if(embeddedCRM) {
+    parent.postMessage({type:"bechat:sso:active",uid:profile.crmUserId},window.BECHAT_CONFIG.crmOrigin);
+    reportBeChatTheme();
+  }
 }
 async function redeem(code, verifier, client) {
   if (client==="widget" && typeof code==="string" && code.startsWith("resume.")) {

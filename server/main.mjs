@@ -1097,7 +1097,7 @@ async function route(req, res) {
     return json(res, { service: "BeChat", status: "live" });
   if (path === "/healthz" && method === "GET") {
     if (!one("SELECT 1 AS healthy")?.healthy) bad(503, "База недоступна");
-    return json(res, { service: "BeChat", version: "1.6.5", status: "ok" });
+    return json(res, { service: "BeChat", version: "1.6.6", status: "ok" });
   }
   if (path==="/internal/analytics" && method==="GET") {
     if(!equal(env.BECHAT_ANALYTICS_TOKEN, req.headers.authorization?.replace(/^Bearer /,"")))bad(404,"Страница недоступна");
@@ -1823,7 +1823,7 @@ async function route(req, res) {
           crmOrigin: authSettings.crm,
           accountId:authSettings.tenant,
           serviceOrigin: authSettings.origin,
-          version: "1.6.5",
+          version: "1.6.6",
         }) +
         ";",
     );

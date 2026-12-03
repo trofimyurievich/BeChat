@@ -13,3 +13,12 @@ body.deal-feed > :not(#deal-conversations,#modal,#toast) { display:none!importan
 #deal-conversations button { color:#d5e4ff; background:#182a4c; border:1px solid #3a5072; border-radius:5px; padding:5px 9px; cursor:pointer; }
 
 body.bechat-auth-pending > :not(#bechat-loading) {visibility:hidden}
+
+html[data-chat-theme]:not([data-chat-theme="dark"]) #deal-conversations {
+  color:var(--ink);background:var(--surface);border-color:var(--line);
+}
+html[data-chat-theme]:not([data-chat-theme="dark"]) #deal-conversations :is(header,small) {color:var(--muted)}
+html[data-chat-theme]:not([data-chat-theme="dark"]) #deal-conversations article + article {border-color:var(--line)}
+html[data-chat-theme]:not([data-chat-theme="dark"]) #deal-conversations .feed-line > div {background:var(--chat-in)}
+html[data-chat-theme]:not([data-chat-theme="dark"]) #deal-conversations .feed-line.out > div {background:var(--chat-out)}
+html[data-chat-theme]:not([data-chat-theme="dark"]) #deal-conversations button {color:var(--ink);background:var(--shade);border-color:var(--line)}

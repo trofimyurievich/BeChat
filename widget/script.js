@@ -45,9 +45,9 @@ define(["jquery"], function ($) {
 .bechat-caption .card-widgets__widget__caption__logo,.bechat-caption .card-widgets__widget__caption__logo_min {display:none!important}
 .bechat-caption .bechat-badge {display:inline-flex;align-items:center;gap:9px;pointer-events:none;font:600 13px/1.2 system-ui,sans-serif;color:inherit}
 .bechat-badge svg {width:25px;height:25px;flex:none}
-#bechat-panel .bechat-panel-close {color:white}
+#bechat-panel .bechat-panel-close {color:var(--bechat-panel-ink,white)}
 #bechat-panel .bechat-panel-close:hover {color:#ff485d}
-#bechat-panel .bechat-panel-close:focus-visible {outline:2px solid white}
+#bechat-panel .bechat-panel-close:focus-visible {outline:2px solid currentColor}
 @media(prefers-reduced-motion:no-preference){#bechat-panel .bechat-panel-close {transition:color .16s}}
 .bechat-phone-mark {width:18px;height:18px;display:inline-grid;place-items:center;flex:none;margin-right:6px;vertical-align:middle}
 .bechat-phone-mark svg {width:100%;height:100%;display:block}
@@ -404,6 +404,16 @@ define(["jquery"], function ($) {
         }
       }
       const originFrame=[...frames].find(el=>el.isConnected && el.contentWindow===event.source && event.origin===new URL(el.src).origin);
+      if (message?.type==="bechat:theme" && originFrame && originFrame.parentElement===panel) {
+        const hex = value=>typeof value==="string" && /^#[0-9a-f]{6}$/i.test(value);
+        if (hex(message.background) && hex(message.ink)) {
+          panel.style.backgroundColor = message.background;
+          panel.style.setProperty("--bechat-panel-ink", message.ink);
+          panel.style.borderColor = "color-mix(in srgb, currentColor 18%, transparent)";
+          panel.style.color = message.ink;
+        }
+        return;
+      }
       if(originFrame && message?.type==="bechat:crm:lead-names" && Array.isArray(message.ids)){
         const ids=[...new Set(message.ids)].filter(id=>/^[1-9]\d{0,15}$/.test(id)).slice(0,30);
         const source=event.source, destination=event.origin;

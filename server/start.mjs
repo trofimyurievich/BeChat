@@ -35,7 +35,7 @@ if (!missing.length) {
     res.end(
       JSON.stringify({
         service: "BeChat",
-        version: "1.6.5",
+        version: "1.6.6",
         status: live ? "live" : "setup_required",
       }),
     );
