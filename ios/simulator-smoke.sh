@@ -21,8 +21,22 @@ xcodebuild -project ios/BeChat.xcodeproj -scheme BeChat -configuration Debug \
 xcrun simctl bootstatus "$simulator" -b
 xcrun simctl install "$simulator" "$out/DerivedData/Build/Products/Debug-iphonesimulator/BeChat.app"
 xcrun simctl status_bar "$simulator" override --time "9:41" --dataNetwork wifi --wifiMode active --wifiBars 3 --batteryState charged --batteryLevel 100
+xcrun swiftc ios/verify-launch.swift -o "$out/verify-launch"
+capture_workspace() {
+  local screenshot=$1
+  for attempt in {1..20}; do
+    xcrun simctl io "$simulator" screenshot "$screenshot" >/dev/null 2>&1
+    if "$out/verify-launch" "$screenshot"; then
+      echo "BeChat workspace screen verified in $(basename "$screenshot")"
+      return 0
+    fi
+    sleep 1
+  done
+  echo "The BeChat workspace screen did not appear" >&2
+  return 1
+}
 xcrun simctl launch "$simulator" ru.onbequick.bechat -workspace https://bechat.invalid -openedWorkspace NO
-xcrun simctl io "$simulator" screenshot "$out/launch.png"
+capture_workspace "$out/launch.png"
 xcrun simctl terminate "$simulator" ru.onbequick.bechat
 xcrun simctl launch "$simulator" ru.onbequick.bechat -workspace https://bechat.invalid -openedWorkspace NO
-xcrun simctl io "$simulator" screenshot "$out/relaunch.png"
+capture_workspace "$out/relaunch.png"
