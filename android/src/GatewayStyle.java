@@ -45,19 +45,22 @@ final class GatewayStyle {
     @SuppressWarnings("deprecation")
     void applyWindow() {
         Window window = activity.getWindow();
+        View decor = window.getDecorView();
         window.setStatusBarColor(Color.TRANSPARENT);
         window.setNavigationBarColor(Color.TRANSPARENT);
         if (Build.VERSION.SDK_INT >= 30) {
             window.setDecorFitsSystemWindows(false);
             int lightBars = android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS |
                 android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
-            if (window.getInsetsController() != null)
-                window.getInsetsController().setSystemBarsAppearance(dark ? 0 : lightBars, lightBars);
+            decor.post(() -> {
+                android.view.WindowInsetsController controller = decor.getWindowInsetsController();
+                if (controller != null) controller.setSystemBarsAppearance(dark ? 0 : lightBars, lightBars);
+            });
         } else {
             int layout = View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN |
                 View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION;
             int lightBars = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
-            window.getDecorView().setSystemUiVisibility(layout | (dark ? 0 : lightBars));
+            decor.setSystemUiVisibility(layout | (dark ? 0 : lightBars));
         }
     }
 
