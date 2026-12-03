@@ -127,7 +127,7 @@ test("real HTTP server authenticates CRM employees in widget, web and iOS and is
   const html=await (await req("/")).text();
   const build=html.match(/data-build="([a-f0-9]+)"/)?.[1];
   assert.ok(build);
-  for(const [path,type] of [["channels/max.png","image/png"],["file-types/docx.svg","image/svg+xml"],["bechat-icon.png","image/png"],["mulish-latin.woff2","font/woff2"]]) {
+  for(const [path,type] of [["channels/max.png","image/png"],["file-types/docx.svg","image/svg+xml"],["bechat-icon.png","image/png"],["mulish-latin.woff2","font/woff2"],["wallpaper/ocean.webp","image/webp"]]) {
     const url="/assets/"+path+"?build="+build;
     const response=await req(url,"HEAD");
     assert.equal(response.status,200,path);

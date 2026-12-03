@@ -1097,7 +1097,7 @@ async function route(req, res) {
     return json(res, { service: "BeChat", status: "live" });
   if (path === "/healthz" && method === "GET") {
     if (!one("SELECT 1 AS healthy")?.healthy) bad(503, "База недоступна");
-    return json(res, { service: "BeChat", version: "1.6.6", status: "ok" });
+    return json(res, { service: "BeChat", version: "1.6.7", status: "ok" });
   }
   if (path==="/internal/analytics" && method==="GET") {
     if(!equal(env.BECHAT_ANALYTICS_TOKEN, req.headers.authorization?.replace(/^Bearer /,"")))bad(404,"Страница недоступна");
@@ -1823,14 +1823,14 @@ async function route(req, res) {
           crmOrigin: authSettings.crm,
           accountId:authSettings.tenant,
           serviceOrigin: authSettings.origin,
-          version: "1.6.6",
+          version: "1.6.7",
         }) +
         ";",
     );
   }
   if (
     path !== "/" && path!=="/assets/animated-emoji.json" && path!=="/downloads/BeChat-SMS.apk" &&
-    !/^\/(?:[a-z][\w-]*\.(?:html|css|js|svg)|assets\/(?:[\w-][\w.-]*\.(?:jpg|jpeg|png|webp|pdf|js|bcmap|pfb|ttf|woff2|wasm|icc|txt)|channels\/[\w-]+\.png|file-types\/[\w-]+\.svg))$/.test(
+    !/^\/(?:[a-z][\w-]*\.(?:html|css|js|svg)|assets\/(?:[\w-][\w.-]*\.(?:jpg|jpeg|png|webp|pdf|js|bcmap|pfb|ttf|woff2|wasm|icc|txt)|channels\/[\w-]+\.png|file-types\/[\w-]+\.svg|wallpaper\/[a-z]+\.webp))$/.test(
       path,
     )
   )

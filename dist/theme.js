@@ -35,12 +35,14 @@ const themes = [
 });
 let priorTheme;
 function palette(t) {
+  const build = document.documentElement.dataset.build;
+  const pattern = `/assets/wallpaper/${t.id}.webp` + (build ? `?build=${encodeURIComponent(build)}` : "");
   return {
     "--chat-bg": t.base,
     "--chat-out": t.out,
     "--chat-in": t.incoming,
     "--chat-ink": t.ink,
-    "--chat-pattern": `url("/assets/wallpaper/${t.id}.webp")`,
+    "--chat-pattern": `url("${pattern}")`,
     "--chat-pattern-opacity": t.id === "simple" ? ".09" : t.dark ? ".095" : ".17",
   };
 }
