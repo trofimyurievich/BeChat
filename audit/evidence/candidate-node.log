@@ -1,0 +1,53 @@
+✔ configuration rejects overlapping privileged roles (1.7222ms)
+✔ real HTTP server authenticates CRM employees in widget, web and iOS and isolates SMS configuration (1230.4486ms)
+✔ broadcast journal survives a lost response, process death and a second client (1565.6633ms)
+✔ polls accept same-site cookieless submissions, count one choice and expire after 72 hours (11.7711ms)
+✔ paired SIM, access and actual handset availability are distinct (2.2373ms)
+✔ a lost response retries only the unconfirmed ID and overlapping clicks do not dispatch (29.7596ms)
+✔ link CRM cards by the exact messenger identity and release stale or ambiguous matches (20.4023ms)
+✔ a clicked phone uses only the identifiers of that contact and keeps CRM user context (6.4894ms)
+✔ workspace overlaps bounded contact batches and never imports an unrelated contact (10.0845ms)
+✔ reconnecting the same MAX profile merges duplicate peers and keeps history isolated (7.1175ms)
+✔ dates, Russian relatives and links are classified in chat text (34.8463ms)
+✔ provider format support, UTF-16 offsets and in-place draft edits preserve selected text (6.2071ms)
+✔ Russian abbreviations do not create visit actions (7.4831ms)
+✔ pairing, private messages, revocation and shared-account isolation (56.6052ms)
+✔ Telegram keeps the largest photo, voice label, caption and UTF-16 formatting on upload (52.6065ms)
+✔ WhatsApp events remain scoped to the selected phone and retain receipt and file IDs (0.5586ms)
+✔ WhatsApp only submits a document after a confirmed media upload (3.1303ms)
+✔ read positions survive late history and are scoped to the personal account (5.479ms)
+✔ late WhatsApp failure cannot reverse a confirmed delivery or read (676.6603ms)
+✔ readiness detects missing data table and exhausted disk while process stays live (869.318ms)
+✔ cold backup, interrupted send, upgrade, fresh restore and rollback preserve history, key and queues (1201.3716ms)
+ℹ 1.6.7 → 1.6.8 upgrade 176 ms
+ℹ 1.6.7 → 1.6.8 restore 175 ms
+ℹ 1.6.7 → 1.6.7 rollback 183 ms
+✔ amoCRM retry survives a restart, and successful acknowledgement drains the real queue (10397.4739ms)
+✔ local operator sees degraded queues, provider, failed delivery and missing workbook without message contents (459.4196ms)
+✔ workbook diagnostics uses a CSV probe and rejects incorrect converter output (422.257ms)
+✔ CRM timer survives SQLite writer contention and resumes after unlock (276.3529ms)
+✔ poll expiry timer survives SQLite writer contention and resumes after unlock (211.127ms)
+✔ session expiry timer survives SQLite writer contention and resumes after unlock (205.0145ms)
+✔ setup mode remains live but never signals readiness (116.2796ms)
+✔ SQLite capacity exhaustion rolls back a partial write, existing history survives restart (358.2288ms)
+✔ Android SMS is SIM-scoped, deduplicated and read-only for a supervisor with CRM access (837.0495ms)
+✔ a missing handset report does not block the next message and both can be retried (9.4159ms)
+✔ SIM labels survive pairing and retry (3.369ms)
+✔ only the first successful receipt imports a message (3.5401ms)
+✔ late success after definitive failure does not import a message (3.408ms)
+✔ expired handoff is never reissued and still accepts a late receipt (3.7712ms)
+✔ STOP in a known chat takes effect even behind a backlog during CRM outage (5.1452ms)
+✔ STOP before first pickup cancels the queue without handing off (2.0407ms)
+✔ delivery first, then late and repeated reports preserve the final state (3.4229ms)
+✔ a delayed CRM lookup cannot release a job that expired during sync (2.9285ms)
+✔ permission loss stops issuing jobs and returning the SIM resumes the same queue (3.2666ms)
+✔ disconnect during CRM verification cannot relink a SIM or issue another job (2.8738ms)
+✔ losing the pairing response does not create a duplicate when the phone retries (1.9012ms)
+ℹ tests 42
+ℹ suites 0
+ℹ pass 42
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 14802.4471

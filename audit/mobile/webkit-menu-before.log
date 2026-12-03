@@ -1,0 +1,10 @@
+Browser webkit 27.2
+pointerdown|2|SPAN||rowtext|mouse|382|1|false|1|false
+mousedown|2|SPAN||rowtext||382|1|false||false
+contextmenu|2|SPAN||rowtext|mouse|382|0|false|1|false
+cancel||DIALOG|modal|||||false||true
+pointerup|2|DIALOG|modal||mouse|382|1|false|1|false
+mouseup|2|DIALOG|modal|||382|1|false||false
+auxclick|2|BODY||no-motion|mouse|382|1|false|1|false
+close||DIALOG|modal|||||false||false
+Skipped CDP-only gestures and safe-area emulation

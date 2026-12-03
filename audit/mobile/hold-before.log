@@ -1,0 +1,23 @@
+Browser 158.0.8127.37
+pointerdown|SPAN||rowtext|touch|421.8125|0|false|2
+touchstart|SPAN||rowtext|||0|false|
+pointerup|SPAN||rowtext|touch|421.8125|0|false|2
+touchend|SPAN||rowtext|||0|false|
+mousedown|BUTTON|row-pin|modalbtn||422|1|false|
+mouseup|BUTTON|row-pin|modalbtn||422|1|false|
+cancel|DIALOG|modal|||||false|
+click|BUTTON|row-pin|modalbtn|touch|422|1|false|2
+PATCH /api/chats/c1 {"pinned":true}
+close|DIALOG|modal|||||false|
+[
+  false,
+  '\n' +
+    '      \n' +
+    '        Контакт 1\n' +
+    '        \n' +
+    '          \n' +
+    '        \n' +
+    '      \n' +
+    '      ЗакрепитьОтметить непрочитанным\n' +
+    '    '
+]

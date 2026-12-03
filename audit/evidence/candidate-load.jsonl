@@ -1,0 +1,2 @@
+{"node":"v24.22.3","users":8,"chats":100,"messages":125,"unit":"ms"}
+{"root":".","firstPerEmployee":{"n":8,"min":8.33,"p50":9.84,"p95":13.72,"max":13.72},"state1":{"n":64,"min":5.69,"p50":6.54,"p95":7.69,"max":9.86,"rps":148.35},"state8":{"n":64,"min":8.84,"p50":51.78,"p95":55.67,"max":56.88,"rps":150.82},"localAcknowledgement":{"n":24,"min":2.31,"p50":3,"p95":5.44,"max":14.28},"queueToCRM":{"n":24,"min":4949,"p50":4973,"p95":9940,"max":9940}}

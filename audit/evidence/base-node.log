@@ -1,0 +1,35 @@
+✔ configuration rejects overlapping privileged roles (2.0693ms)
+✔ real HTTP server authenticates CRM employees in widget, web and iOS and isolates SMS configuration (969.5775ms)
+✔ polls accept same-site cookieless submissions, count one choice and expire after 72 hours (13.8626ms)
+✔ paired SIM, access and actual handset availability are distinct (3.2058ms)
+✔ a lost response retries only the unconfirmed ID and overlapping clicks do not dispatch (39.8461ms)
+✔ link CRM cards by the exact messenger identity and release stale or ambiguous matches (32.993ms)
+✔ a clicked phone uses only the identifiers of that contact and keeps CRM user context (6.4582ms)
+✔ workspace overlaps bounded contact batches and never imports an unrelated contact (14.0312ms)
+✔ reconnecting the same MAX profile merges duplicate peers and keeps history isolated (7.8561ms)
+✔ dates, Russian relatives and links are classified in chat text (21.0813ms)
+✔ provider format support, UTF-16 offsets and in-place draft edits preserve selected text (2.8314ms)
+✔ Russian abbreviations do not create visit actions (5.0634ms)
+✔ pairing, private messages, revocation and shared-account isolation (48.3245ms)
+✔ read positions survive late history and are scoped to the personal account (3.9379ms)
+✔ Android SMS is SIM-scoped, deduplicated and read-only for a supervisor with CRM access (687.5528ms)
+✔ a missing handset report does not block the next message and both can be retried (10.3719ms)
+✔ SIM labels survive pairing and retry (2.4597ms)
+✔ only the first successful receipt imports a message (2.4137ms)
+✔ late success after definitive failure does not import a message (2.0687ms)
+✔ expired handoff is never reissued and still accepts a late receipt (2.6616ms)
+✔ STOP in a known chat takes effect even behind a backlog during CRM outage (5.1358ms)
+✔ STOP before first pickup cancels the queue without handing off (2.4859ms)
+✔ delivery first, then late and repeated reports preserve the final state (3.0797ms)
+✔ a delayed CRM lookup cannot release a job that expired during sync (2.6491ms)
+✔ permission loss stops issuing jobs and returning the SIM resumes the same queue (3.4288ms)
+✔ disconnect during CRM verification cannot relink a SIM or issue another job (2.5733ms)
+✔ losing the pairing response does not create a duplicate when the phone retries (3.4578ms)
+ℹ tests 27
+ℹ suites 0
+ℹ pass 27
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 1123.4414
