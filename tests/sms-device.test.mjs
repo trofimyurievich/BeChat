@@ -42,7 +42,7 @@ test("Android SMS is SIM-scoped, deduplicated and read-only for a supervisor wit
     env:{ ...process.env, HOST:"127.0.0.1",PORT:String(port),BECHAT_DB:join(dir,"test.db"),AMO_SUBDOMAIN:"testcrmsms",
       AMO_TOKEN:"fixture",AMO_TENANT_ID:"501",AMO_CLIENT_ID:client,AMO_CLIENT_SECRET:apiKey,BECHAT_FOUNDER_ID:"31",
       BECHAT_ADMIN_IDS:"",BECHAT_OBSERVER_IDS:"",BECHAT_INBOX_OWNER_ID:"",BECHAT_LEGACY_LOGINS:"{}",
-      BECHAT_ACCOUNT_KEY:randomBytes(32).toString("base64"),PUBLIC_ORIGIN:origin,BECHAT_ANALYTICS_TOKEN:adminSecret,BECHAT_FEEDBACK_BOT_TOKEN:"" },
+      BECHAT_ACCOUNT_KEY:randomBytes(32).toString("base64"),PUBLIC_ORIGIN:origin,BECHAT_ANALYTICS_TOKEN:adminSecret,BECHAT_FEEDBACK_BOT_TOKEN:"123:fixture",BECHAT_FEEDBACK_CHAT_ID:"-101" },
     stdio:["ignore","pipe","pipe"],
   });
   t.after(async () => {
@@ -203,7 +203,11 @@ test("Android SMS is SIM-scoped, deduplicated and read-only for a supervisor wit
   assert.equal((await request(search,"GET",undefined,unrelated)).status,404);
   const report={id:randomUUID(),kind:"bug",body:"Описание ошибки"};
   assert.equal((await request("/api/feedback"+context,"POST",report,manager)).status,202);
-  assert.equal((await ok("/api/feedback","GET",undefined,manager)).items[0].leadName,"Сделка");
+  assert.equal((await request("/api/feedback"+context,"POST",report,manager)).status,202);
+  assert.equal((await request("/api/feedback","POST",report,manager)).status,409);
+  const reports=(await ok("/api/feedback","GET",undefined,manager)).items;
+  assert.equal(reports.length,1);
+  assert.equal(reports[0].leadName,"Сделка");
   assert.equal((await request("/api/chats/"+chat+"/messages"+context,"POST",{...send,id:randomUUID()},supervisor)).status,403);
   assert.equal((await request("/api/state"+context,"GET",undefined,unrelated)).status,404);
   assert.equal((await ok("/api/state","GET",undefined,supervisor)).chats.length,0);
