@@ -41,9 +41,19 @@ jobs:
           sudo chmod g+rw /dev/kvm
           sudo chgrp "$(id -gn)" /dev/kvm
           sdkmanager emulator 'system-images;android-35;google_apis;x86_64'
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/bechat-avd"
+          mkdir -p "$ANDROID_AVD_HOME"
           printf 'no\n' | avdmanager create avd --name BeChatCI --package 'system-images;android-35;google_apis;x86_64' --device pixel_6
+          test -f "$ANDROID_AVD_HOME/BeChatCI.ini"
+          "$ANDROID_HOME/emulator/emulator" -list-avds | grep -Fxq BeChatCI
+          "$ANDROID_HOME/emulator/emulator" -accel-check
           "$ANDROID_HOME/emulator/emulator" -avd BeChatCI -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect > "$RUNNER_TEMP/emulator.log" 2>&1 &
-          trap 'adb emu kill || true; if [[ -s "$RUNNER_TEMP/emulator.log" ]]; then tail -n 25 "$RUNNER_TEMP/emulator.log"; fi' EXIT
+          emulator_pid=$!
+          trap 'adb emu kill || true; tail -n 25 "$RUNNER_TEMP/emulator.log"' EXIT
+          until adb devices | grep -q '^emulator-'; do
+            kill -0 "$emulator_pid" 2>/dev/null || exit 1
+            sleep 2
+          done
           boot() {
             timeout 240 adb wait-for-device
             timeout 150 bash -c 'until [[ "$(adb shell getprop sys.boot_completed | tr -d "\r")" == 1 ]]; do sleep 2; done'
