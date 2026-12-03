@@ -1,3 +1,4 @@
+import release from "../package.json" with { type: "json" };
 import { createServer } from "node:http";
 const required = [
   "AMO_TENANT_ID",
@@ -9,9 +10,6 @@ const missing = required.filter((key) => !process.env[key]);
 if (!missing.length) {
   await import("./main.mjs");
 } else {
-  console.log(
-    "BeChat ожидает конфигурацию amoCRM (" + missing.join(", ") + ").",
-  );
   createServer((req, res) => {
     const path = new URL(req.url, "http://localhost").pathname;
     res.setHeader("Cache-Control", "no-store");
@@ -35,9 +33,11 @@ if (!missing.length) {
     res.end(
       JSON.stringify({
         service: "BeChat",
-        version: "1.6.7",
+        version: release.version,
         status: live ? "live" : "setup_required",
       }),
     );
-  }).listen(Number(process.env.PORT || 3010), process.env.HOST || "127.0.0.1");
+  }).listen(Number(process.env.PORT || 3010), process.env.HOST || "127.0.0.1", () =>
+    console.log("BeChat ожидает конфигурацию amoCRM (" + missing.join(", ") + ")."),
+  );
 }

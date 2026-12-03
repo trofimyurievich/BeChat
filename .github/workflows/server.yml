@@ -10,7 +10,25 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
+          cache: npm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: npm ci
+      - run: npx playwright install --with-deps chrome webkit
       - run: node --test tests/*.test.mjs
       - run: python3 -B tests/test_personal_content.py
       - run: python3 scripts/release.py
+      - name: Exercise packaged server, clients and both widgets
+        run: |
+          unzip -q build/release/BeChat-Server-*.zip -d build/candidate
+          unzip -q build/candidate/widget.zip -d build/candidate/widget
+          unzip -q build/release/widget-public.zip -d build/candidate/widget-public
+          cd build/candidate
+          npm test
+          python3 -B tests/test_personal_content.py
+          npm run test:browser
+          node tests/browser-widget.cjs widget-public
+          BECHAT_BROWSER=webkit node tests/mobile-navigation.cjs
+          bash tests/workbook-container.sh
 

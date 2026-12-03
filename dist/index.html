@@ -86,32 +86,34 @@
         </div>
       </nav>
       <aside class="inbox">
-        <div class="listhead">
-          <div class="heading">
-            <h1 id="listtitle">Входящие</h1>
-            <button
-              class="icon outline"
-              title="Новый диалог"
-              aria-label="Новый диалог"
-              data-act="new"
+        <div class="inbox-content">
+          <div class="listhead">
+            <div class="heading">
+              <h1 id="listtitle">Входящие</h1>
+              <button
+                class="icon outline"
+                title="Новый диалог"
+                aria-label="Новый диалог"
+                data-act="new"
+              >
+                <svg><use href="#i-compose" /></svg>
+              </button>
+            </div>
+            <label class="search"
+              ><svg><use href="#i-search" /></svg
+              ><input
+                id="query"
+                placeholder="Найти диалог"
+                autocomplete="off"
+              /></label
             >
-              <svg><use href="#i-compose" /></svg>
-            </button>
+            <div class="tabs" id="workspace-tabs" hidden></div>
+            <div class="tabs" id="tabs"></div>
           </div>
-          <label class="search"
-            ><svg><use href="#i-search" /></svg
-            ><input
-              id="query"
-              placeholder="Найти диалог"
-              autocomplete="off"
-            /></label
-          >
-          <div class="tabs" id="workspace-tabs" hidden></div>
-          <div class="tabs" id="tabs"></div>
-        </div>
-        <div class="chatlist-wrap">
-          <div id="chatlist" class="chatlist" tabindex="0" aria-label="Список диалогов"></div>
-          <div class="chat-scroll" aria-hidden="true" hidden><i></i></div>
+          <div class="chatlist-wrap">
+            <div id="chatlist" class="chatlist" tabindex="0" aria-label="Список диалогов"></div>
+            <div class="chat-scroll" aria-hidden="true" hidden><i></i></div>
+          </div>
         </div>
         <button class="channelsfoot" data-act="channels">
           <svg><use href="#i-network" /></svg>Каналы связи<svg class="last">

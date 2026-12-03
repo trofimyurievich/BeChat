@@ -1,4 +1,5 @@
 import {createHmac,randomUUID,timingSafeEqual} from "node:crypto";
+import { scheduleDatabaseTask } from "./maintenance.mjs";
 
 const labels={poll:"Опрос",tasks:"Список задач",article:"Статья"};
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -59,7 +60,7 @@ export function cardPages(db,{readBody,origin,secret,privateUser,canWrite,notify
     for(const cid of new Set(expired.map(r=>r.chat)))notify(cid);
   }
   prune();
-  const timer=setInterval(prune,30000);timer.unref();
+  const timer=scheduleDatabaseTask("polls",30000,prune);
   function results(user) {
     prune();
     const out=[];

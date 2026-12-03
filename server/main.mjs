@@ -1,5 +1,7 @@
+import release from "../package.json" with { type: "json" };
 import { chatKeys, crmLinks, telegramName } from "./crm-links.mjs";
 import { organizationSms } from "./organization-sms.mjs";
+import { createBroadcasts } from "./broadcasts.mjs";
 import { crmId, dealReader, workspaceReader, matchesDeal, phoneNumber, recipientChoices } from "./deal-access.mjs";
 import { restoreMaxChats } from "./max-reconnect.mjs";
 import { makeCard, cardPages, cardAnnouncement } from "./cards.mjs";
@@ -10,6 +12,8 @@ import { legacyMedia } from "./accounts.mjs";
 import { createPersonal, corporateOwner } from "./personal.mjs";
 import { createSmsService } from "./sms.mjs";
 import { corporateAccess } from "./corporate-access.mjs";
+import { storageCheck } from "./diagnostics.mjs";
+import { scheduleDatabaseTask } from "./maintenance.mjs";
 import { workbookPreview } from "./workbook.mjs";
 import smsCore from "../dist/sms-core.js";
 import messageContent from "../dist/message-content.js";
@@ -69,6 +73,7 @@ const db = new DatabaseSync(dbPath);
 db.function("chat_fold", { deterministic:true }, value=>String(value??"").toLocaleLowerCase("ru").replaceAll("ё","е"));
 db.exec(`PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;
 CREATE TABLE IF NOT EXISTS chats(id TEXT PRIMARY KEY,channel TEXT,peer TEXT,owner TEXT,meta TEXT,UNIQUE(channel,peer));
+CREATE INDEX IF NOT EXISTS chats_owner ON chats(owner);
 CREATE TABLE IF NOT EXISTS messages(id TEXT PRIMARY KEY,chat TEXT REFERENCES chats(id),remote TEXT,body TEXT);
 CREATE TABLE IF NOT EXISTS message_views(message TEXT REFERENCES messages(id),login TEXT,edited_text TEXT,reaction TEXT,hidden INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(message,login));
 CREATE INDEX IF NOT EXISTS msg_chat ON messages(chat);
@@ -109,6 +114,8 @@ for (const r of many(
   m.status = "unknown";
   run("UPDATE messages SET body=? WHERE id=?", JSON.stringify(m), m.id);
 }
+const broadcasts = createBroadcasts(db, transaction);
+const broadcastOwner = u => authSettings.tenant + ":" + u.uid;
 const stamp = () => new Date().toISOString(),
   id = () => randomUUID();
 const bad = (n, msg) => {
@@ -318,16 +325,13 @@ async function openDealChat(u, deal, input) {
 const requireWrite = (u) => {
   if (u.role === "observer") bad(403, "Доступ только для просмотра");
 };
-const metadata = (row) => ({
-  ...JSON.parse(row.meta),
-  id: row.id,
-  channel: row.channel,
-  peer:
-    row.channel === "SMS"
-      ? JSON.parse(row.meta).smsNumber
-      : JSON.parse(row.meta).remotePeer || row.peer,
-  owner: auth.nameFor(row.owner),
-});
+function metadata(row, owner = auth.nameFor(row.owner)) {
+  const meta = JSON.parse(row.meta);
+  return {
+    ...meta, id: row.id, channel: row.channel, owner,
+    peer: row.channel === "SMS" ? meta.smsNumber : meta.remotePeer || row.peer,
+  };
+}
 const saveMeta = (cid, data) =>
   run("UPDATE chats SET meta=? WHERE id=?", JSON.stringify(data), cid);
 const firstOwner = auth.firstOwner;
@@ -366,10 +370,11 @@ const scopePath =
 function job(j, path, body) {
   if (chatsReady)
     run(
-      "INSERT OR IGNORE INTO jobs(id,path,body) VALUES(?,?,?)",
+      "INSERT OR IGNORE INTO jobs(id,path,body,due) VALUES(?,?,?,?)",
       j,
       path,
       JSON.stringify(body),
+      Date.now(),
     );
 }
 let pumping = false;
@@ -381,22 +386,27 @@ async function pump() {
       "SELECT * FROM jobs WHERE due<=? ORDER BY rowid LIMIT 15",
       Date.now(),
     )) {
+      // Claim before contacting amoCRM. A locked database must not trigger
+      // an external POST whose acknowledgement we already know we cannot save.
+      const now = Date.now();
+      if (!run("UPDATE jobs SET due=? WHERE id=? AND due<=?", now + 30000, j.id, now).changes) continue;
       try {
         await amoPost(j.path, JSON.parse(j.body));
-        run("DELETE FROM jobs WHERE id=?", j.id);
       } catch {
         run(
           "UPDATE jobs SET attempt=attempt+1,due=? WHERE id=?",
           Date.now() + Math.min(3600000, 5000 * 2 ** Math.min(j.attempt, 9)),
           j.id,
         );
+        continue;
       }
+      run("DELETE FROM jobs WHERE id=?", j.id);
     }
   } finally {
     pumping = false;
   }
 }
-setInterval(pump, 5000).unref();
+scheduleDatabaseTask("amoCRM", 5000, pump);
 const put = (chat, m, remote = null) => {
   run(
     "INSERT INTO messages VALUES(?,?,?,?)",
@@ -415,7 +425,8 @@ const update = (m, remote = null) =>
     m.id,
   );
 const readReceipts = createReadReceipts(db, setStatus, signal);
-const delivery = { sent: 1, delivered: 2, read: 3, failed: 4 };
+// A late transport error can supersede acceptance, never proof of delivery.
+const delivery = { sent: 1, failed: 2, delivered: 3, read: 4 };
 function setStatus(m, status) {
   if (!delivery[status] || delivery[status] <= (delivery[m.status] || 0))
     return;
@@ -716,6 +727,8 @@ async function sendMessage(u, row, input, amoId = "") {
   requireWrite(u);
   const mid = trim(input.id, 120);
   if (!/^[\w-]{8,120}$/.test(mid)) bad(400, "Некорректный ID сообщения");
+  const batchRow = input.broadcast || mid.startsWith("batch-")
+    ? broadcasts.check(broadcastOwner(u), row, { ...input, id: mid }) : null;
   const existing = one("SELECT * FROM messages WHERE id=?", mid);
   if (existing) {
     if (existing.chat !== row.id) bad(409, "ID занят");
@@ -783,9 +796,10 @@ async function sendMessage(u, row, input, amoId = "") {
   if (row.channel === "SMS" && !isNote) {
     if (String(input.text ?? "").length > 4000)
       bad(400, "Текст SMS слишком длинный");
-    return transaction(() =>
-      smsService.queue(row, m, { ...input, batch: null }),
-    );
+    return transaction(() => {
+      if (batchRow) broadcasts.claim(mid);
+      return smsService.queue(row, m, { ...input, batch: null });
+    });
   }
   if (input.template) {
     if (
@@ -796,6 +810,7 @@ async function sendMessage(u, row, input, amoId = "") {
     m.template = input.template;
   }
   transaction(() => {
+    if (batchRow) broadcasts.claim(mid);
     put(row.id, m);
     if (file) run("UPDATE files SET chat=? WHERE id=?", row.id, file.id);
   });
@@ -805,9 +820,12 @@ async function sendMessage(u, row, input, amoId = "") {
     const quoted=prefix ? {...m,text:prefix+m.text,
       formats:formats.map(range=>({...range,start:range.start+prefix.length,end:range.end+prefix.length}))} : m;
     const outbound=card ? {...quoted,text:cardAnnouncement(card,quoted.text,authSettings.origin,row.channel),formats:[],nativeCard:true} : quoted;
-    const remote = JSON.parse(row.meta).accountId
+    const providerId = JSON.parse(row.meta).accountId
       ? await accounts.send(row, outbound, file, replyRemote)
       : await sendProvider(row, outbound, file);
+    if (!(typeof providerId === "string" && providerId.trim()) && !Number.isSafeInteger(providerId))
+      throw Error("Провайдер не вернул ID сообщения");
+    const remote = String(providerId);
     transaction(() => {
       m.status = "sent";
       update(m, remote);
@@ -1096,8 +1114,8 @@ async function route(req, res) {
   if (path === "/livez" && method === "GET")
     return json(res, { service: "BeChat", status: "live" });
   if (path === "/healthz" && method === "GET") {
-    if (!one("SELECT 1 AS healthy")?.healthy) bad(503, "База недоступна");
-    return json(res, { service: "BeChat", version: "1.6.7", status: "ok" });
+    if (storageCheck(db, dbPath).status !== "ok") bad(503, "Хранилище недоступно");
+    return json(res, { service: "BeChat", version: release.version, status: "ok" });
   }
   if (path==="/internal/analytics" && method==="GET") {
     if(!equal(env.BECHAT_ANALYTICS_TOKEN, req.headers.authorization?.replace(/^Bearer /,"")))bad(404,"Страница недоступна");
@@ -1183,6 +1201,10 @@ async function route(req, res) {
     let cardPromise;
     const card = () => cardPromise ||= context ? loadCardFor(u, context.type, context.id, context.phone) : Promise.resolve(null);
     const scopedChat = async (id) => visibleChat(id, u, await card());
+    if (path === "/api/broadcasts" && method === "GET") {
+      const owner = broadcastOwner(u);
+      return json(res, { batch: broadcasts.read(owner, url.searchParams.get("id") || ""), history: broadcasts.history(owner) });
+    }
     if (path.startsWith("/api/workbook/") && method==="GET") {
       const file=one("SELECT * FROM files WHERE id=?",decodeURIComponent(path.slice("/api/workbook/".length)));
       if(!file?.chat)bad(404,"Книга недоступна");
@@ -1437,13 +1459,19 @@ async function route(req, res) {
       const group = staff?.find(person=>person.uid===String(u.uid) && person.eligible)?.group;
       const owners = scope === "team" ? (group ? staff.filter(person=>person.eligible && person.group===group && person.uid!==String(u.uid)).map(person=>person.uid) : []) : [String(u.uid)];
       const workspace = mine || (scope ? await loadWorkspace(u.uid,owners) : null);
+      // Only the standalone manager inbox is owner-exclusive. Deal and team
+      // scopes still need corporate candidates and their per-card checks.
       const candidates = avatarIds ? many("SELECT * FROM chats WHERE id IN (SELECT value FROM json_each(?))",JSON.stringify(avatarIds)) :
-        direct ? many("SELECT * FROM chats WHERE id=?",requested) : many("SELECT * FROM chats ORDER BY rowid DESC");
+        direct ? many("SELECT * FROM chats WHERE id=?",requested) :
+        !workspace && !deal && u.role==="manager" ? many("SELECT * FROM chats WHERE owner=? ORDER BY rowid DESC",u.login) :
+        many("SELECT * FROM chats ORDER BY rowid DESC");
+      const ownerNames = new Map();
       const rows = candidates
         .flatMap((r) => {
           if (direct && r.id!==requested) return [];
           if (requestedChannel && r.channel!==requestedChannel) return [];
-          const m = metadata(r);
+          if (!ownerNames.has(r.owner)) ownerNames.set(r.owner,auth.nameFor(r.owner));
+          const m = metadata(r,ownerNames.get(r.owner));
           if (scope === "team" && (r.owner!==corporateOwner ||
               !grants.granted(r.channel==="SMS"?m.smsRoute:m.accountId,u.uid,"observe"))) return [];
           const keys = workspace || deal ? chatKeys(r) : [];
@@ -1482,16 +1510,17 @@ async function route(req, res) {
       }
       const size = Math.max(100,Math.min(2000,Number.parseInt(url.searchParams.get("limit")) || 100));
       const senderNames=new Map(many("SELECT id,label FROM direct_accounts WHERE status!='removed'").map(a=>[a.id,a.label]));
+      const messageTime="json_extract(m.body,'$.at')";
+      const history="SELECT m.body,v.edited_text,v.reaction FROM messages m LEFT JOIN message_views v ON v.message=m.id AND v.login=? WHERE m.chat=? AND COALESCE(v.hidden,0)=0";
+      const recentMessages=db.prepare(`${history} ORDER BY ${messageTime} DESC,m.rowid DESC LIMIT ?`);
       const chats = rows.map(({ m, contextDeal, matching }) => {
         const limit = feedOnly && url.searchParams.get("timeline")==="1" ? 0 : feedOnly ? 6 : compact ? (activeId===m.id ? size : 1) : -1;
         const anchorId = compact && activeId===m.id ? trim(url.searchParams.get("around"),120) : "";
-        const messageTime="json_extract(m.body,'$.at')";
-        const history="SELECT m.body,v.edited_text,v.reaction FROM messages m LEFT JOIN message_views v ON v.message=m.id AND v.login=? WHERE m.chat=? AND COALESCE(v.hidden,0)=0";
         const anchor=anchorId && one(`SELECT m.rowid,${messageTime} AS at FROM messages m
           LEFT JOIN message_views v ON v.message=m.id AND v.login=? WHERE m.chat=? AND m.id=? AND COALESCE(v.hidden,0)=0`,u.login,m.id,anchorId);
         const data = limit===0 ? [] : anchor ?
           many(`${history} AND (${messageTime},m.rowid)<=(?,?) ORDER BY ${messageTime} DESC,m.rowid DESC LIMIT ?`,u.login,m.id,anchor.at,anchor.rowid,limit+1) :
-          many(`${history} ORDER BY ${messageTime} DESC,m.rowid DESC LIMIT ?`,u.login,m.id,limit<0?limit:limit+1);
+          recentMessages.all(u.login,m.id,limit<0?limit:limit+1);
         const hasEarlier = limit>0 && data.length>limit;
         if (hasEarlier) data.pop();
         const after=anchor ? many(`${history} AND (${messageTime},m.rowid)>(?,?) ORDER BY ${messageTime},m.rowid LIMIT 41`,u.login,m.id,anchor.at,anchor.rowid) : [];
@@ -1611,6 +1640,12 @@ async function route(req, res) {
       return json(res, { id: fid, name, size: bytes.length, duration });
     }
     const v = parse(await readBody(req));
+    if (path === "/api/broadcasts" && method === "POST")
+      return json(res, { batch: broadcasts.start(broadcastOwner(u), v) });
+    if (path === "/api/broadcasts/finish" && method === "POST") {
+      broadcasts.finish(broadcastOwner(u), v?.id);
+      return json(res, { ok: true });
+    }
     if (path === "/api/chats" && method === "POST") {
       if (context || v.entity || v.entityId) {
         const deal = context ? await card() : await loadCardFor(u, v.entity, String(v.entityId));
@@ -1823,7 +1858,7 @@ async function route(req, res) {
           crmOrigin: authSettings.crm,
           accountId:authSettings.tenant,
           serviceOrigin: authSettings.origin,
-          version: "1.6.7",
+          version: release.version,
         }) +
         ";",
     );

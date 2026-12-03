@@ -201,7 +201,8 @@ window.beChatMessageMenu = (() => {
       });
   }
   async function forward(m) {
-    const choices = state.chats.filter((x) => x.id !== active && !x.archived);
+    const source = active, session = token;
+    const choices = state.chats.filter((x) => x.id !== source && !x.archived && !x.readOnly && !(m.file && x.channel==="SMS"));
     modal(
       "Переслать в диалог",
       choices
@@ -232,8 +233,14 @@ window.beChatMessageMenu = (() => {
               if (!blob) throw Error("Вложение недоступно");
               file = new File([blob], f.name, { type: f.type || blob.type });
             }
-            const dest = b.dataset.destination,
-              txt = [drafts[dest], m.text].filter(Boolean).join("\n\n");
+            if (!b.isConnected || !$("#modal").open || active!==source || session!==token) return;
+            const dest = b.dataset.destination;
+            const chat=state.chats.find(x=>x.id===dest);
+            if (!chat || chat.archived || chat.readOnly) throw Error("Диалог больше недоступен");
+            const saved=modeDrafts[dest+"|false"];
+            if (saved?.attachment || saved?.reply)
+              throw Error("В выбранном чате есть вложение или ответ. Завершите черновик перед пересылкой.");
+            const txt = [drafts[dest], m.text].filter(Boolean).join("\n\n");
             if (txt.length > 4000)
               throw Error("В черновике недостаточно места для пересылки");
             closeModal();
@@ -274,7 +281,7 @@ window.beChatMessageMenu = (() => {
         return;
       }
       if (action === "reply") {
-        note = false;
+        selectDraft(active,false);
         reply = replyDraft(m);
         renderCompose();
         $("#draft")?.focus();

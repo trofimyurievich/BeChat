@@ -3,11 +3,12 @@ const { chromium } = require("playwright"),
   path = require("path"),
   wait = (ms) => new Promise((r) => setTimeout(r, ms));
 (async () => {
-  const browser = await chromium.launch({ channel: "chrome" });
+  const browser = await chromium.launch({ channel: process.env.BECHAT_BROWSER || "chrome" });
   try {
     const p = await browser.newPage({ viewport: { width: 1280, height: 820 } });
     p.setDefaultTimeout(5000);
     p.on("pageerror", (e) => console.log("ERROR", e.message));
+    let batch = null, loseFinish = true;
     const calls = [],
       errors = [];
     p.on("pageerror", (e) => errors.push(e.message));
@@ -18,7 +19,9 @@ const { chromium } = require("playwright"),
         if (
           !document.querySelector("#bechat-loading") &&
           document.querySelector("#thread .msg") &&
-          document.querySelector("#draft")
+          document.querySelector("#draft")?.isContentEditable &&
+          document.querySelector("#draft").getClientRects().length &&
+          document.querySelector("#thread .msg").getClientRects().length
         ) {
           parent.postMessage({ ready: Date.now() }, "https://crm.test");
           return;
@@ -90,11 +93,29 @@ const { chromium } = require("playwright"),
           },
         });
       if (f.startsWith("api/files/image"))
-        return r.fulfill({ path: path.resolve("dist/assets/field.jpg") });
+        return r.fulfill({ path: path.resolve(process.argv[2] || "dist", "assets/field.jpg") });
+      if (f === "api/broadcasts") {
+        if (r.request().method() === "POST") {
+          const input = r.request().postDataJSON();
+          batch = { ...input, rows: input.rows.map((row, i) =>
+            ({ ...row, id: "message-" + i, status: "pending" })) };
+        }
+        return r.fulfill({ json: { batch, history: [] } });
+      }
+      if (f === "api/broadcasts/finish") {
+        batch = null;
+        if (loseFinish) {
+          loseFinish = false;
+          return r.abort();
+        }
+        return r.fulfill({ json: { ok: true } });
+      }
       if (f.endsWith("/messages")) {
         const body = r.request().postDataJSON();
         calls.push([f, body.id]);
         if (calls.length === 2) return r.abort();
+        if (batch) batch.rows.find(row => row.id === body.id).status = "sent";
+        if (calls.length === 5) return r.abort();
         return r.fulfill({ json: { id: body.id, status: "sent" } });
       }
       if (f === "api/accounts")
@@ -159,24 +180,14 @@ const { chromium } = require("playwright"),
         const duration = await p.evaluate(() => window.ms);
         const times = [];
         for (const id of ["b", "a", "b"]) {
-          const elapsed = await frame.evaluate(async (id) => {
-            const t = performance.now();
-            document.querySelector('[data-chat="' + id + '"]').click();
-            while (
-              !document
-                .querySelector("#thread")
-                .innerText.includes("История " + id)
-            ) {
-              if (performance.now() - t > 3000) throw Error("History timeout");
-              await new Promise(requestAnimationFrame);
-            }
-            await new Promise(requestAnimationFrame);
-            return Math.round(performance.now() - t);
-          }, id);
+          const start = performance.now();
+          await fr.locator('.chatrow[data-chat="' + id + '"]').click();
+          await frame.waitForFunction(id => document.querySelector("#thread").innerText.includes("История " + id), id);
+          const elapsed = Math.round(performance.now()-start);
           times.push(elapsed);
         }
         console.log(mode, repeat ? "repeat" : "first", duration, times);
-        if (!repeat || mode !== "workspace=1" || process.argv[2]) continue;
+        if (!repeat || mode !== "workspace=1" || process.env.BECHAT_TIMING_ONLY==="1") continue;
         const smsAvatar = fr.locator('.chatrow .contact-avatar[data-channel="SMS"]');
         assert.ok(await smsAvatar.evaluate(el => {
           const badge = el.querySelector(".channel-badge");
@@ -186,11 +197,14 @@ const { chromium } = require("playwright"),
         }), "SMS icon should fill the circular avatar");
         if (process.env.BECHAT_SHOTS)
           await smsAvatar.screenshot({path: path.join(process.env.BECHAT_SHOTS, "sms-avatar.png")});
-        await frame.evaluate(() => {
-          for (const id of ["b", "a"])
-            document.querySelector('[data-chat="' + id + '"]').click();
-        });
-        await wait(550);
+        await fr.locator('.chatrow[data-chat="a"]').click();
+        const slow = p.waitForRequest(r => r.url().includes("/api/state?") && new URL(r.url()).searchParams.get("active")==="b");
+        await fr.locator('.chatrow[data-chat="b"]').click();
+        const pending = await slow;
+        await fr.locator('.chatrow[data-chat="a"]').click();
+        await (await pending.response()).finished();
+        await frame.waitForFunction(() => !busy);
+        await fr.locator("#thread .msg").filter({hasText:"История a"}).first().waitFor();
         assert.match(await fr.locator("#thread").innerText(), /История a/);
         assert.doesNotMatch(
           await fr.locator("#thread").innerText(),
@@ -346,12 +360,37 @@ const { chromium } = require("playwright"),
         await fr.locator(".recipient input").nth(1).check();
         await fr.locator("#modal textarea").fill("Test");
         await fr.locator("#modal [type=submit]").click();
+        await fr.locator("#retry-batch").waitFor();
+        await p.reload();
+        await p.click("#go");
+        await fr.locator('[data-act="broadcast"]').click();
+        await fr.locator("#batch-results").waitFor();
+        assert.match(await fr.locator("#batch-results").innerText(), /Отправлено/);
         await fr.locator("#retry-batch").click();
         await fr.locator("#finish-batch").waitFor();
         assert.equal(calls.length, 3);
         assert.deepEqual(calls[1], calls[2]);
         assert.notEqual(calls[0][0], calls[1][0]);
         await fr.locator("#finish-batch").click();
+        await fr.locator("#finish-batch:not([disabled])").waitFor();
+        await fr.locator("#finish-batch").click();
+        await fr.locator("#modal").waitFor({ state: "hidden" });
+        await fr.locator('[data-act="broadcast"]').click();
+        await fr.locator(".recipient input").nth(0).check();
+        await fr.locator(".recipient input").nth(1).check();
+        await fr.locator("#modal textarea").fill("Accepted");
+        await fr.locator("#modal [type=submit]").click();
+        await fr.locator("#retry-batch").waitFor();
+        assert.match(await fr.locator("#batch-results").innerText(), /Результат неизвестен/);
+        await p.reload();
+        await p.click("#go");
+        await fr.locator('[data-act="broadcast"]').click();
+        await fr.locator("#finish-batch").waitFor();
+        assert.deepEqual(await fr.locator("#batch-results b").allTextContents(),["Отправлено","Отправлено"]);
+        assert.equal(await fr.locator("#retry-batch").count(),0);
+        assert.equal(calls.length,5);
+        await fr.locator("#finish-batch").click();
+        await fr.locator("#modal").waitFor({ state:"hidden" });
         console.log(
           "Race, gallery, viewer, PDF, voice autoplay/pause, theme, settings, backdrop, contact, unread and retry passed",
         );

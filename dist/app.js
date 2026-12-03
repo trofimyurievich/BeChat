@@ -69,7 +69,7 @@ let token = "",
 const modeDrafts = {}, drafts = {}, noteDrafts = {},
   draftBag = (internal=note) => internal ? noteDrafts : drafts,
   formatDrafts = new Map(), draftKey = () => active+"|"+String(note),
-  attempts = {},
+  attempts = {}, fileIdentities = new WeakMap(),
   editable = () => profile.role !== "Наблюдатель" && !c()?.readOnly;
 try {
   token = sessionStorage.getItem("bechat-session-v2") || "";
@@ -315,7 +315,9 @@ async function api(path, method = "GET", data, chat) {
   const requestToken=token;
   const res = await fetch(scopedPath("/api/" + path,chat), {
     method,
-    ...(path.startsWith("state?") || path==="deal-channels" || path==="deal-open" ? {signal:AbortSignal.timeout(30000)} : {}),
+    ...(method==="POST" && path.endsWith("/messages") ? {signal:AbortSignal.timeout(120000)} :
+      path.startsWith("broadcasts") || path.startsWith("state?") || path==="deal-channels" || path==="deal-open"
+        ? {signal:AbortSignal.timeout(30000)} : {}),
     headers: {
       "Content-Type": "application/json",
       Authorization: "Bearer " + token,
@@ -379,7 +381,21 @@ async function refresh() {
   crmOrigin = s.crmOrigin || "";
   const channelMatches = item => !requestedChannel || item.channel === requestedChannel;
   state = { chats: s.chats.filter(channelMatches), templates: s.templates, sharedSms:s.sharedSms, options:(s.options || []).filter(channelMatches), team:s.team, searchQuery:params.get("q")||"" };
-  if (!c()) active = state.chats.find(chat=>chat.id===s.selected)?.id || state.chats[0]?.id || "";
+  if (!c()) {
+    const previous=active;
+    selectDraft(state.chats.find(chat=>chat.id===s.selected)?.id || state.chats[0]?.id || "");
+    if (previous && previous!==active && !dealFeedMode) {
+      if ($("#modal").open && !["settings","login","broadcast"].includes(activeModal)) closeModal();
+      BeChatVoice.stop();
+      document.querySelector(".threadsearch")?.remove();
+      searchTerm=null;
+      searchSequence++;
+      aroundMessage=matchId="";
+      historyLimit=100;
+      // A list-only refresh must never leave the previous recipient's composer live.
+      render();
+    }
+  }
 }
 let phonePanel = {}, openingPhone = false;
 async function openPhoneChat(account = requestedSender) {
@@ -397,7 +413,7 @@ async function openPhoneChat(account = requestedSender) {
     }
     const result = await api("deal-open","POST",{accountId:account});
     if (session !== token) return;
-    active = result.id;
+    selectDraft(result.id);
     await refresh();
     if (session !== token) return;
     phonePanel = { sender:result.sender, account };
@@ -420,14 +436,21 @@ async function patch(fields) {
   }
   render();
 }
+function renderControls(container, markup) {
+  const focused = container.contains(document.activeElement) && document.activeElement;
+  container.innerHTML = markup;
+  if (!focused) return;
+  const key = ["act", "tab", "scope"].find(k => focused.dataset[k]);
+  if (key) container.querySelector(`[data-${key}="${CSS.escape(focused.dataset[key])}"]`)?.focus({preventScroll:true});
+}
 function renderRail() {
-  $("#railmain").innerHTML = [
+  renderControls($("#railmain"), [
     ["inbox", "chat", "Чаты"],
     ["archive", "archive", "Архив"],
     ...(profile.role!=="Наблюдатель" && state.chats.some(x=>!x.readOnly) ? [["broadcast","send","Рассылка"]] : []),
   ]
-    .map(([act, ico, label])=>`<button class="navbtn${folder===act?" sel":""}" data-act="${act}">${icon(ico)}<span>${label}</span></button>`)
-    .join("");
+    .map(([act, ico, label])=>`<button class="navbtn${folder===act?" sel":""}" data-act="${act}"${folder===act ? ' aria-current="page"' : ""}>${icon(ico)}<span>${label}</span></button>`)
+    .join(""));
 }
 let chatListMarkup = "";
 function setChatList(markup) {
@@ -442,7 +465,9 @@ function setChatList(markup) {
     if(old && old.dataset.photoVersion===row.firstElementChild.dataset.photoVersion &&
        old.dataset.channel===row.firstElementChild.dataset.channel) row.firstElementChild.replaceWith(old);
   }
+  const focused = list.contains(document.activeElement) && document.activeElement.dataset.chat;
   list.replaceChildren(template.content);
+  if (focused) list.querySelector(`[data-chat="${CSS.escape(focused)}"]`)?.focus({preventScroll:true});
 }
 function deliveryIcon(status) {
   const name={sent:"check",delivered:"checks",read:"checks"}[status];
@@ -450,32 +475,31 @@ function deliveryIcon(status) {
   return `<span class="receipt ${esc(status)}" role="img" aria-label="${esc(deliveryLabel[status])}">${icon(name)}</span>`;
 }
 function renderList() {
-  const counts = state.chats.filter((x) => !x.archived),
+  const counts = state.chats.filter((x) => folder === "archive" ? x.archived : !x.archived),
     titles = { inbox: "Входящие", pinned: "Закреплённые", archive: "Архив" };
   $("#listtitle").textContent = dealMode ? requestedChannel || "Диалоги сделки" : folder==="archive" ? titles.archive : workspaceMode ? "Переписки по сделкам" : titles[folder];
-  $('.heading [data-act="new"]').hidden=dealMode || workspaceMode;
+  $('.heading [data-act="new"]').hidden=dealMode || workspaceMode || profile.role==="Наблюдатель";
   const scopes=$("#workspace-tabs");
   scopes.hidden=!workspaceMode || !state.team;
-  scopes.innerHTML=scopes.hidden?"":[["mine","Мои чаты"],["team","Чаты команды"]].map(([value,label])=>
-    `<button type="button" class="tab${value===workspaceScope?" sel":""}" data-scope="${value}" aria-pressed="${value===workspaceScope}">${label}</button>`).join("");
-  $("#tabs").innerHTML = [
+  renderControls(scopes, scopes.hidden?"":[["mine","Мои чаты"],["team","Чаты команды"]].map(([value,label])=>
+    `<button type="button" class="tab${value===workspaceScope?" sel":""}" data-scope="${value}" aria-pressed="${value===workspaceScope}">${label}</button>`).join(""));
+  renderControls($("#tabs"), [
     ["all", "Все", counts.length],
     ["unanswered", "Без ответа", counts.filter((x) => x.unanswered).length],
   ]
     .map(
       ([v, t, n]) =>
-        `<button class="tab ${v === tab ? "sel" : ""}" data-tab="${v}">${t}<span>${n}</span></button>`,
+        `<button class="tab ${v === tab ? "sel" : ""}" data-tab="${v}" aria-pressed="${v === tab}">${t}<span>${n}</span></button>`,
     )
-    .join("");
+    .join(""));
   const normalize=value=>String(value||"").toLowerCase().replaceAll("ё","е");
   const q=normalize(query.trim());
   const byContact=x=>[x.name,x.phone,x.smsNumber,x.channel,x.company,x.username,x.currentDealName]
     .some(field=>normalize(field).includes(q));
   const byMessage=x=>state.searchQuery===query.trim() && x.searchMatch || x.messages.some(m=>normalize(m.text).includes(q));
-  const items = state.chats
+  const items = counts
     .filter(
       (x) =>
-        (folder === "archive" ? x.archived : !x.archived) &&
         (folder !== "pinned" || x.pinned) &&
         (tab !== "unanswered" || x.unanswered) &&
         (!q || byContact(x) || byMessage(x)),
@@ -887,6 +911,7 @@ function setDraftSelection(input,start,end=start) {
   selection.addRange(range);
 }
 function syncDraft(input,value,selection,redraw) {
+  if (input.dataset.key!==draftKey() || !input.isConnected) return;
   const key=draftKey(), previous=formatDrafts.get(key)||[];
   formatDrafts.set(key,BeChatText.edited(draftBag()[active]||"",value,previous));
   draftBag()[active]=value;
@@ -1072,6 +1097,19 @@ function replyDraft(message) {
 function replyFields(draft) {
   return draft ? { quote: draft.text, replyTo: draft.id } : {};
 }
+// The server may also change the selection when a deal leaves the accessible list.
+function selectDraft(id, internal=false) {
+  if (active===id && note===internal) return;
+  if (active && (attachment || reply)) modeDrafts[draftKey()]={attachment,reply};
+  BeChatAttachments.close();
+  BeChatMedia.cancel();
+  active=id;
+  note=internal;
+  const saved=modeDrafts[draftKey()];
+  attachment=saved?.attachment||null;
+  reply=saved?.reply||null;
+  delete modeDrafts[draftKey()];
+}
 function openChat(id) {
   feedbackOpen=false;
   if(manualUnread.has(id))markUnread(id,false);
@@ -1079,8 +1117,7 @@ function openChat(id) {
   BeChatAttachments.close();
   BeChatMedia.cancel();
   if(active!==id)BeChatVoice.stop();
-  if (active) modeDrafts[active+"|"+String(note)]={attachment,reply};
-  active = id;
+  selectDraft(id);
   const cached=recentThreads.get(id), target=c();
   if(target && cached?.scope===workspaceScope && cached.chat.currentDeal===target.currentDeal &&
      cached.chat.messages.at(-1)?.id===target.messages.at(-1)?.id) {
@@ -1089,17 +1126,12 @@ function openChat(id) {
   }
   historyLimit = 100;
   aroundMessage = "";
-  const saved=modeDrafts[id+"|false"];
-  attachment = saved?.attachment||null;
-  reply = saved?.reply||null;
   searchTerm = null;
   searchSequence++;
   matchId=""; matchedCount=0;
   note = false;
   document.body.classList.add("chat-open");
   document.querySelector(".threadsearch")?.remove();
-  $("#thread").classList.remove("switching");
-  void $("#thread").offsetWidth;
   $("#thread").classList.add("switching");
   render();
   guarded(async()=>{await refresh(); if(active===id) render();});
@@ -1197,7 +1229,7 @@ function openContactPhoto(chat) {
   });
 }
 async function send() {
-  if (sending || !editable() || !c()) return;
+  if (sending || !editable() || !c() || $("#draft")?.dataset.key!==draftKey()) return;
   const x = c(),
     raw = draftBag()[active] || "",
     txt = raw.trim(),
@@ -1213,20 +1245,20 @@ async function send() {
   const trimStart=raw.length-raw.trimStart().length;
   const formats=BeChatText.formats(txt,(formatDrafts.get(draftKey())||[]).map(r=>({...r,
     start:Math.max(0,r.start-trimStart),end:Math.min(txt.length,r.end-trimStart)})),isNote?"Telegram":x.channel);
+  if (f && !f.card && !fileIdentities.has(f)) fileIdentities.set(f,sid());
   const fingerprint = JSON.stringify([
     txt,
     formats,
-    f?.name,
-    f?.size,
-    f?.lastModified,
+    fileIdentities.get(f),
     f?.card, f?.beChatKind,
     q,
     isNote,
     x.channel === "SMS" ? smsSchedule[active] : null,
   ]);
-  let attempt = attempts[x.id];
+  const key=draftKey(), session=token;
+  let attempt = attempts[key];
   if (attempt?.fingerprint !== fingerprint)
-    attempt = attempts[x.id] = { id: sid(), fingerprint };
+    attempt = attempts[key] = { id: sid(), fingerprint };
   if(!isNote)prepareSound(x.channel);
   const msg = {
     id: attempt.id,
@@ -1247,7 +1279,7 @@ async function send() {
   try {
     if(f?.card) msg.card=f.card;
     else if (f) {
-      {
+      if (!attempt.upload) {
         const r = await fetch("/api/files", {
           method: "POST",
           headers: {
@@ -1256,31 +1288,44 @@ async function send() {
             "Content-Type": "application/octet-stream",
           },
           body: f,
+          signal: AbortSignal.timeout(120000),
         });
         const j = await r.json();
         if (!r.ok) throw Error(j.error);
-        msg.file = f.beChatKind ? {...j,kind:f.beChatKind} : j;
+        if (!j.id) throw Error("Сервер не подтвердил загрузку файла.");
+        attempt.upload = f.beChatKind ? {...j,kind:f.beChatKind} : j;
       }
+      msg.file = attempt.upload;
     }
     {
+      if (session!==token) return;
       const result=await api("chats/" + encodeURIComponent(x.id) + "/messages", "POST", msg,x);
-      if(!isNote && active===x.id && result.id===msg.id && ["sent","delivered","read"].includes(result.status))
+      if (session!==token) return;
+      if (result?.id!==msg.id) throw Error("Сервер не подтвердил сообщение. Проверьте историю.");
+      if(!isNote && active===x.id && ["sent","delivered","read"].includes(result.status))
         playSent(x.channel,result.id);
-      await refresh();
     }
-    if (!isNote) delete smsSchedule[x.id];
-    delete modeDrafts[x.id+"|"+String(isNote)];
-    delete attempts[x.id];
+    // The POST has completed. A failed history fetch must not offer a new send.
+    if (!isNote && x.channel==="SMS" && smsSchedule[x.id]===msg.smsAt) delete smsSchedule[x.id];
+    const saved=modeDrafts[key];
+    if (saved?.attachment===f && saved?.reply===q) delete modeDrafts[key];
+    delete attempts[key];
     if ((draftBag(isNote)[x.id]||"").trim()===txt) {
       delete draftBag(isNote)[x.id];
       formatDrafts.delete(x.id+"|"+String(isNote));
     }
-    if (active === x.id && note === isNote && attachment===f) {
+    if (active === x.id && note === isNote && attachment===f && reply===q) {
       attachment = null;
       reply = null;
     }
-    render();
-    $("#draft")?.focus();
+    if (draftKey()===key && !feedbackOpen) renderCompose();
+    try {
+      await refresh();
+      if (session===token) render(active===x.id);
+    } catch (error) {
+      if (session===token) toast("Сервер принял сообщение. Историю обновить не удалось. " + error.message);
+    }
+    if (session===token && draftKey()===key && !feedbackOpen && !activeModal) $("#draft")?.focus();
   } finally {
     sending = false;
     if ($("#draft")) $("#draft").contentEditable = "plaintext-only";
@@ -1356,6 +1401,7 @@ async function handle(act) {
   }
   if (act === "back") {
     document.body.classList.remove("chat-open");
+    ($("#chatlist .chatrow.sel") || $("#chatlist")).focus();
     return;
   }
   if (act === "sms-settings") return openSmsCenter();
@@ -1489,15 +1535,7 @@ async function handle(act) {
   if (act === "message" || act === "note") {
     BeChatAttachments.close();
     BeChatMedia.cancel();
-    const nextNote=act==="note";
-    if (note!==nextNote) {
-      const key=active+"|"+String(note);
-      modeDrafts[key]={attachment,reply};
-      const next=modeDrafts[active+"|"+String(nextNote)];
-      attachment=next?.attachment||null;
-      reply=next?.reply||null;
-    }
-    note = nextNote;
+    selectDraft(active,act==="note");
     renderCompose();
     $("#draft").focus();
     return;
@@ -1616,14 +1654,16 @@ async function handle(act) {
     return;
   }
   if (act === "wabapreset") {
+    const session=token;
     const names = await api("wa-templates");
+    if (session!==token || active!==x.id || !editable() || !$("#modal").open) return;
     if (!names.length) throw Error("На сервере нет одобренных шаблонов");
     modal(
       "Одобренные шаблоны",
       names
         .map(
           (t) =>
-            `<button class="modalbtn" data-wa="${esc(t.name)}">${icon("templates")}${esc(t.name)}</button>`,
+            `<button class="modalbtn" data-wa="${esc(t.name)}" data-wa-chat="${esc(x.id)}">${icon("templates")}${esc(t.name)}</button>`,
         )
         .join(""),
     );
@@ -1827,14 +1867,21 @@ document.addEventListener("click", (e) =>
       return;
     }
     if (a.wa) {
-      await api("chats/" + encodeURIComponent(active) + "/messages", "POST", {
-        id: sid(),
-        side: "out",
-        text: a.wa,
-        template: a.wa,
-      });
+      if (target.disabled || !$("#modal").open || a.waChat!==active || !editable() || c()?.channel!=="WhatsApp") return;
+      const chat=c(), session=token;
+      target.disabled=true;
+      a.waId ||= sid();
+      try {
+        const result=await api("chats/" + encodeURIComponent(chat.id) + "/messages", "POST", {
+          id:a.waId, side:"out", text:a.wa, template:a.wa,
+        },chat);
+        if (session!==token) return;
+        if (result?.id!==a.waId) throw Error("Проверьте отправку шаблона в истории.");
+        if (target.isConnected) closeModal();
+      } finally {
+        target.disabled=false;
+      }
       await refresh();
-      closeModal();
       render();
       return;
     }

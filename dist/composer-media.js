@@ -22,16 +22,18 @@ const BeChatMedia = (() => {
   }
   async function deliver(message) {
     if(sendingMedia || sending || !allowed() || active!==message.chat) throw Error("Сначала вернитесь в выбранный диалог");
+    const target=c(), session=token;
     sendingMedia=true;
     try {
       if (!message.upload) {
         const res=await fetch("/api/files",{method:"POST",headers:{Authorization:"Bearer "+token,
-          "Content-Type":"application/octet-stream","X-Filename":encodeURIComponent(message.name),"X-BeChat-Media":message.kind},body:message.blob});
+          "Content-Type":"application/octet-stream","X-Filename":encodeURIComponent(message.name),"X-BeChat-Media":message.kind},body:message.blob,signal:AbortSignal.timeout(120000)});
         const value=await res.json();
         if(!res.ok) throw Error(value.error||"Не удалось загрузить вложение");
         message.upload={...value,kind:message.kind==="voice"?"audio":message.kind};
       }
-      await api("chats/"+encodeURIComponent(message.chat)+"/messages","POST",{id:message.id,file:message.upload,text:message.caption||"",...replyFields(message.quote)});
+      if (session!==token) throw Error("Вход изменился. Проверьте переписку.");
+      await api("chats/"+encodeURIComponent(message.chat)+"/messages","POST",{id:message.id,file:message.upload,text:message.caption||"",...replyFields(message.quote)},target);
       if(active===message.chat && reply===message.quote) reply=null;
     } finally {sendingMedia=false;}
   }

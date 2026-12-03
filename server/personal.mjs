@@ -513,26 +513,19 @@ export function createPersonal(db, onMessage, options = {}) {
       fail(409, "Подключите ваш личный аккаунт");
     if (m.template)
       fail(400, "Для личного аккаунта выберите обычное сообщение");
-    return String(
-      await request(
-        live,
-        "send",
-        {
-          peer: meta.remotePeer,
-          text: a.channel==="WhatsApp" ? messageContent.whatsApp(m.text,m.formats) : m.text,
-          formats: m.formats || [],
-          ...(m.nativeCard ? {nativeCard:true} : {}),
-          ...(a.channel === "MAX" && replyRemote ? { replyTo: replyRemote } : {}),
-          file: file
-            ? {
-                name: file.name, kind:m.file?.kind, duration:m.file?.duration,
-                bytes: Buffer.from(file.bytes).toString("base64"),
-              }
-            : null,
-        },
-        90000,
-      ),
-    );
+    return request(live, "send", {
+      peer: meta.remotePeer,
+      text: a.channel==="WhatsApp" ? messageContent.whatsApp(m.text,m.formats) : m.text,
+      formats: m.formats || [],
+      ...(m.nativeCard ? {nativeCard:true} : {}),
+      ...(a.channel === "MAX" && replyRemote ? { replyTo: replyRemote } : {}),
+      file: file
+        ? {
+            name: file.name, kind:m.file?.kind, duration:m.file?.duration,
+            bytes: Buffer.from(file.bytes).toString("base64"),
+          }
+        : null,
+    }, 90000);
   }
   const restored = db
     .prepare(

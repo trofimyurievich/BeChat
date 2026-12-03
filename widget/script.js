@@ -757,7 +757,7 @@ define(["jquery"], function ($) {
       const phone=target==="phone" ? normalized(value) : "";
       if (target === "phone" && (!/^\+[1-9]\d{6,14}$/.test(phone) || !location.pathname.startsWith("/leads/detail/"))) return;
       const contextKey=workspace?"workspace":location.pathname+"#"+phone+"#"+account;
-      if (panel && panelPath===contextKey) {
+      if (panel && panelPath===contextKey && panel.querySelector("iframe")) {
         const frame=panel.querySelector("iframe");
         if(settings)frame.contentWindow.postMessage({type:"bechat:panel:settings"},new URL(frame.src).origin);
         frame.focus();return;
@@ -776,8 +776,11 @@ define(["jquery"], function ($) {
       close.style.cssText="grid-column:2;grid-row:1;align-self:start;justify-self:end;margin-top:12px;width:32px;height:32px;border:0;border-radius:12px 0 0 12px;background:transparent;cursor:pointer;padding:0;display:grid;place-items:center";
       close.addEventListener("click",leave);
       const content=frame(!workspace,false,workspace)[0];
-      if(settings){const url=new URL(content.src);url.searchParams.set("open","settings");content.src=url.href;}
-      if(phone){
+      if(!content.matches("iframe")) {
+        content.setAttribute("role","alert");
+        content.style.cssText="color:white;padding:16px";
+      } else if(settings){const url=new URL(content.src);url.searchParams.set("open","settings");content.src=url.href;}
+      else if(phone){
         const url=new URL(content.src);
         url.searchParams.set("phone",phone);
         url.searchParams.set("mode","phone");
@@ -841,6 +844,10 @@ define(["jquery"], function ($) {
       anchor.after(sidebar);
     }
     function workspacePage(holder){
+      for (const old of holder.find(".bechat-workspace iframe")) {
+        frames.delete(old);
+        authorizedFrames.delete(old);
+      }
       holder.empty().append($("<div>",{class:"bechat-workspace"}).css({height:"calc(100vh - 60px)",minHeight:400})
         .append(frame(false,false,true)));
     }

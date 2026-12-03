@@ -3,7 +3,9 @@
 .wordmark .brand-stage::before {display:none}
 .navbtn {width:56px;max-width:100%;height:auto;min-height:44px;display:grid;place-items:center;gap:4px;padding:5px 2px}
 .navbtn span {font-size:9px;white-space:nowrap;line-height:1.05}
-.rail #railmain,.railbottom {width:100%;display:grid;gap:7px;justify-items:center}
+@media (width > 640px) {
+  .rail #railmain,.railbottom {width:100%;grid-template-columns:minmax(0,1fr);gap:7px}
+}
 #workspace-tabs {margin-bottom:5px}
 .contact-avatar,.feedback-avatar {position:relative;flex:none}
 .contact-avatar > .channel-badge,.feedback-avatar > img {width:80%;height:80%}

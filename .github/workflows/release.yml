@@ -12,6 +12,12 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
+          cache: npm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: npm ci
+      - run: npx playwright install --with-deps chrome webkit
       - name: Check version and run tests
         run: |
           test "v$(node -p 'require("./package.json").version')" = "$GITHUB_REF_NAME"
@@ -22,10 +28,21 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release download sms-v1.2.2 --pattern BeChat-SMS.apk
-          echo "643f2f4c6f578eee177e7d02415a83954b86172b7e2af07d887d367bacceee3f  BeChat-SMS.apk" | sha256sum -c -
+          gh release download "$(python3 scripts/release.py --sms-tag)" --pattern BeChat-SMS.apk
           python3 scripts/release.py --apk BeChat-SMS.apk
           cp BeChat-SMS.apk build/release/
+      - name: Exercise packaged server, clients and both widgets
+        run: |
+          unzip -q build/release/BeChat-Server-*.zip -d build/candidate
+          unzip -q build/candidate/widget.zip -d build/candidate/widget
+          unzip -q build/release/widget-public.zip -d build/candidate/widget-public
+          cd build/candidate
+          npm test
+          python3 -B tests/test_personal_content.py
+          npm run test:browser
+          node tests/browser-widget.cjs widget-public
+          BECHAT_BROWSER=webkit node tests/mobile-navigation.cjs
+          bash tests/workbook-container.sh
       - uses: actions/upload-artifact@v4
         with:
           name: server

@@ -56,15 +56,13 @@ async function sendProvider(chat, m, file, account = env) {
       fd.append("document", new Blob([file.bytes]), file.name);
       if (m.text) fd.append("caption", m.text);
       if (entities.length) fd.append("caption_entities",JSON.stringify(entities));
-      return String(
-        (await remote(tg("sendDocument"), { method: "POST", body: fd })).result
-          .message_id,
-      );
+      const response = await remote(tg("sendDocument"), { method: "POST", body: fd });
+      return response.result?.message_id;
     }
-    return String(
-      (await post(tg("sendMessage"), { chat_id: chat.peer, text: m.text, ...(entities.length?{entities}:{}) }))
-        .result.message_id,
-    );
+    const response = await post(tg("sendMessage"), {
+      chat_id: chat.peer, text: m.text, ...(entities.length ? {entities} : {}),
+    });
+    return response.result?.message_id;
   }
   const base = {
     messaging_product: "whatsapp",
@@ -90,6 +88,8 @@ async function sendProvider(chat, m, file, account = env) {
       headers: auth(),
       body: fd,
     });
+    if (typeof id !== "string" || !id.trim())
+      throw Object.assign(Error("WhatsApp не подтвердил ID файла"), { definite: true });
     message = {
       type: "document",
       document: {

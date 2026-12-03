@@ -1,3 +1,4 @@
+import { scheduleDatabaseTask } from "./maintenance.mjs";
 import {
   createHash,
   createHmac,
@@ -262,8 +263,7 @@ export function createAuth(db, cfg, { readBody, json }) {
     ])
       q("DELETE FROM " + table + " WHERE until<=?").run(seconds());
   }
-  const timer = setInterval(sweep, 60000);
-  timer.unref();
+  const timer = scheduleDatabaseTask("sessions", 60000, sweep);
   async function route(req, res, url) {
     const path = url.pathname,
       method = req.method,

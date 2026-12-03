@@ -36,10 +36,14 @@ async function convert(source, extension) {
         parts.push(chunk);
       });
       res.on("error",reject);
-      res.on("end",()=>resolve({
-        pdf:Buffer.concat(parts,total),
-        sheets:String(res.headers["x-workbook-sheets"]||""),
-      }));
+      res.on("end",()=>{
+        const pdf=Buffer.concat(parts,total);
+        if (pdf.subarray(0,5).toString()!=="%PDF-" || !/%%EOF\s*$/.test(pdf.subarray(-1024).toString("latin1"))) {
+          reject(failure(422,"Получен неполный предпросмотр. Повторите попытку или скачайте оригинал."));
+          return;
+        }
+        resolve({ pdf, sheets:String(res.headers["x-workbook-sheets"]||"") });
+      });
     });
     req.on("error",()=>reject(failure(503,"Предпросмотр книги временно недоступен. Оригинал можно скачать.")));
     req.end(bytes);
