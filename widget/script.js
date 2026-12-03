@@ -34,7 +34,10 @@ define(["jquery"], function ($) {
       "ВКонтакте": ["#85b9ff", "M4 7h3c.2 4.4 2.1 6.3 3.6 6.7V7h2.8v3.8c1.5-.2 3-1.9 3.5-3.8h2.8c-.4 2.4-2.3 4.1-3.6 4.8 1.3.6 3.5 2.1 4.3 5.2h-3.1c-.6-1.9-2-3.4-3.9-3.6V17H13C7.4 17 4.2 13.2 4 7Z"],
       SMS: ["#adc4ff", "M3 5h18v14H3zm2 2v1l7 5 7-5V7l-7 5z"],
     };
-    const menuChoices = new Map(), pendingMenu = new Map(), menuGroups = new WeakMap();
+    const menuRequests = new Map(), menuGroups = new WeakMap();
+    let menuSequence = 0;
+    const menuKey = phone => [currentUID(),location.pathname,phone].join("|");
+    const validPhone = phone => /^\+[1-9]\d{6,14}$/.test(phone);
     function widgetStyles(){
       if(document.getElementById("bechat-widget-style"))return;
       const sheet=document.createElement("style");sheet.id="bechat-widget-style";
@@ -54,6 +57,7 @@ define(["jquery"], function ($) {
 .bechat-phone-choice span:last-child {display:grid;min-width:0;gap:1px}
 .bechat-phone-choice small {font-size:11px;opacity:.82;overflow:hidden;text-overflow:ellipsis}
 .bechat-phone-message {display:block;max-width:230px;padding:5px 8px;font-size:12px;white-space:normal}
+.bechat-phone-retry {min-height:30px}
 .bechat-phone-choice.tips-item:hover,.bechat-phone-choice.tips-item:focus-visible {background:rgba(127,157,236,.18)}
 .card-widgets__widget:has(>.bechat-caption)>.card-widgets__widget__body {padding:7px 8px;background:#0c1931}
 .bechat-actions {display:grid;grid-template-columns:minmax(0,1fr) 34px;gap:6px}
@@ -93,7 +97,7 @@ define(["jquery"], function ($) {
         const menu = action.closest(".card-cf-actions-tip");
         if (visited.has(menu)) continue;
         visited.add(menu);
-        const group = menuGroups.get(menu);
+        let group = menuGroups.get(menu);
         for (const copy of menu.querySelectorAll(".bechat-phone-choices"))
           if (copy !== group) copy.remove();
         if (!action.dataset.bechatPhone) {
@@ -105,57 +109,95 @@ define(["jquery"], function ($) {
         }
         const field = action.closest(".js-linked-with-actions")?.querySelector("input.control-phone__formatted");
         const actionPhone = normalized(action.dataset.value);
-        const phone = /^\+[1-9]\d{6,14}$/.test(actionPhone) ? actionPhone : normalized(field?.value);
-        const key = location.pathname + "/" + phone;
-        if (group && group.dataset.phone !== phone) group.remove();
-        if (!/^\+[1-9]\d{6,14}$/.test(phone) || !feed?.isConnected || !authorizedFrames.has(feed)) {
+        const phone = validPhone(actionPhone) ? actionPhone : normalized(field?.value);
+        const key = menuKey(phone);
+        if (!validPhone(phone)) {
           group?.remove();
           continue;
         }
-        const cached = menuChoices.get(key);
-        if (cached?.until > Date.now()) {
-          if (group?.dataset.request === String(cached.until) && group.dataset.phone === phone) {
-            if (action.nextElementSibling !== group) action.after(group);
-            continue;
-          }
+        if (group?.bechatKey !== key) {
           group?.remove();
-          const rows = document.createElement("div");
-          rows.className = "bechat-phone-choices";
-          rows.dataset.request = String(cached.until);
-          rows.dataset.phone = phone;
-          for (const { id, channel, label, corporate, writable } of cached.options) {
-            const row = document.createElement("button");
-            row.type = "button";
-            row.className = "tips-item bechat-phone-choice";
-            row.append(channelLogo(channel));
-            const text = document.createElement("span"), detail = document.createElement("small");
-            text.append(channel);
-            const kind = corporate ? "Общий" : "Личный";
-            detail.textContent = (label ? kind + " · " + label : kind + " аккаунт") +
-              (writable ? "" : " · Только чтение");
-            text.append(detail);
-            row.append(text);
-            row.addEventListener("click", event => {
-              event.stopPropagation();
-              show("phone", phone, id);
-            });
-            rows.append(row);
-          }
-          if (!cached.options.length) {
-            const message = document.createElement("span");
-            message.className = "bechat-phone-message";
-            message.textContent = cached.error || "Для номера нет доступных каналов BeChat";
-            rows.append(message);
-          }
-          menuGroups.set(menu,rows);
-          action.after(rows);
-        } else if ((pendingMenu.get(key) || 0) <= Date.now()) {
-          if (group) group.remove();
-          if (pendingMenu.size > 30) pendingMenu.clear();
-          pendingMenu.set(key, Date.now()+2500);
-          feed.contentWindow.postMessage({type:"bechat:menu:channels", phone}, new URL(feed.src).origin);
+          group = document.createElement("div");
+          group.className = "bechat-phone-choices";
+          group.bechatKey = key;
+          menuGroups.set(menu,group);
+        }
+        if (action.nextElementSibling !== group) action.after(group);
+        let request = menuRequests.get(key);
+        if (!request || (group.bechatRequest !== request && request.until < Date.now())) {
+          request = startMenuRequest(key,phone);
+        }
+        sendMenuRequest(request);
+        paintPhoneMenu(group,request);
+      }
+    }
+    function startMenuRequest(key,phone) {
+      if (menuRequests.size >= 30 && !menuRequests.has(key)) {
+        const oldest = menuRequests.keys().next().value;
+        clearTimeout(menuRequests.get(oldest).timer);
+        menuRequests.delete(oldest);
+      }
+      const request = {key,phone,id:String(++menuSequence),until:Infinity};
+      request.timer = setTimeout(()=>{
+        if (menuRequests.get(key)!==request) return;
+        request.result = {error:request.frame ? "BeChat не успел загрузить каналы." : "Не удалось подключиться к BeChat."};
+        request.until = 0;
+        dressPhoneMenu();
+      },15000);
+      menuRequests.set(key,request);
+      return request;
+    }
+    function sendMenuRequest(request) {
+      if (request.result || request.frame || !feed?.isConnected || authorizedFrames.get(feed)!==currentUID()) return;
+      request.frame = feed;
+      feed.contentWindow.postMessage({type:"bechat:menu:channels",phone:request.phone,requestId:request.id},new URL(feed.src).origin);
+    }
+    function paintPhoneMenu(group,request) {
+      if (group.bechatRequest===request && group.bechatResult===request.result && group.bechatFrame===request.frame) return;
+      group.bechatRequest = request;
+      group.bechatResult = request.result;
+      group.bechatFrame = request.frame;
+      const { options = [], error, emptyReason } = request.result || {};
+      const rows = [];
+      for (const { id, channel, label, corporate, writable } of options) {
+        const row = document.createElement("button");
+        row.type = "button";
+        row.className = "tips-item bechat-phone-choice";
+        row.append(channelLogo(channel));
+        const text = document.createElement("span"), detail = document.createElement("small");
+        text.append(channel);
+        const kind = corporate ? "Общий" : "Личный";
+        detail.textContent = (label ? kind+" · "+label : kind+" аккаунт") + (writable ? "" : " · Только чтение");
+        text.append(detail);
+        row.append(text);
+        row.addEventListener("click",event=>{
+          event.stopPropagation();
+          show("phone",request.phone,id);
+        });
+        rows.push(row);
+      }
+      if (!rows.length) {
+        const message = document.createElement("span");
+        message.className = "bechat-phone-message";
+        message.setAttribute("role","status");
+        message.textContent = request.result
+          ? error || emptyReason || "Нет доступных каналов для этой сделки."
+          : request.frame ? "Загружаем каналы BeChat…" : "Подключаем BeChat…";
+        rows.push(message);
+        if (request.result) {
+          const retry = document.createElement("button");
+          retry.type = "button";
+          retry.className = "tips-item bechat-phone-choice bechat-phone-retry";
+          retry.textContent = "Обновить список";
+          retry.addEventListener("click",event=>{
+            event.stopPropagation();
+            startMenuRequest(request.key,request.phone);
+            dressPhoneMenu();
+          });
+          rows.push(retry);
         }
       }
+      group.replaceChildren(...rows);
     }
     function source(context) {
       let url;
@@ -185,7 +227,7 @@ define(["jquery"], function ($) {
     const frames = new Set();
     let feed, observer, panel, resizePanel, opener, panelPath, contactSignature = "", lastContacts = [], photosById = new Map();
     const normalized=value=>{
-      let n=String(value||"").replace(/[^\d]/g,"");
+      let n=String(value||"").replace(/[^\d]/g,"").replace(/^00/,"");
       if (/^8\d{10}$/.test(n)) n="7"+n.slice(1);
       return "+"+n;
     };
@@ -285,7 +327,15 @@ define(["jquery"], function ($) {
       }catch{/* Do not replace saved identifiers with a partial card after a network error. */}
       finally{if(loadingCard===current)loadingCard=null;}
     }
-    function invalidateCard() {clearTimeout(cardTimer);cardTimer=setTimeout(()=>{refreshedAt=0;requestPhotos();},1000);}
+    function invalidateCard() {
+      clearTimeout(cardTimer);
+      cardTimer=setTimeout(()=>{
+        refreshedAt=0;
+        requestPhotos();
+        clearMenuRequests();
+        dressPhoneMenu();
+      },1000);
+    }
     function putPhotos() {
       for (const form of document.querySelectorAll(".js-card-fields form.linked-form[action*='/contacts/']")) {
         const holder=form.querySelector(".linked-form__field-userpic_inner");
@@ -319,12 +369,15 @@ define(["jquery"], function ($) {
           event.origin===new URL(panel.querySelector("iframe").src).origin && message?.type==="bechat:panel:close") {leave();return;}
       if (feed?.isConnected && event.source === feed.contentWindow && event.origin === new URL(feed.src).origin) {
         if (message?.type === "bechat:menu:channels:result" && Array.isArray(message.options)) {
-          const key = location.pathname + "/" + message.phone;
-          if (!pendingMenu.has(key)) return;
-          pendingMenu.delete(key);
-          if (menuChoices.size > 30) menuChoices.clear();
+          const request = menuRequests.get(menuKey(message.phone));
+          if (!request || request.frame!==feed || message.requestId!==request.id) return;
+          clearTimeout(request.timer);
           const options = message.options.filter(option=>option && typeof option.id === "string" && Object.hasOwn(channelMarks,option.channel));
-          menuChoices.set(key,{options,error:typeof message.error === "string" ? message.error : "",until:Date.now()+10000});
+          request.result = {options,
+            error:typeof message.error === "string" ? message.error : "",
+            emptyReason:typeof message.emptyReason === "string" ? message.emptyReason : "",
+          };
+          request.until = options.length ? Date.now()+10000 : 0;
           dressPhoneMenu();
           return;
         }
@@ -614,16 +667,18 @@ define(["jquery"], function ($) {
     }
     function mountFeed() {
       dressCaption();
-      dressPhoneMenu();
       const match = location.pathname.match(/^\/leads\/detail\/(\d+)/);
       const parent = match && document.querySelector(".js-card-feed .notes-wrapper__scroller-inner");
       if (feed && (!parent || feed.parentNode !== parent || feed.dataset.lead !== match[1])) {
         resetHistory();
+        authorizedFrames.delete(feed);
+        clearMenuRequests();
         frames.delete(feed);
         feed.remove();
         feed = null;
       }
       if (panel && panelPath!=="workspace" && !panelPath?.startsWith(location.pathname+"#")) leave();
+      dressPhoneMenu();
       if (feed) { requestPhotos(); putPhotos(); if(history.length)scheduleHistory(); }
       if (!parent || feed || !source(true)) return;
       contactSignature="";refreshedAt=0;cachedCard=null;lastContacts=[];photosById.clear();
@@ -631,6 +686,10 @@ define(["jquery"], function ($) {
       feed.dataset.lead = match[1];
       feed.style.cssText = "display:block;width:100%;height:72px;border:0;margin:8px 0;color-scheme:dark";
       parent.insertBefore(feed, parent.querySelector(":scope > .notes-wrapper__online"));
+    }
+    function clearMenuRequests() {
+      for (const request of menuRequests.values()) clearTimeout(request.timer);
+      menuRequests.clear();
     }
     function leave() {
       resizePanel?.disconnect();
@@ -808,7 +867,8 @@ define(["jquery"], function ($) {
       destroy: function () {
         observer?.disconnect();clearTimeout(cardTimer);
         sidebar?.remove();sidebar=null;
-        menuChoices.clear();pendingMenu.clear();
+        clearMenuRequests();
+        document.querySelectorAll(".bechat-phone-choices").forEach(el=>el.remove());
         document.querySelectorAll(".bechat-contact-photos").forEach(el=>el.remove());
         resetHistory();
         feed?.remove();

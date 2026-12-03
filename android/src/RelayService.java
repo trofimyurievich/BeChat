@@ -22,8 +22,9 @@ public final class RelayService extends Service {
     private ScheduledExecutorService worker;
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
-        startForeground(NOTICE, notification("Подключаемся к BeChat"));
+        startForeground(NOTICE, notification(worker == null ? "Подключаемся к BeChat" : SmsRelay.status(this)));
         if (worker == null) {
+            SmsRelay.status(this, "Подключаемся к BeChat…");
             worker = Executors.newSingleThreadScheduledExecutor();
             worker.scheduleWithFixedDelay(this::sync, 0, 5, TimeUnit.SECONDS);
         }
@@ -51,24 +52,32 @@ public final class RelayService extends Service {
         try {
             JSONArray slots = new JSONArray();
             JSONArray sims = session.getJSONArray("sims");
-            if (SmsRelay.smsAllowed(this)) {
-                for (SubscriptionInfo sim : SmsRelay.subscriptions(this)) {
+            SmsRelay.Access access = new SmsRelay.Access(this);
+            String problem = access.missing();
+            if (access.ready()) {
+                java.util.List<SubscriptionInfo> activeSims = SmsRelay.subscriptions(this);
+                problem = activeSims.isEmpty() ? "Нет активной SIM. Проверьте SIM в настройках Android."
+                    : "Рабочая SIM не найдена. Проверьте, включена ли она.";
+                for (SubscriptionInfo sim : activeSims) {
                     for (int i = 0; i < sims.length(); i++) {
                         JSONObject linked = sims.getJSONObject(i);
                         if (linked.getInt("slot") != sim.getSubscriptionId()) continue;
-                        String current = SmsRelay.knownNumber(this, sim);
-                        if (current.isEmpty() || current.equals(linked.getString("number"))) slots.put(sim.getSubscriptionId());
+                        if (SmsRelay.matches(this, sim, linked)) slots.put(sim.getSubscriptionId());
+                        else problem = "Номер SIM не совпадает с привязанным. Проверьте номер в BeQuick.";
                     }
                 }
             }
             SmsRelay.Store store = SmsRelay.store(this);
+            JSONArray batch = store.pending();
             JSONObject reply = SmsRelay.request("sync", session.getString("credential"),
-                new JSONObject().put("slots", slots).put("events", store.pending()));
-            store.acknowledge(reply.getJSONArray("acknowledged"));
+                new JSONObject().put("slots", slots).put("events", batch));
+            store.acknowledge(reply.getJSONArray("acknowledged"), batch);
             if (!SmsRelay.active(this)) { stopSelf(); return; }
             JSONArray jobs = reply.getJSONArray("jobs");
-            for (int i = 0; i < jobs.length(); i++) SmsRelay.dispatch(this, jobs.getJSONObject(i));
-            updateStatus(slots.length() == 0 ? "Проверьте SIM-карту и разрешения SMS" : "На связи с BeChat");
+            for (int i = 0; i < jobs.length(); i++) SmsRelay.dispatch(this, jobs.getJSONObject(i), sims);
+            if (slots.length() == sims.length() && slots.length() > 0) updateStatus("На связи с BeChat");
+            else if (slots.length() == 0) updateStatus(problem);
+            else updateStatus("На связи " + slots.length() + " из " + sims.length() + " SIM. " + problem);
         } catch (SmsRelay.HttpError error) {
             if (error.status == 401) {
                 SmsRelay.revoked(this);

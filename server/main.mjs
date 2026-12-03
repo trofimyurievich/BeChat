@@ -241,7 +241,7 @@ function accountOptions(u, deal) {
   if (u.role === "observer") return [];
   const personal = personalAllowed(u);
   const choices = accounts.choices(u, deal.assigned).filter(account => account.corporate || personal);
-  if (deal.assigned && smsService.active()) choices.push({ id: "sms", channel: "SMS", label: "Общий SMS-канал" });
+  if (deal.assigned && smsService.active()) choices.push({ id: "sms", channel: "SMS", label: smsService.active().sender, corporate: true });
   if (deal.assigned) for (const sim of smsService.devices.routes()) {
     if (sim.device && grants.granted(sim.id,u.uid,"send"))
       choices.push({ id: sim.id, channel: "SMS", label: sim.name === sim.sender ? sim.sender : sim.name + " · " + sim.sender, corporate: true });
@@ -667,7 +667,8 @@ const smsService = createSmsService(db, {
   put,
   update,
   ingest,
-  report(m) {
+  report(m, chat) {
+    signal(chat);
     if (
       !m.amoId ||
       !["delivered", "failed", "expired", "cancelled"].includes(m.status)
@@ -1345,10 +1346,18 @@ async function route(req, res) {
       if (!phone || !deal.keys.has(phone)) bad(404,"Этот номер отсутствует в открытой сделке.");
       const options = phoneOptions(u,deal,phone);
       const publicOption = ({id,channel,label,corporate,writable}) => ({id,channel,label,corporate,writable});
-      if (method === "GET") return json(res,{
-        channels:[...new Set(options.map(option => option.channel))], options:options.map(publicOption),
-        contact:{ name:deal.keys.get(phone) || phone, phone },
-      });
+      if (method === "GET") {
+        let emptyReason = "";
+        if (!options.length) {
+          if (!env.AMO_TOKEN) emptyReason = "Администратору нужно подключить amoCRM в настройках BeChat.";
+          else if (!deal.assigned) emptyReason = "Общие каналы доступны ответственному за сделку. Попросите его написать клиенту или проверьте ответственного в amoCRM.";
+          else emptyReason = "Для вашего аккаунта нет доступных каналов. Попросите руководителя включить доступ «Переписка» в настройках BeQuick.";
+        }
+        return json(res,{
+          channels:[...new Set(options.map(option => option.channel))], options:options.map(publicOption),
+          contact:{ name:deal.keys.get(phone) || phone, phone }, emptyReason,
+        });
+      }
       const input = parse(await readBody(req,2048));
       const selected = options.find(option => option.id === input?.accountId);
       if (!selected) bad(403,"Этот аккаунт недоступен для сделки. Выберите другой номер отправителя.");
@@ -1419,7 +1428,7 @@ async function route(req, res) {
           const sim = r.channel === "SMS" && m.smsRoute && smsService.devices.route(m.smsRoute);
           const identity = contextDeal && keys.find(key => contextDeal.keys.has(key));
           return [{ r, contextDeal, matching, m: { ...m, ...(identity ? { name:contextDeal.keys.get(identity) || m.name } : {}),
-            ...(sim ? { simId:sim.id, smsSender:sim.sender } : {}),
+            ...(sim ? { simId:sim.id, smsSender:sim.sender, smsOnline:smsService.devices.online(sim) } : {}),
             ...(contextDeal ? { currentDeal:contextDeal.id,currentDealName:contextDeal.name,
               responsibleName:staffName(contextDeal.responsibleId,staff) } : {}),
             readOnly: r.owner === corporateOwner ? !canSendCorporate(u,r,contextDeal) : Boolean(m.accountId && !personalAllowed(u)),

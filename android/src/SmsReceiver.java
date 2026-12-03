@@ -15,6 +15,7 @@ import java.util.List;
 public final class SmsReceiver extends BroadcastReceiver {
     @Override public void onReceive(Context context, Intent intent) {
         if (!Telephony.Sms.Intents.SMS_RECEIVED_ACTION.equals(intent.getAction())) return;
+        if (!SmsRelay.permitted(context, android.Manifest.permission.RECEIVE_SMS)) return;
         JSONObject session = SmsRelay.session(context);
         if (session == null) return;
         try {
@@ -29,10 +30,8 @@ public final class SmsReceiver extends BroadcastReceiver {
             }
             if (linked == null) return;
             boolean present = false;
-            for (SubscriptionInfo sim : subscriptions) if (sim.getSubscriptionId() == current) {
-                String actual = SmsRelay.knownNumber(context, sim);
-                present = actual.isEmpty() || actual.equals(linked.getString("number"));
-            }
+            for (SubscriptionInfo sim : subscriptions)
+                if (SmsRelay.matches(context, sim, linked)) present = true;
             if (!present) return;
             SmsMessage[] parts = Telephony.Sms.Intents.getMessagesFromIntent(intent);
             if (parts == null || parts.length == 0 || parts[0] == null) return;

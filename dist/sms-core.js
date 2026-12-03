@@ -68,7 +68,7 @@ const BeChatSms = (() => {
     return s;
   }
   const labels = {
-    queued: "В очереди",
+    queued: "Отправляется",
     scheduled: "Запланировано",
     sending: "Передаётся",
     accepted: "Принято шлюзом",

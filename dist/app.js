@@ -352,13 +352,10 @@ async function openPhoneChat(account = requestedSender) {
   render();
   try {
     if (!account) {
-      const { options, contact } = await api("deal-channels");
+      const { options, contact, emptyReason } = await api("deal-channels");
       if (session !== token) return;
-      if (options.length === 1) account = options[0].id;
-      else {
-        phonePanel = { options, contact };
-        return;
-      }
+      phonePanel = { options, contact, emptyReason };
+      return;
     }
     const result = await api("deal-open","POST",{accountId:account});
     if (session !== token) return;
@@ -647,7 +644,9 @@ function threadHtml(x) {
           '<span class="avatar sender-avatar" title="'+esc(sender)+'">'+esc(sender.trim().split(/\s+/).slice(0,2).map(word=>word[0]||"").join(""))+'</span>';
         const files=messageFiles(m), hasPictures=files.some(isPicture);
         const attachmentClass=hasPictures ? "filebubble picture-bubble"+(files.length===1?" compact-photo":"") : m.file?"filebubble":"";
-        return `${sep}<div class="msg ${esc(m.side)}${before?" continues":""}${after?" grouped":""}" data-mid="${esc(m.id)}">${m.side!=="note"?'<div class="message-portrait">'+(after?"":portrait)+'</div>':""}<div tabindex="0" aria-haspopup="dialog" class="bubble ${attachmentClass} ${m.id===matchId ? "hit" : ""}">${m.side === "note" ? "<small>Внутренняя заметка</small><br>" : ""}${m.quote ? `<div class="replyquote">${m.quoteAuthor ? '<strong>'+esc(m.quoteAuthor)+'</strong>' : ""}${esc(m.quote)}</div>` : ""}${messageContent(m)}${m.reaction ? `<button type="button" class="message-reaction" title="Реакция в BeChat" aria-label="Снять реакцию ${esc(m.reaction)}">${esc(m.reaction)}</button>` : ""}<span class="meta">${x.channel === "SMS" && m.side === "out" ? esc(BeChatSms.labels[m.status] || m.status) + " · " : ""}${m.edited ? "изменено · " : ""}${time(m.at)} ${m.side === "out" ? (deliveryLabel[m.status] && x.channel !== "SMS" ? '<span class="delivery-state '+esc(m.status)+'">'+deliveryLabel[m.status]+'</span>' : "") + icon(m.status === "read" || m.status === "delivered" ? "checks" : ["sending", "queued", "scheduled", "unknown", "demo"].includes(m.status) ? "clock" : ["failed", "cancelled", "expired"].includes(m.status) ? "close" : "check") : ""}${x.channel !== "SMS" && ["failed", "unknown", "sending"].includes(m.status) ? { failed: "Ошибка", unknown: "Статус уточняется", sending: "Отправляется" }[m.status] : ""}</span></div></div>`;
+        const smsStatus = m.status === "queued" && x.smsOnline === false
+          ? "Рабочий телефон или SIM недоступны" : BeChatSms.labels[m.status] || m.status;
+        return `${sep}<div class="msg ${esc(m.side)}${before?" continues":""}${after?" grouped":""}" data-mid="${esc(m.id)}">${m.side!=="note"?'<div class="message-portrait">'+(after?"":portrait)+'</div>':""}<div tabindex="0" aria-haspopup="dialog" class="bubble ${attachmentClass} ${m.id===matchId ? "hit" : ""}">${m.side === "note" ? "<small>Внутренняя заметка</small><br>" : ""}${m.quote ? `<div class="replyquote">${m.quoteAuthor ? '<strong>'+esc(m.quoteAuthor)+'</strong>' : ""}${esc(m.quote)}</div>` : ""}${messageContent(m)}${m.reaction ? `<button type="button" class="message-reaction" title="Реакция в BeChat" aria-label="Снять реакцию ${esc(m.reaction)}">${esc(m.reaction)}</button>` : ""}<span class="meta">${x.channel === "SMS" && m.side === "out" ? esc(smsStatus) + " · " : ""}${m.edited ? "изменено · " : ""}${time(m.at)} ${m.side === "out" ? (deliveryLabel[m.status] && x.channel !== "SMS" ? '<span class="delivery-state '+esc(m.status)+'">'+deliveryLabel[m.status]+'</span>' : "") + icon(m.status === "read" || m.status === "delivered" ? "checks" : ["sending", "queued", "scheduled", "unknown", "demo"].includes(m.status) ? "clock" : ["failed", "cancelled", "expired"].includes(m.status) ? "close" : "check") : ""}${x.channel !== "SMS" && ["failed", "unknown", "sending"].includes(m.status) ? { failed: "Ошибка", unknown: "Статус уточняется", sending: "Отправляется" }[m.status] : ""}</span></div></div>`;
       })
       .join("") || '<p class="quickempty">Здесь появятся сообщения диалога</p>'
   ) + (x.hasLater ? '<button class="actionlink history-latest" data-act="latest">К последним сообщениям</button>' : "");
@@ -985,11 +984,16 @@ function render(scroll = true) {
   BeChatStickers.mount();
 }
 function emptyPhoneChat() {
-  const { loading, error, options, contact } = phonePanel;
+  const { loading, error, options, contact, emptyReason } = phonePanel;
   if (loading || !token || !error && !options) return '<p class="quickempty" role="status">Открываем чат…</p>';
-  if (error) return '<section class="phone-choice"><p role="alert">'+esc(error)+'</p><button class="primary" data-act="phone-retry">Повторить</button><button class="secondary" data-act="phone-choose">Выбрать другой аккаунт</button></section>';
-  if (!options.length) return '<p class="quickempty">Для этого номера в сделке нет доступного канала BeChat.</p>';
-  return '<section class="phone-choice"><h2>'+esc(contact.name)+'</h2><p>'+esc(contact.phone)+'</p><h3>Через какой аккаунт написать?</h3>'+
+  const retry = '<button class="primary" type="button" data-act="phone-retry">Повторить</button>';
+  if (error) return '<section class="phone-choice"><h2>Не удалось открыть переписку</h2><p role="alert">'+esc(error)+'</p>'+retry+
+    (phonePanel.account ? '<button class="secondary" type="button" data-act="phone-choose">Выбрать другой аккаунт</button>' : '')+'</section>';
+  const header = '<section class="phone-choice"><h2>'+esc(contact.name)+'</h2>'+
+    (contact.name === contact.phone ? '' : '<p>'+esc(contact.phone)+'</p>');
+  if (!options.length) return header+'<h3>Нет доступных каналов</h3><p>'+
+    esc(emptyReason || "Проверьте доступ к каналам BeChat для этой сделки.")+'</p>'+retry+'</section>';
+  return header+'<h3>Выберите канал и аккаунт</h3>'+
     options.map(option=>'<button class="chatrow" type="button" data-sender="'+esc(option.id)+'">'+messengerMark(option.channel)+
       '<span class="rowtext"><b>'+esc(option.channel)+'</b><small>'+esc(option.label || (option.corporate ? "Общий аккаунт" : "Личный аккаунт"))+
       (option.writable ? '' : ' · Только чтение')+'</small></span></button>').join("")+'</section>';

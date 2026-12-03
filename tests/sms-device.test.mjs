@@ -143,7 +143,11 @@ test("Android SMS is SIM-scoped, deduplicated and read-only for a supervisor wit
   const open = (id,user,scope=context) => request("/api/deal-open"+scope,"POST",{accountId:id},user);
   const menu = await ok("/api/deal-channels"+context,"GET",undefined,manager);
   assert.deepEqual(menu.options.map(o=>[o.id,o.writable]),[[sim.id,true]]);
+  assert.equal(menu.emptyReason,"");
   assert.deepEqual(menu.contact,{name:"Сделка",phone:"+79990000001"});
+  const unavailable = await ok("/api/deal-channels"+context,"GET",undefined,supervisor);
+  assert.deepEqual(unavailable.options,[]);
+  assert.match(unavailable.emptyReason,/ответственному за сделку/);
   assert.equal((await open(second.id,manager)).status,403);
   assert.equal((await open(sim.id,manager,"?lead=100&phone=%2B79990000005")).status,404);
   const opened = await open(sim.id,manager);
@@ -160,11 +164,20 @@ test("Android SMS is SIM-scoped, deduplicated and read-only for a supervisor wit
   const send = {id:randomUUID(),text:"Подтверждаю встречу завтра."};
   assert.equal((await ok("/api/chats/"+chat+"/messages"+context,"POST",send,manager)).status,"queued");
   assert.equal((await sync([12])).jobs.length,0);
+  const queued = await state(manager);
+  assert.equal(queued.chats.find(row=>row.id===chat).smsOnline,false);
   const pulled = await sync([11,12]);
   assert.deepEqual(pulled.jobs,[{id:send.id,to:"+79990000001",text:send.text,slot:11,route:sim.id}]);
+  const handingOff = await state(manager);
+  assert.notEqual(handingOff.revision,queued.revision);
+  assert.equal(handingOff.chats.find(row=>row.id===chat).smsOnline,true);
+  assert.equal(handingOff.chats.find(row=>row.id===chat).messages[0].status,"sending");
   assert.deepEqual((await sync([11])).jobs,pulled.jobs);
   const statusEvent = (type,id=send.id) => ({type,id,event:randomUUID(),route:sim.id});
   await sync([11],[statusEvent("sent"),statusEvent("delivered")]);
+  const delivered = await state(manager);
+  assert.notEqual(delivered.revision,handingOff.revision);
+  assert.equal(delivered.chats.find(row=>row.id===chat).messages[0].status,"delivered");
   const incoming = {
     type:"incoming",id:"a".repeat(64),event:randomUUID(),route:sim.id,from:"+79990000001",
     text:"Спасибо, буду.",at:Date.now(),

@@ -342,12 +342,13 @@ function createSmsService(
       return;
     m.status = status;
     update(m, ref);
-    report(m);
     q("UPDATE sms_out SET phase=?,ref=COALESCE(?,ref) WHERE id=?").run(
       phase,
       ref,
       id,
     );
+    report(m, row.chat);
+    return true;
   }
   const recover = q("SELECT id FROM sms_out WHERE phase='unknown'").all();
   for (const { id } of recover) transition(id, "unknown");
@@ -527,7 +528,7 @@ function createSmsService(
     });
     return jas ? "ACK/Jasmin" : "OK";
   }
-  async function verifyInbound(p, event) {
+  async function verifyInbound(p, event, reserveLookup) {
     let phone;
     try { phone = normalize(event.from); } catch { return false; }
     const text = event.text, at = Number(event.at);
@@ -536,6 +537,7 @@ function createSmsService(
       at > Date.now() + 300000 || at < Date.now() - 7 * 86400000) return false;
     if (/^[\d -]{4,10}$|код подтверждения|код для входа|одноразовый (?:код|пароль)|verification code|one.time password|никому не сообщайте код/i.test(text.trim())) return false;
     const known = q("SELECT 1 FROM chats WHERE channel='SMS' AND peer=?").get(address(p,phone));
+    if (!known && !reserveLookup()) return null;
     const valid = known || await hasCrmPhone(phone);
     return valid ? { phone, text, at } : valid;
   }

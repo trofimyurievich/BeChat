@@ -35,16 +35,13 @@ import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyStore;
 import java.util.ArrayList;
+import java.util.Calendar;
 import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
 
 final class SmsRelay {
-    static final String[] SIM_PERMISSIONS = {
-        Manifest.permission.READ_PHONE_STATE, Manifest.permission.READ_PHONE_NUMBERS,
-        Manifest.permission.SEND_SMS, Manifest.permission.RECEIVE_SMS
-    };
     private static final String KEY = "bechat-sms-pairing";
     private static Store store;
 
@@ -57,8 +54,27 @@ final class SmsRelay {
         return context.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED;
     }
 
-    static boolean smsAllowed(Context context) {
-        return permitted(context, Manifest.permission.SEND_SMS) && permitted(context, Manifest.permission.RECEIVE_SMS);
+    static final class Access {
+        final boolean send, receive, phone;
+        Access(Context context) {
+            send = permitted(context, Manifest.permission.SEND_SMS);
+            receive = permitted(context, Manifest.permission.RECEIVE_SMS);
+            phone = permitted(context, Manifest.permission.READ_PHONE_STATE);
+        }
+        boolean sms() { return send && receive; }
+        boolean ready() { return sms() && phone; }
+        String missing() {
+            if (!send && !receive) return "Нет доступа к отправке и приёму SMS";
+            if (!send) return "Нет доступа к отправке SMS";
+            if (!receive) return "Нет доступа к приёму SMS";
+            return phone ? "" : "Нет доступа к телефону для выбора SIM";
+        }
+    }
+
+    static boolean matches(Context context, SubscriptionInfo sim, JSONObject linked) {
+        if (sim.getSubscriptionId() != linked.optInt("slot",-1)) return false;
+        String current = knownNumber(context, sim);
+        return current.isEmpty() || current.equals(linked.optString("number"));
     }
 
     static List<SubscriptionInfo> subscriptions(Context context) {
@@ -178,14 +194,23 @@ final class SmsRelay {
     }
 
     @SuppressWarnings("deprecation")
-    static void dispatch(Context context, JSONObject job) throws JSONException {
+    static void dispatch(Context context, JSONObject job, JSONArray linkedSims) throws JSONException {
         String id = job.getString("id"), route = job.getString("route");
         Store journal = store(context);
         String to = number(job.getString("to")), text = job.getString("text");
         int slot = job.getInt("slot");
         if (!id.matches("[A-Za-z0-9_-]{8,120}") || !route.matches("[a-f0-9-]{36}")) return;
-        if (subscriptions(context).stream().noneMatch(sim -> sim.getSubscriptionId() == slot)) return;
-        if (to.isEmpty() || text.isEmpty() || !smsAllowed(context)) {
+        if (!active(context) || !new Access(context).ready()) return;
+        boolean available = false;
+        for (SubscriptionInfo sim : subscriptions(context)) {
+            if (sim.getSubscriptionId() != slot) continue;
+            for (int i = 0; i < linkedSims.length(); i++) {
+                JSONObject linked = linkedSims.getJSONObject(i);
+                if (route.equals(linked.optString("id")) && matches(context, sim, linked)) available = true;
+            }
+        }
+        if (!available) return;
+        if (to.isEmpty() || text.isEmpty()) {
             journal.reject(id, route);
             return;
         }
@@ -223,13 +248,69 @@ final class SmsRelay {
     }
 
     static final class Store extends SQLiteOpenHelper {
-        Store(Context context) { super(context, "sms-relay.db", null, 1); }
+        Store(Context context) { super(context, "sms-relay.db", null, 2); }
         @Override public void onCreate(SQLiteDatabase db) {
             db.execSQL("CREATE TABLE outbox(id TEXT PRIMARY KEY, route TEXT NOT NULL, parts INTEGER NOT NULL, at INTEGER NOT NULL)");
             db.execSQL("CREATE TABLE receipts(id TEXT NOT NULL, kind TEXT NOT NULL, part INTEGER NOT NULL, ok INTEGER NOT NULL, PRIMARY KEY(id,kind,part))");
             db.execSQL("CREATE TABLE events(id TEXT PRIMARY KEY, data TEXT NOT NULL, at INTEGER NOT NULL)");
+            createActivityTable(db);
         }
-        @Override public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {}
+        @Override public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
+            if (oldVersion < 2) {
+                createActivityTable(db);
+                try (Cursor pending = db.rawQuery("SELECT data,at FROM events", null)) {
+                    while (pending.moveToNext()) {
+                        try { countActivity(db, new JSONObject(pending.getString(0)), pending.getLong(1)); }
+                        catch (JSONException ignored) {}
+                    }
+                }
+                db.execSQL("INSERT OR IGNORE INTO sms_activity(id,route,direction,at) " +
+                    "SELECT o.id,o.route,'out',o.at FROM outbox o JOIN receipts r ON r.id=o.id " +
+                    "WHERE o.parts>0 AND r.kind IN ('sent','delivered') " +
+                    "GROUP BY o.id,r.kind HAVING sum(r.ok)=o.parts");
+            }
+        }
+
+        private void createActivityTable(SQLiteDatabase db) {
+            db.execSQL("CREATE TABLE sms_activity(id TEXT NOT NULL,route TEXT NOT NULL,direction TEXT NOT NULL," +
+                "at INTEGER NOT NULL,PRIMARY KEY(id,direction))");
+            db.execSQL("CREATE INDEX sms_activity_day ON sms_activity(at)");
+        }
+
+        private void countActivity(SQLiteDatabase db, JSONObject data, long at) {
+            String type = data.optString("type"), route = data.optString("route"), id = data.optString("id");
+            boolean incoming = type.equals("incoming");
+            if (id.isEmpty() || route.isEmpty() || !(incoming || type.equals("sent") || type.equals("delivered"))) return;
+            ContentValues row = new ContentValues();
+            row.put("id", id); row.put("route", route); row.put("direction", incoming ? "in" : "out"); row.put("at", at);
+            db.insertWithOnConflict("sms_activity", null, row, SQLiteDatabase.CONFLICT_IGNORE);
+        }
+
+        synchronized int[] today(JSONArray sims) {
+            Calendar day = Calendar.getInstance();
+            day.set(Calendar.HOUR_OF_DAY, 0);
+            day.set(Calendar.MINUTE, 0);
+            day.set(Calendar.SECOND, 0);
+            day.set(Calendar.MILLISECOND, 0);
+            String start = Long.toString(day.getTimeInMillis());
+            day.add(Calendar.DAY_OF_MONTH, 1);
+            String end = Long.toString(day.getTimeInMillis());
+            int sent = 0, received = 0;
+            SQLiteDatabase db = getReadableDatabase();
+            for (int i = 0; i < sims.length(); i++) {
+                JSONObject sim = sims.optJSONObject(i);
+                if (sim == null) continue;
+                try (Cursor rows = db.rawQuery(
+                    "SELECT direction,count(*) FROM sms_activity WHERE route=? AND at>=? AND at<? GROUP BY direction",
+                    new String[]{sim.optString("id"), start, end})) {
+                    while (rows.moveToNext()) {
+                        if ("out".equals(rows.getString(0))) sent += rows.getInt(1);
+                        else received += rows.getInt(1);
+                    }
+                }
+            }
+            return new int[]{sent,received};
+        }
 
         synchronized boolean begin(String id, String route, int parts) {
             ContentValues row = new ContentValues();
@@ -247,9 +328,16 @@ final class SmsRelay {
 
         synchronized void record(JSONObject data) throws JSONException {
             String id = UUID.randomUUID().toString();
+            long at = System.currentTimeMillis();
             ContentValues row = new ContentValues();
-            row.put("id", id); row.put("data", data.put("event", id).toString()); row.put("at", System.currentTimeMillis());
-            getWritableDatabase().insertOrThrow("events", null, row);
+            row.put("id", id); row.put("data", data.put("event", id).toString()); row.put("at", at);
+            SQLiteDatabase db = getWritableDatabase();
+            db.beginTransaction();
+            try {
+                db.insertOrThrow("events", null, row);
+                countActivity(db, data, at);
+                db.setTransactionSuccessful();
+            } finally { db.endTransaction(); }
         }
 
         synchronized void receipt(String id, String kind, int part, boolean success) throws JSONException {
@@ -277,6 +365,7 @@ final class SmsRelay {
             long cutoff = System.currentTimeMillis() - 7L * 86400000L;
             SQLiteDatabase db = getWritableDatabase();
             db.delete("events", "at<?", new String[]{Long.toString(cutoff)});
+            db.delete("sms_activity", "at<?", new String[]{Long.toString(cutoff)});
             db.execSQL("DELETE FROM receipts WHERE id IN (SELECT id FROM outbox WHERE at<?)", new Object[]{cutoff});
             db.delete("outbox", "at<?", new String[]{Long.toString(cutoff)});
             JSONArray result = new JSONArray();
@@ -292,9 +381,25 @@ final class SmsRelay {
             return result;
         }
 
-        synchronized void acknowledge(JSONArray ids) {
+        synchronized void acknowledge(JSONArray ids, JSONArray batch) throws JSONException {
             SQLiteDatabase db = getWritableDatabase();
-            for (int i = 0; i < ids.length(); i++) db.delete("events", "id=?", new String[]{ids.optString(i)});
+            db.beginTransaction();
+            try {
+                for (int i = 0; i < ids.length(); i++) db.delete("events", "id=?", new String[]{ids.optString(i)});
+                // Rotate a lookup window, not the whole batch, or the same five CRM
+                // misses would be retried forever. Keep original timestamps for expiry.
+                int rotated = 0;
+                for (int i = 0; i < batch.length() && rotated < 5; i++) {
+                    JSONObject event = batch.getJSONObject(i);
+                    if (!"incoming".equals(event.optString("type"))) continue;
+                    try (android.database.sqlite.SQLiteStatement move = db.compileStatement(
+                            "UPDATE events SET rowid=(SELECT max(rowid)+1 FROM events) WHERE id=?")) {
+                        move.bindString(1, event.getString("event"));
+                        rotated += move.executeUpdateDelete();
+                    }
+                }
+                db.setTransactionSuccessful();
+            } finally { db.endTransaction(); }
         }
 
         synchronized void clearEvents() { getWritableDatabase().delete("events", null, null); }
