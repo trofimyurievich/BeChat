@@ -126,10 +126,11 @@ const trim = (s, n = 400) =>
     .trim()
     .slice(0, n);
 const auth = createAuth(db, authSettings, { readBody, json });
+const feedbackConfigured=/^\d+:[A-Za-z0-9_-]+$/.test(env.BECHAT_FEEDBACK_BOT_TOKEN||"") &&
+  /^-?\d+$/.test(env.BECHAT_FEEDBACK_CHAT_ID||"");
 let feedbackSending=false;
 async function deliverFeedback(){
-  if(feedbackSending||!/^\d+:[A-Za-z0-9_-]+$/.test(env.BECHAT_FEEDBACK_BOT_TOKEN||"")||
-    !/^-?\d+$/.test(env.BECHAT_FEEDBACK_CHAT_ID||""))return;
+  if(feedbackSending||!feedbackConfigured)return;
   feedbackSending=true;
   try{
     const items=many("SELECT f.*,s.name FROM feedback f LEFT JOIN amo_staff s ON s.uid=f.uid WHERE delivered=0 ORDER BY at LIMIT 10");
@@ -1227,16 +1228,24 @@ async function route(req, res) {
       return json(res,result);
     }
     if(path==="/api/feedback" && method==="GET"){
-      return json(res,{items:many("SELECT id,kind,body,at,delivered,lead,lead_name AS leadName FROM feedback WHERE uid=? ORDER BY at DESC LIMIT 25",u.uid).reverse()});
+      return json(res,{available:feedbackConfigured,items:many("SELECT id,kind,body,at,delivered,lead,lead_name AS leadName FROM feedback WHERE uid=? ORDER BY at DESC LIMIT 25",u.uid).reverse()});
     }
     if(path==="/api/feedback" && method==="POST"){
       const report=parse(await readBody(req,8192));
       const body=trim(report.body,2200);
       if(!["bug","idea"].includes(report.kind)||!body||!/^[a-f0-9-]{36}$/i.test(report.id||""))bad(400,"Заполните сообщение");
-      if(one("SELECT count(*) AS n FROM feedback WHERE uid=? AND at>?",u.uid,Date.now()-3600000).n>=10)bad(429,"Слишком много обращений. Попробуйте позже.");
       const deal=report.kind==="bug" && context?.type==="leads" && env.AMO_TOKEN ? await card() : null;
-      run("INSERT OR IGNORE INTO feedback(id,uid,kind,body,at,lead,lead_name) VALUES(?,?,?,?,?,?,?)",report.id,u.uid,report.kind,body,Date.now(),
-        deal?.id || null,deal?.name ? trim(deal.name,240) : null);
+      const lead=deal?.id || null;
+      const previous=one("SELECT uid,kind,body,lead FROM feedback WHERE id=?",report.id);
+      if (previous) {
+        if (previous.uid!==u.uid || previous.kind!==report.kind || previous.body!==body || previous.lead!==lead)
+          bad(409,"Номер обращения уже занят");
+        return json(res,{ok:true},202);
+      }
+      if (!feedbackConfigured) bad(503,"Отправка обращений временно недоступна");
+      if(one("SELECT count(*) AS n FROM feedback WHERE uid=? AND at>?",u.uid,Date.now()-3600000).n>=10)bad(429,"Слишком много обращений. Попробуйте позже.");
+      run("INSERT INTO feedback(id,uid,kind,body,at,lead,lead_name) VALUES(?,?,?,?,?,?,?)",report.id,u.uid,report.kind,body,Date.now(),
+        lead,deal?.name ? trim(deal.name,240) : null);
       void deliverFeedback();
       return json(res,{ok:true},202);
     }

@@ -85,8 +85,14 @@ final class WorkspaceController: UIViewController, WKNavigationDelegate, WKScrip
         guard server==origin,let page=web.url,ServerAddress.sameOrigin(page,origin) else{return}
         web.callAsyncJavaScript("return await window.beChatNativeSession(token)", arguments: ["token": value], in: nil, in: .page) { [weak self] outcome in
             guard let self,self.server==origin else{return}
-            if case .success(let result)=outcome,let ok=result as? Bool,ok{self.currentToken=value;SessionVault.save(value,for:origin)}
-            else{self.currentToken=nil;SessionVault.clear(origin)}
+            guard case .success(let result) = outcome, let accepted = result as? Bool else { return }
+            if accepted {
+                self.currentToken = value
+                SessionVault.save(value, for: origin)
+            } else {
+                self.currentToken = nil
+                SessionVault.clear(origin)
+            }
         }
     }
     func presentationAnchor(for session: ASWebAuthenticationSession)->ASPresentationAnchor {view.window ?? ASPresentationAnchor()}

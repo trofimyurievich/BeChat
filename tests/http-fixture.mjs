@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 
-export async function httpFixture(root = new URL("../",import.meta.url), {crm=false, whatsapp=false} = {}) {
+export async function httpFixture(root = new URL("../",import.meta.url), {crm=false, whatsapp=false, feedback=false} = {}) {
   const dir = mkdtempSync(join(tmpdir(),"bechat-batch-"));
   const events = join(dir,"events.log"), stub = join(dir,"provider.mjs");
   writeFileSync(stub,`import { appendFileSync } from "node:fs";
@@ -18,6 +18,10 @@ export async function httpFixture(root = new URL("../",import.meta.url), {crm=fa
         const { payload } = JSON.parse(options.body);
         appendFileSync(process.env.EVENTS, "crm:" + payload.msgid + ":" + Date.now() + "\\n");
         return Response.json({});
+      }
+      if (process.env.BECHAT_FEEDBACK_BOT_TOKEN && String(url)==="https://api.telegram.org/bot123:fixture/sendMessage") {
+        appendFileSync(process.env.EVENTS, "feedback forwarded\\n");
+        return Response.json({ok:true});
       }
       if (String(url)!=="https://api.telegram.org/botfixture/sendMessage") throw Error("Network disabled");
       const {chat_id,text} = JSON.parse(options.body);
@@ -34,6 +38,7 @@ export async function httpFixture(root = new URL("../",import.meta.url), {crm=fa
     AMO_CLIENT_SECRET:randomUUID(), BECHAT_FOUNDER_ID:"31", BECHAT_ADMIN_IDS:"32", BECHAT_OBSERVER_IDS:"34",
     BECHAT_ACCOUNT_KEY:randomBytes(32).toString("base64"), PUBLIC_ORIGIN:"https://chat.invalid",
     TG_TOKEN:"fixture", TG_WEBHOOK_SECRET:"fixture",
+    ...(feedback ? { BECHAT_FEEDBACK_BOT_TOKEN:"123:fixture", BECHAT_FEEDBACK_CHAT_ID:"-101" } : {}),
     ...(whatsapp ? { WA_VERSION:"fixture", WA_TOKEN:"fixture", WA_PHONE_ID:"office",
       WA_VERIFY_TOKEN:"fixture", WA_APP_SECRET:randomUUID() } : {}),
     ...(crm ? {AMO_SCOPE_ID:"fixture",AMO_CHANNEL_SECRET:randomUUID()} : {}),

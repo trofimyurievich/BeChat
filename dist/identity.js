@@ -75,6 +75,24 @@ function clearIdentity() {
   recentThreads.clear();
   senderPhotos.clear();
   broadcast=null;
+  feedbackOpen=false;
+  feedbackAttempt=null;
+  ++feedbackSequence;
+  detailsOpen=false;
+  note=false;
+  document.body.classList.remove("chat-open");
+  document.querySelector(".threadsearch")?.remove();
+  ++searchSequence;
+  clearTimeout(findMatch.timer);
+  clearTimeout(renderList.timer);
+  searchTerm=null;
+  matchId=aroundMessage="";
+  query="";
+  $("#query").value="";
+  folder="inbox";
+  tab="all";
+  workspaceScope="mine";
+  galleryFiles.clear();
   manualUnread.clear();
   clearTimeout(presenceTimer);
   token = "";
@@ -99,21 +117,34 @@ function clearIdentity() {
   BeChatPhotoViewer.close();
   render();
 }
-function showAmoLogin(message = "") {
+function showAmoLogin(message = "", retrySession) {
   if (typeof dealFeedMode!=="undefined" && dealFeedMode) return loginProblem(message);
   if (document.getElementById("bechat-loading")) {
-    finishBrandLoading().then(()=>{if(!token && !widgetAttempt)showAmoLogin(message);});
+    finishBrandLoading().then(()=>{if(!token && !widgetAttempt)showAmoLogin(message, retrySession);});
     return;
   }
   document.body.classList.remove("bechat-auth-pending");
   modal(
     "Вход в BeChat",
-    '<div class="identity-form"><p>Войдите в рабочий аккаунт amoCRM. Переписка откроется с правами вашего сотрудника.</p><button class="primary" type="button" id="amo-signin">Войти через amoCRM</button><p class="minor" id="auth-status" role="status">' +
+    '<div class="identity-form"><p>' +
+      (retrySession ? "Не удалось подключиться к BeChat. Проверьте сеть и повторите." : "Войдите в рабочий аккаунт amoCRM.") +
+      '</p><button class="primary" type="button" id="amo-signin">' +
+      (retrySession ? "Повторить подключение" : "Войти через amoCRM") +
+      '</button><p class="minor" id="auth-status" role="status">' +
       esc(message) +
       "</p></div>",
     "login",
   );
-  document.querySelector("#amo-signin").onclick = () => guarded(beginSignIn);
+  const button = document.querySelector("#amo-signin");
+  button.onclick = () => guarded(async () => {
+    button.disabled = true;
+    try {
+      if (retrySession) await retrySession();
+      else await beginSignIn();
+    } finally {
+      button.disabled = false;
+    }
+  });
 }
 function authStatus(msg) {
   const el = document.querySelector("#auth-status");
@@ -121,14 +152,14 @@ function authStatus(msg) {
 }
 async function acceptSession(value) {
   if (!/^[\w-]{43}$/.test(value || ""))
-    throw Error("Не удалось подтвердить вход");
+    throw Object.assign(Error("Не удалось подтвердить вход"), { http: 401 });
   token = value;
   try {
     await refresh();
     const expected=embeddedCRM && new URLSearchParams(location.search).get("crmUser");
     if(expected && String(profile.crmUserId)!==expected) {clearIdentity();throw Error("Выберите в amoCRM сотрудника, открывшего сделку.");}
   } catch (e) {
-    token = "";
+    if (token === value) token = "";
     throw e;
   }
   if (embeddedCRM) {try {sessionStorage.setItem("bechat-widget-session",value);} catch {}}
@@ -182,7 +213,8 @@ async function redeem(code, verifier, client) {
   });
   const result = await response.json();
   if (!response.ok) throw Error(result.error || "Не удалось подтвердить вход");
-  await acceptSession(result.token);
+  if (embeddedCRM) await acceptSession(result.token);
+  else await resumeSession(result.token);
 }
 async function beginSignIn() {
   const cfg = window.BECHAT_CONFIG;
@@ -266,15 +298,23 @@ window.addEventListener("message", (e) => {
     widgetFailure(err.message),
   );
 });
-window.beChatNativeSession = async function (value) {
-  if (!nativeApp()) return false;
+async function resumeSession(value) {
   try {
     await acceptSession(value);
-    return true;
-  } catch (e) {
-    showAmoLogin(e.message);
-    return false;
+  } catch (error) {
+    if (error.http === 401) {
+      clearIdentity();
+      showAmoLogin("Сессия завершена. Войдите через amoCRM.");
+      return false;
+    }
+    showAmoLogin("", () => resumeSession(value));
   }
+  return true;
+}
+window.beChatNativeSession = async function (value) {
+  if (!nativeApp()) return false;
+  // Only a rejected session is removed from the native Keychain.
+  return resumeSession(value);
 };
 window.beChatNativeStatus = (message) => {
   if (nativeApp()) authStatus(message);
@@ -326,12 +366,8 @@ async function bootIdentity() {
     return;
   }
   if (token) {
-    try {
-      await acceptSession(token);
-      return;
-    } catch {
-      clearIdentity();
-    }
+    await resumeSession(token);
+    return;
   }
   showAmoLogin();
 }

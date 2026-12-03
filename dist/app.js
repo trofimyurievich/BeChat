@@ -285,6 +285,10 @@ function avatar(x, badge = false) {
   return `<span class="avatar contact-avatar" data-channel="${esc(x.channel)}" data-photo-version="${esc(x.avatarVersion||"")}">${channelBadge(x.channel)}${x.avatarVersion ? '<img hidden alt="" class="contact-photo" data-avatar="'+esc(x.id)+'">' : ""}${badge && x.avatarVersion ? `<i class="chan">${channelBadge(x.channel)}</i>` : ""}</span>`;
 }
 function toast(msg) {
+  if ($("#modal").open) {
+    $("#modal-status").textContent = msg;
+    return;
+  }
   $("#toast").textContent = msg;
   $("#toast").classList.add("show");
   clearTimeout(toast.timer);
@@ -293,7 +297,8 @@ function toast(msg) {
 function modal(title, html, id = "") {
   activeModal = id;
   $("#modal").classList.toggle("settings-window",id==="settings");
-  $("#modal").setAttribute("closedby",id==="login"?"none":"any");
+  $("#modal").setAttribute("closedby", id==="login" ? "none" : "closerequest");
+  $("#modal-status").textContent = "";
   $("#modal>header button").hidden = id === "login";
   $("#modaltitle").textContent = title;
   if(id==="settings")$("#modaltitle").insertAdjacentHTML("afterbegin",icon("settings"));
@@ -316,7 +321,7 @@ async function api(path, method = "GET", data, chat) {
   const res = await fetch(scopedPath("/api/" + path,chat), {
     method,
     ...(method==="POST" && path.endsWith("/messages") ? {signal:AbortSignal.timeout(120000)} :
-      path.startsWith("broadcasts") || path.startsWith("state?") || path==="deal-channels" || path==="deal-open"
+      path==="feedback" || path.startsWith("broadcasts") || path.startsWith("state?") || path==="deal-channels" || path==="deal-open"
         ? {signal:AbortSignal.timeout(30000)} : {}),
     headers: {
       "Content-Type": "application/json",
@@ -324,17 +329,17 @@ async function api(path, method = "GET", data, chat) {
     },
     body: data === undefined ? undefined : JSON.stringify(data),
   });
-  const val = await res.json();
   if (!res.ok) {
+    const val = await res.json().catch(() => null);
     if (res.status === 401 && token===requestToken) {
       clearIdentity();
       showAmoLogin("Сессия завершена. Подтверждаем вход.");
       if(embeddedCRM) {widgetRetries=0;beginSignIn().catch(e=>loginProblem(e.message));}
       nativeApp()?.postMessage({ type: "expired" });
     }
-    throw Error(val.error || "Сервис временно недоступен");
+    throw Object.assign(Error(val?.error || "Сервис временно недоступен"), { http: res.status });
   }
-  return val;
+  return res.json();
 }
 let refreshGeneration = 0, historyLimit = 100, aroundMessage = "", knownRevision = "";
 function stateParams() {
@@ -1331,7 +1336,7 @@ async function send() {
     if ($("#draft")) $("#draft").contentEditable = "plaintext-only";
   }
 }
-let feedbackOpen=false, feedbackSequence=0;
+let feedbackOpen=false, feedbackSequence=0, feedbackAttempt=null;
 async function showFeedback(kind="") {
   feedbackOpen=true;
   clearTimeout(presenceTimer);
@@ -1349,15 +1354,28 @@ async function showFeedback(kind="") {
   const el=$("#thread");
   paintThread(el,"feedback",'<p class="quickempty">Загружаем историю…</p>');
   $("#composer").innerHTML="";
-  const {items}=await api("feedback");
+  let overview;
+  try {
+    overview=await api("feedback");
+  } catch {
+    if (!feedbackOpen || sequence!==feedbackSequence) return;
+    paintThread(el,"feedback",'<p class="quickempty" role="status">Не удалось загрузить историю обращений.</p>');
+    $("#composer").innerHTML='<div class="feedback-composer">'+
+      modalBtn("feedback-retry","down","Загрузить историю снова")+'</div>';
+    $("#composer [data-act=feedback-retry]").onclick=()=>guarded(()=>showFeedback(kind));
+    return;
+  }
   if(!feedbackOpen || sequence!==feedbackSequence)return;
+  const {items, available}=overview;
   const history=items.map(item=>'<div class="feedback-out"><span>'+esc(item.body)+'</span><small>'+
-    (item.kind==="bug"?"Ошибка":"Идея")+' · '+esc(time(item.at))+' · '+(item.delivered?"Доставлено":"В очереди")+
+    (item.kind==="bug"?"Ошибка":"Идея")+' · '+esc(time(item.at))+' · '+(item.delivered?"Доставлено":available===false?"Ожидает подключения канала":"В очереди")+
     (item.leadName?' · '+esc(item.leadName):"")+'</small></div>').join("");
   const actions='<div class="feedback-actions">'+modalBtn("feedback-bug","chat","Сообщить об ошибке")+modalBtn("feedback-idea","plus","Предложить идею")+'</div>';
   const composer=kind?form("feedback-"+kind,'<label class="formfield"><span>'+(kind==="bug"?"Что произошло?":"Что можно улучшить?")+'</span><textarea name="body" required maxlength="2200" rows="2" placeholder="Напишите сообщение…"></textarea></label>','Отправить'):"";
-  paintThread(el,"feedback",'<div class="feedback-dialog"><div class="feedback-in">Привет! Выберите, что хотите отправить команде BeChat.</div>'+history+'</div>');
-  $("#composer").innerHTML='<div class="feedback-composer">'+actions+composer+'</div>';
+  const intro=available===false ? "Отправка обращений временно недоступна." :
+    "Выберите, что хотите отправить команде BeChat.";
+  paintThread(el,"feedback",'<div class="feedback-dialog"><div class="feedback-in">'+intro+'</div>'+history+'</div>');
+  $("#composer").innerHTML=available===false ? "" : '<div class="feedback-composer">'+actions+composer+'</div>';
   el.scrollTop=el.scrollHeight;
 }
 async function handle(act) {
@@ -1683,8 +1701,15 @@ async function submit(action, fd) {
   if(action==="feedback-bug"||action==="feedback-idea"){
     const body=get("body");
     if(!body)throw Error("Напишите сообщение");
-    await api("feedback","POST",{id:sid(),kind:action.slice(9),body});
-    return showFeedback();
+    const kind=action.slice(9);
+    const scope=scopedPath("/api/feedback"), session=token;
+    if (feedbackAttempt?.kind!==kind || feedbackAttempt.body!==body || feedbackAttempt.scope!==scope)
+      feedbackAttempt={id:sid(),kind,body,scope};
+    const attempt=feedbackAttempt;
+    await api("feedback","POST",{id:attempt.id,kind,body});
+    if (session!==token) return;
+    if (feedbackAttempt===attempt) feedbackAttempt=null;
+    if (feedbackOpen) return showFeedback();
   }
   if (!editable()) throw Error("Требуются права менеджера");
   if (action === "new") {
@@ -1993,7 +2018,24 @@ document.addEventListener("keydown", (e) => {
     $("#query").focus();
   }
 });
-$("#modal").addEventListener("close",()=>{
+const mainDialog = $("#modal");
+let backdropPress = false;
+function onBackdrop(event) {
+  if (event.target !== mainDialog) return false;
+  const rect = mainDialog.getBoundingClientRect();
+  return event.clientX < rect.left || event.clientX >= rect.right ||
+    event.clientY < rect.top || event.clientY >= rect.bottom;
+}
+mainDialog.addEventListener("pointerdown", event => {
+  backdropPress = event.button === 0 && onBackdrop(event);
+});
+mainDialog.addEventListener("click", event => {
+  if (activeModal !== "login" && backdropPress && event.button === 0 && onBackdrop(event))
+    closeModal();
+  backdropPress = false;
+});
+mainDialog.addEventListener("close",()=>{
+  backdropPress = false;
   if(!$("#modal").open){activeModal="";++pairingVersion;clearTimeout(pairingTimer);}
 });
 $("#modal").addEventListener("cancel", (e) => {
