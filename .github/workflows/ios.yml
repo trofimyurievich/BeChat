@@ -21,3 +21,14 @@ jobs:
             ${{ runner.temp }}/iphone/ios-sha256.txt
             ${{ runner.temp }}/iphone/macho-platform.txt
           if-no-files-found: error
+  simulator:
+    runs-on: macos-15-intel
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash ios/simulator-smoke.sh "$RUNNER_TEMP/iphone-simulator"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BeChat-iPhone-Simulator
+          path: ${{ runner.temp }}/iphone-simulator/*.png
+          if-no-files-found: error

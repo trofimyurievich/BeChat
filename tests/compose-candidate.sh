@@ -2,6 +2,10 @@
 set -euo pipefail
 
 candidate=$(pwd)
+if [[ -f "$candidate/.env" ]]; then
+  echo "Use a clean release directory without .env" >&2
+  exit 1
+fi
 workspace=$(mktemp -d)
 first="bechat-check-${GITHUB_RUN_ID:-local}-$$"
 second="$first-restore"
@@ -34,10 +38,6 @@ cleanup() {
 }
 trap cleanup EXIT
 
-if [[ -f "$workspace/first/.env" ]]; then
-  echo "Use a clean release directory without .env" >&2
-  exit 1
-fi
 umask 077
 cat > "$workspace/first/.env" <<'ENV'
 PUBLIC_ORIGIN=https://bechat.invalid
@@ -87,6 +87,8 @@ check_workbook() {
 }
 check_http first
 check_workbook first
+stack first cp "$candidate/tests/fixtures/workbook-qa.xlsx" app:/tmp/bechat-qa.xlsx
+stack first exec -T app node --input-type=module < "$candidate/tests/compose-workbook.mjs"
 stack first exec -T app node --input-type=module -e '
   import { DatabaseSync } from "node:sqlite";
   import { mkdirSync,writeFileSync } from "node:fs";
