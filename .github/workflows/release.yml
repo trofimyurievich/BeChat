@@ -29,7 +29,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release download "$(python3 scripts/release.py --sms-tag)" --pattern BeChat-SMS.apk
-          python3 scripts/release.py --apk BeChat-SMS.apk
+          python3 scripts/release.py --official --apk BeChat-SMS.apk
           cp BeChat-SMS.apk build/release/
       - name: Exercise packaged server, clients and both widgets
         run: |

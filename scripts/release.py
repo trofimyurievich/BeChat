@@ -58,12 +58,15 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--out", type=Path, default=ROOT / "build" / "release")
     parser.add_argument("--apk", type=Path, help="Include the signed BeChat SMS app as a download on the server")
+    parser.add_argument("--official", action="store_true", help="Require the pinned official relay instead of a self-hosted build")
     parser.add_argument("--sms-tag", action="store_true", help="Print the relay release tag for CI")
     args = parser.parse_args()
     sms = check_versions()
     if args.sms_tag:
         print("sms-v" + sms)
         return
+    if args.official and not args.apk:
+        parser.error("--official requires --apk")
     output = args.out.resolve()
     output.mkdir(parents=True, exist_ok=True)
     widget = bundle((name.removeprefix("widget/"), data) for name, data in files("widget"))
@@ -80,7 +83,7 @@ def main():
         entries.extend(files(directory))
     if args.apk:
         data = args.apk.read_bytes()
-        if hashlib.sha256(data).hexdigest() != SMS_SHA256:
+        if args.official and hashlib.sha256(data).hexdigest() != SMS_SHA256:
             raise ValueError(f"Expected the verified BeChat SMS {sms} artifact")
         with ZipFile(io.BytesIO(data)) as apk:
             if apk.testzip() or "classes.dex" not in apk.namelist():
