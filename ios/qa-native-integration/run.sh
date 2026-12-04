@@ -42,6 +42,7 @@ finish() {
   result=$?
   if test -d "$out/result.xcresult"; then
     xcrun xcresulttool export attachments --path "$out/result.xcresult" --output-path "$out/attachments" || true
+    xcrun xcresulttool get test-results summary --path "$out/result.xcresult" > "$out/summary.json" || true
   fi
   xcrun simctl io "$simulator" screenshot "$out/final.png" >/dev/null 2>&1 || true
   xcrun simctl shutdown "$simulator" || true
@@ -57,4 +58,4 @@ xcrun simctl keychain "$simulator" add-root-cert "$certificates/ca.pem"
 xcrun simctl status_bar "$simulator" override --time "9:41" --dataNetwork wifi --wifiMode active --wifiBars 3 --batteryState charged --batteryLevel 100
 xcodebuild test -project ios/BeChat.xcodeproj -scheme BeChat -configuration Debug \
   -destination "id=$simulator" -derivedDataPath "$out/DerivedData" \
-  -parallel-testing-enabled NO -resultBundlePath "$out/result.xcresult" -quiet
+  -parallel-testing-enabled NO -resultBundlePath "$out/result.xcresult"

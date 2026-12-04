@@ -18,6 +18,7 @@ jobs:
           name: BeChat-native-integration
           path: |
             ${{ runner.temp }}/native-qa/fixture.log
+            ${{ runner.temp }}/native-qa/summary.json
             ${{ runner.temp }}/native-qa/attachments/
             ${{ runner.temp }}/native-qa/final.png
           if-no-files-found: warn

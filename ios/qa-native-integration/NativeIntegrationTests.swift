@@ -41,11 +41,15 @@ final class NativeIntegrationTests: XCTestCase {
         let preview = app.webViews.buttons["Open test PDF"]
         XCTAssertTrue(preview.exists)
         preview.tap()
-        let dismissLabel = NSPredicate(format: "label IN %@", ["Done", "Close", "Готово", "Закрыть"])
-        let dismiss = app.buttons.matching(dismissLabel).firstMatch
-        XCTAssertTrue(dismiss.waitForExistence(timeout: 15), "Quick Look did not display a dismissible preview")
-        record("04 Native PDF Quick Look")
+        let document = app.staticTexts["Invoice 100"].firstMatch
+        XCTAssertTrue(document.waitForExistence(timeout: 40), "Quick Look did not expose the content of the downloaded PDF")
+        let dismiss = app.navigationBars["Test-Native"].buttons["QLOverlayDoneButtonAccessibilityIdentifier"]
+        XCTAssertTrue(dismiss.waitForExistence(timeout: 10))
+        XCTAssertTrue(dismiss.isHittable)
+        record("04 Native PDF content in Quick Look")
         dismiss.tap()
-        XCTAssertTrue(preview.waitForExistence(timeout: 8))
+        XCTAssertTrue(active.waitForExistence(timeout: 20), "Quick Look did not return to the authenticated workspace")
+        XCTAssertTrue(preview.isHittable)
+        record("05 Return from native PDF")
     }
 }
