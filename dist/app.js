@@ -483,10 +483,9 @@ function renderRail() {
     .join(""));
 }
 let chatListMarkup = "";
-function setChatList(markup) {
+function renderChatRows(list, markup) {
   if(chatListMarkup===markup)return;
   chatListMarkup=markup;
-  const list=$("#chatlist");
   const portraits=new Map([...list.querySelectorAll(".chatrow[data-chat]")].map(row=>[row.dataset.chat,row.firstElementChild]));
   const template=document.createElement("template");
   template.innerHTML=markup;
@@ -497,6 +496,19 @@ function setChatList(markup) {
   }
   const focused = list.contains(document.activeElement) && document.activeElement.dataset.chat;
   list.replaceChildren(template.content);
+  return focused;
+}
+function setChatList(markup) {
+  const list = $("#chatlist");
+  const focused = renderChatRows(list, markup);
+  const previous = list.querySelector('.chatrow[aria-current="true"]');
+  const selected = active ? list.querySelector(`[data-chat="${CSS.escape(active)}"]`) : null;
+  if (previous !== selected) {
+    previous?.classList.remove("sel");
+    previous?.removeAttribute("aria-current");
+    selected?.classList.add("sel");
+    selected?.setAttribute("aria-current", "true");
+  }
   if (focused) list.querySelector(`[data-chat="${CSS.escape(focused)}"]`)?.focus({preventScroll:true});
 }
 function deliveryIcon(status) {
@@ -546,7 +558,7 @@ function renderList() {
               const description = !m && dealMode
                 ? [x.phone || x.smsNumber || (x.username ? "@"+x.username : ""),x.channel].filter(Boolean).join(" · ")
                 : (x.simId ? x.smsSender + " · " : "") + (m?.side === "out" ? (x.readOnly ? "" : "Вы: ") : m?.side === "note" ? "Заметка: " : "") + (m?.text || m?.file?.name || m?.content?.[0]?.title || "Нет сообщений");
-              return `<button class="chatrow ${x.id === active ? "sel" : ""}" data-chat="${esc(x.id)}"${x.id === active ? ' aria-current="true"' : ""} title="${esc([x.currentDealName,x.phone||x.smsNumber,x.channel].filter(Boolean).join(" · "))}">${avatar(x,true)}<span class="rowtext"><span class="rowhead"><b>${esc(x.name)}</b><time>${m?.side==="out"?deliveryIcon(m.status):""}${m ? (dayKey(m.at) === dayKey(Date.now()) ? time(m.at) : date(m.at)) : ""}</time></span><span class="rowdesc"><span class="snip">${esc(description)}</span>${manualUnread.has(x.id)?'<span class="unread-dot" aria-label="Непрочитано"></span>':""}${x.unanswered ? `<span class="count">${Number(x.unanswered)}</span>` : ""}</span></span></button>`;
+              return `<button class="chatrow" data-chat="${esc(x.id)}" title="${esc([x.currentDealName,x.phone||x.smsNumber,x.channel].filter(Boolean).join(" · "))}">${avatar(x,true)}<span class="rowtext"><span class="rowhead"><b>${esc(x.name)}</b><time>${m?.side==="out"?deliveryIcon(m.status):""}${m ? (dayKey(m.at) === dayKey(Date.now()) ? time(m.at) : date(m.at)) : ""}</time></span><span class="rowdesc"><span class="snip">${esc(description)}</span>${manualUnread.has(x.id)?'<span class="unread-dot" aria-label="Непрочитано"></span>':""}${x.unanswered ? `<span class="count">${Number(x.unanswered)}</span>` : ""}</span></span></button>`;
             })
             .join("")
       : "";

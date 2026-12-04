@@ -130,6 +130,35 @@ async function use(locator, touch) {
   else await locator.click();
 }
 
+async function stableChatSelection(browser, touch) {
+  const { page, errors } = await fixture(browser, touch);
+  const row = id => page.locator(`#chatlist [data-chat="${id}"]`);
+  const selected = page.locator('#chatlist [aria-current="true"]');
+  try {
+    if (touch) await page.setViewportSize({ width: 393, height: 852 });
+    await loaded(page);
+    const unchangedRow = await row(2).elementHandle();
+    if (touch) await row(1).tap();
+    else {
+      await row(1).focus();
+      await page.keyboard.press("Enter");
+      assert.equal(await row(1).evaluate(element => document.activeElement === element), true);
+    }
+    assert.equal(await selected.getAttribute("data-chat"), "1");
+    assert.equal(await unchangedRow.evaluate(element => element.isConnected), true, "Choosing a chat keeps other rows mounted");
+    if (touch) await act(page, "back").tap();
+    assert.equal(await row(1).evaluate(element => document.activeElement === element), true);
+    await page.locator("#query").fill(longName.slice(0, 11));
+    assert.equal(await row(1).count(), 0);
+    assert.equal(await selected.count(), 0);
+    await page.locator("#query").fill("");
+    assert.equal(await selected.count(), 1);
+    assert.equal(await selected.getAttribute("data-chat"), "1");
+    assert.deepEqual(errors, []);
+    console.log("Chat selection preserves other rows, focus and selection after search", touch ? "touch" : "keyboard", "OK");
+  } finally { await page.close(); }
+}
+
 async function viewports(browser, touch) {
   const { page, errors } = await fixture(browser, touch);
   try {
@@ -938,6 +967,8 @@ async function entry(browser) {
     console.log("browser", channel, browser.version());
     await entry(browser);
     if (!survey) {
+      await stableChatSelection(browser, false);
+      await stableChatSelection(browser, true);
       await mediaPreview(browser, false);
       await mediaPreview(browser, true);
       await documentPreview(browser, false);
