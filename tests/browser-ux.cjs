@@ -237,7 +237,9 @@ async function messageActionsTouch(browser) {
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(resolve)));
     assert.ok(await panel.isVisible(), "Releasing a long press must leave message actions open");
     assert.equal(await page.locator("#composer .attached").count(), 0);
-    await panel.getByRole("button", { name: "Ответить", exact: true }).tap();
+    const reply = panel.getByRole("button", { name: "Ответить", exact: true });
+    assert.ok(await reply.evaluate(button => button === document.activeElement), "Touch release must preserve the initial menu focus");
+    await reply.tap();
     await panel.waitFor({ state: "hidden" });
     await page.locator("#composer .attached").waitFor();
     assert.deepEqual(errors, []);

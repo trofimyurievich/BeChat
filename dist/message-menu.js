@@ -371,6 +371,9 @@ window.beChatMessageMenu = (() => {
     if (!host.hidden && !host.contains(e.target)) close();
   }, true);
   // The press that opens the menu can release over one of its new buttons.
+  document.addEventListener("mousedown", (e) => {
+    if (ignoreTouchClick) e.preventDefault();
+  }, true);
   document.addEventListener("click", (e) => {
     if (!ignoreTouchClick || (e.detail === 0 && e.pointerType !== "touch")) return;
     ignoreTouchClick = false;
