@@ -2,6 +2,30 @@ const {chromium}=require("playwright");
 const assert=require("node:assert/strict");
 const path=require("node:path");
 const fs=require("node:fs");
+
+async function checkTaskNavigation(page) {
+  await page.evaluate(() => {
+    const task = document.querySelector("#task-deal");
+    task.addEventListener("click", event => {
+      event.preventDefault();
+      history.pushState(null, "", task.href);
+      // amoCRM reads the entity of every item in its sidebar before showing the deal.
+      const sections = window.jQuery("#left_menu .nav__menu__item").toArray()
+        .map(row => window.jQuery(row).attr("data-entity").split("_")[0]);
+      if (sections.includes("leads")) document.querySelector("#task-route-result").textContent = "Сделка открыта";
+    });
+  });
+  for (const mode of ["line", "list"]) {
+    await page.evaluate(mode => {
+      history.replaceState(null, "", `/todo/${mode}/`);
+      document.querySelector("#task-route-result").textContent = "Задачи";
+    }, mode);
+    await page.locator("#task-deal").click();
+    assert.equal(new URL(page.url()).pathname, "/leads/detail/42");
+    assert.equal(await page.locator("#task-route-result").textContent(), "Сделка открыта", `task view: ${mode}`);
+  }
+}
+
 (async()=>{
   const browser=await chromium.launch({channel:process.env.BECHAT_BROWSER||"chrome"});
   try{
@@ -24,8 +48,9 @@ const fs=require("node:fs");
         if(url.host!=="crm.test")return r.abort();
         if(url.pathname.startsWith("/api/"))return r.fulfill({json:{}});
         return r.fulfill({contentType:"text/html",body:`<!doctype html><meta charset=utf-8>
-          <ul id=left_menu><li><a href="/leads/">Deals</a></li>
-          ${native?'<li><a href="/widget_page/bechat/"><span class="nav__menu__item__title">BeChat</span></a></li>':""}</ul>
+          <ul id=left_menu><li class="nav__menu__item" data-entity="leads"><a href="/leads/">Deals</a></li>
+          ${native?'<li class="nav__menu__item" data-entity="widget_bechat"><a href="/widget_page/bechat/"><span class="nav__menu__item__title">BeChat</span></a></li>':""}</ul>
+          <a id="task-deal" href="/leads/detail/42">Сделка по задаче</a><p id="task-route-result"></p>
           <div id=actions></div><div class="card-cf-actions-tip"><button class="js-cf-actions-item" data-type="phone" data-widget="bechat" data-value="+12025550101">Написать через BeChat</button></div>
           <div class="js-card-feed"><div class="notes-wrapper__scroller-inner"></div></div>
           <div id="list_page_holder"></div><div id="work-area-test"></div>`});
@@ -79,10 +104,11 @@ const fs=require("node:fs");
         await panel.getByText("Укажите HTTPS-адрес",{exact:false}).waitFor();
         await p.keyboard.press("Escape");
       }
+      await checkTaskNavigation(p);
       await p.evaluate(()=>widget.callbacks.destroy());
       assert.equal(await p.locator("#bechat-panel,.bechat-workspace,.bechat-phone-choices,.bechat-sidebar,iframe").count(),0);
       assert.deepEqual(errors,[]);
-      console.log(folder,"widget controls, phone, two accounts, sidebar, settings, focus, cleanup passed");
+      console.log(folder,"widget controls, phone, two accounts, sidebar, settings, focus, task navigation and cleanup passed");
       await p.close();
     }
   }finally{await browser.close();}

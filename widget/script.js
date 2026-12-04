@@ -820,6 +820,8 @@ define(["jquery"], function ($) {
         if (menu.querySelector('[data-bechat-sidebar]')) return;
         sidebar=document.createElement(anchor.tagName.toLowerCase());
         sidebar.className="nav__menu__item nav__menu__item__icon-integration";
+        // amoCRM reads data-entity from every menu item on route changes.
+        sidebar.dataset.entity="bechat";
         sidebar.dataset.bechatSidebar="1";
         const link=document.createElement("a");
         const url=source(false);
