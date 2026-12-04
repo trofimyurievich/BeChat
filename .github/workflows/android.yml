@@ -70,7 +70,7 @@ jobs:
             adb shell dumpsys activity activities | grep -E "mResumedActivity|topResumedActivity" | grep -F "$relay/.MainActivity"
           }
           boot
-          adb install -g "$RUNNER_TEMP/bechat-android/BeChat-QA.apk"
+          adb install --no-incremental -g "$RUNNER_TEMP/bechat-android/BeChat-QA.apk"
           launch
           adb shell input keyevent KEYCODE_BACK
           launch
