@@ -33,12 +33,14 @@ final class NativeIntegrationTests: XCTestCase {
         else if systemConsent.exists { systemConsent.tap() }
 
         let web = app.webViews.firstMatch
-        let chat = app.webViews.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Анна Смирнова")).firstMatch
-        let witness = app.webViews.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Фикстура действия")).firstMatch
-        if !witness.isHittable && chat.waitForExistence(timeout: 35) && chat.isHittable {
-            chat.tap()
-        }
+        let chat = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Анна Смирнова")).firstMatch
+        XCTAssertTrue(chat.waitForExistence(timeout: 90), "The authenticated chat list did not expose its conversation button")
+        XCTAssertTrue(chat.isHittable)
+        record("00b Authenticated chat list")
+        chat.tap()
+        let witness = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", "Фикстура действия")).firstMatch
         XCTAssertTrue(witness.waitForExistence(timeout: 30), "The authorized thread did not load in portrait")
+        record("00c Authenticated portrait thread")
         device.orientation = .landscapeLeft
         let landscape = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             web.frame.width > web.frame.height && witness.isHittable
