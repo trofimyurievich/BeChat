@@ -14,7 +14,8 @@ const BeChatAttachments = (() => {
     menu?.remove();
     menu = null;
     trigger?.setAttribute("aria-expanded","false");
-    if (focus) trigger?.focus();
+    trigger?.removeAttribute("aria-controls");
+    if (focus) trigger?.focus({ preventScroll:true });
     trigger = null;
   }
   function edit(kind, label) {
@@ -51,7 +52,7 @@ const BeChatAttachments = (() => {
     });
   }
   function choose(choice) {
-    close();
+    close(true);
     const [kind,,label,accept] = choice;
     if (accept===undefined) return edit(kind,label);
     const input=$("#fileinput");
@@ -68,11 +69,13 @@ const BeChatAttachments = (() => {
     menu=document.createElement("div");
     menu.className="attachment-menu";
     menu.id="attachment-menu";
+    trigger.setAttribute("aria-controls",menu.id);
     menu.setAttribute("role","menu");
     menu.setAttribute("aria-label","Вложения");
     for (const choice of choices) {
       const button=document.createElement("button");
       button.type="button"; button.setAttribute("role","menuitem");
+      button.tabIndex=-1;
       button.innerHTML=icon(choice[1])+choice[2];
       button.onclick=()=>choose(choice);
       menu.append(button);

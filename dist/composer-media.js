@@ -2,7 +2,16 @@
 const BeChatMedia = (() => {
   let rec=null, panel=null, pickerChat="", sendingMedia=false, catalogue;
   const elapsed=ms=>Math.floor(ms/60000)+":"+String(Math.floor(ms/1000)%60).padStart(2,"0");
-  function closePicker() {panel?.remove();panel=null;pickerChat="";document.querySelector("#dialog")?.classList.remove("media-docked");}
+  function closePicker(restoreFocus = false) {
+    if (!panel) return;
+    const opener = $('#composer [data-act="emoji"]');
+    opener?.setAttribute("aria-expanded", "false");
+    opener?.removeAttribute("aria-controls");
+    if (restoreFocus && pickerChat === active) opener?.focus({ preventScroll: true });
+    panel.remove();
+    panel=null;pickerChat="";
+    $("#dialog")?.classList.remove("media-docked");
+  }
   function stopTracks(r) {r.stream?.getTracks().forEach(t=>t.stop());clearInterval(r.timer);}
   function discard(restoreFocus = false) {
     const r=rec;
@@ -130,35 +139,47 @@ const BeChatMedia = (() => {
   }
   const emojis=["🙂","👍","✨","🤝","💙","📎","🚀","🎉","👌","💬","✅","📅"];
   async function picker() {
-    if(panel){closePicker();return;} if(rec || !allowed())return;
+    if(panel){closePicker(true);return;} if(rec || !allowed())return;
     const host=panel=document.createElement("section"), chat=pickerChat=active;
+    const opener=$('#composer [data-act="emoji"]');
+    host.id="composer-media-picker";
+    opener.setAttribute("aria-expanded","true");
+    opener.setAttribute("aria-controls",host.id);
     host.className="animation-picker";host.setAttribute("aria-label","Эмодзи, GIF и стикеры");
-    host.innerHTML='<header><button data-type="emoji">Эмодзи</button><button data-type="sticker">Стикеры</button><button data-type="gif">GIF</button><button class="icon dismiss" aria-label="Закрыть">×</button></header><input type="search" placeholder="Поиск GIF" aria-label="Поиск в библиотеке" maxlength="100"><div class="animation-grid"></div><footer><span role="status"></span><button class="next" hidden>Ещё</button></footer>';
+    host.innerHTML='<header><button data-type="emoji">Эмодзи</button><button data-type="sticker">Стикеры</button><button data-type="gif">GIF</button><button class="icon dismiss" aria-label="Закрыть">×</button></header><input type="search" maxlength="100"><div class="animation-grid"></div><footer><span role="status" tabindex="-1"></span><button class="next" hidden>Ещё</button><button class="retry" hidden>Повторить загрузку</button></footer>';
     const target=$("#dialog");
     if(target.clientWidth>=660) {target.classList.add("media-docked");target.append(host);} else $("#composer .composewrap").append(host);
-    const input=host.querySelector("input"), grid=host.querySelector(".animation-grid"), status=host.querySelector('[role="status"]'), more=host.querySelector(".next");
+    const input=host.querySelector("input"), grid=host.querySelector(".animation-grid"), status=host.querySelector('[role="status"]');
+    const more=host.querySelector(".next"), retry=host.querySelector(".retry");
     let type="gif", generation=0, next=null, timer=0, picking=false, pending=null;
     async function choose(item,button) {
       if(picking || chat!==active)return;
       if(type==="emoji") {
         replaceDraftSelection(item.name);closePicker();$("#draft")?.focus();return;
       }
+      const selectedType=type, quote=reply;
       picking=true;button.disabled=true;status.textContent="Отправляем…";
       try {
-        const key=type+":"+item.id;
+        const key=selectedType+":"+item.id;
         if(pending?.key!==key) {
-          const res=await fetch("/api/library/file?"+new URLSearchParams({type,id:item.id}),{headers:{Authorization:"Bearer "+token}});
+          const res=await fetch("/api/library/file?"+new URLSearchParams({type:selectedType,id:item.id}),{headers:{Authorization:"Bearer "+token}});
           if(!res.ok)throw Error("Не удалось загрузить анимацию");
-          pending={key,id:sid(),chat,quote:reply,kind:type,blob:await res.blob(),name:item.name.replace(/\.gif$/i,"")+".gif",caption:item.attribution||""};
+          pending={key,id:sid(),chat,quote,kind:selectedType,blob:await res.blob(),name:item.name.replace(/\.gif$/i,"")+".gif",caption:item.attribution||""};
         }
         if(host!==panel || chat!==active || !allowed()) return;
-        await deliver(pending);closePicker();await refresh();render(active===chat);
-      } catch(e){status.textContent=e.message;button.disabled=false;}finally{picking=false;}
+        await deliver(pending);
+        if (host===panel) closePicker(true);
+        await refresh();render(active===chat);
+      } catch(e){if(host===panel){status.textContent=e.message;button.disabled=false;}}finally{picking=false;}
     }
     async function list(append=false) {
+      if(host!==panel)return;
       const gen=++generation, q=input.value.trim().toLocaleLowerCase(), offset=append?next:0;
+      const restoreFocus = [more,retry].includes(document.activeElement);
+      const firstAdded = append ? grid.childElementCount : 0;
+      if(restoreFocus)status.focus({preventScroll:true});
       if(!append)grid.replaceChildren();
-      more.hidden=true;status.textContent="Загружаем…";
+      more.hidden=true;retry.hidden=true;status.textContent="Загружаем…";
       try {
         let result,credit;
         if(type==="gif"){result=await api("library?"+new URLSearchParams({q,offset}));credit="Wikimedia Commons";}
@@ -177,20 +198,31 @@ const BeChatMedia = (() => {
         }
         next=result.next;more.hidden=next==null;
         status.textContent=grid.childElementCount?credit:"Ничего не найдено";
-      }catch{if(gen===generation && host===panel){status.textContent="Библиотека недоступна";more.hidden=false;next=offset;}}
+        if(restoreFocus && document.activeElement===status)
+          (grid.children[firstAdded] || host.querySelector('[aria-pressed="true"]')).focus({preventScroll:true});
+      }catch{
+        if(gen!==generation || host!==panel)return;
+        status.textContent="Не удалось загрузить библиотеку";
+        retry.onclick=()=>list(append);
+        retry.hidden=false;
+        if(restoreFocus && document.activeElement===status)retry.focus({preventScroll:true});
+      }
     }
     function select(value){type=value;input.value="";input.hidden=type==="emoji";input.placeholder=type==="gif"?"Поиск GIF":"Поиск стикеров";
-      for(const b of host.querySelectorAll("[data-type]"))b.setAttribute("aria-pressed",String(b.dataset.type===type));list();if(!input.hidden)input.focus();}
-    host.querySelector(".dismiss").onclick=closePicker;
+      input.setAttribute("aria-label",input.placeholder);
+      for(const b of host.querySelectorAll("[data-type]"))b.setAttribute("aria-pressed",String(b.dataset.type===type));list();}
+    host.querySelector(".dismiss").onclick=()=>closePicker(true);
     for(const b of host.querySelectorAll("[data-type]"))b.onclick=()=>select(b.dataset.type);
     input.oninput=()=>{generation++;clearTimeout(timer);timer=setTimeout(()=>list(),220);};
     more.onclick=()=>list(true);select("gif");
+    host.querySelector('[data-type="gif"]').focus({preventScroll:true});
   }
   document.addEventListener("pointerdown",e=>{if(panel&&!panel.contains(e.target)&&!e.target.closest('[data-act="emoji"]'))closePicker();});
   document.addEventListener("keydown", e => {
-    if (e.key !== "Escape") return;
+    if (e.key !== "Escape" || e.defaultPrevented || document.querySelector("dialog[open]") || !(rec || panel)) return;
+    e.preventDefault();
     if (rec) discard(rec.bar.contains(document.activeElement));
-    if (panel) closePicker();
+    if (panel) closePicker(true);
   });
   window.addEventListener("pagehide",cancel);
   document.addEventListener("visibilitychange",()=>{if(document.hidden && rec && !rec.ended)discard();});

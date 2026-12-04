@@ -930,6 +930,7 @@ function renderCompose() {
     return;
   }
   const focused=sameDraft && document.activeElement===previous, selection=focused && draftSelection(previous);
+  const action=sameDraft && composer.contains(document.activeElement) && document.activeElement.dataset.act;
   composer.innerHTML=markup;
   composerLayout=markup;
   const input=$("#draft");
@@ -941,7 +942,12 @@ function renderCompose() {
   }
   const clip = $('#composer [data-act="attach"]');
   if (clip) { clip.setAttribute("aria-haspopup","menu"); clip.setAttribute("aria-expanded","false"); }
+  if (!note && c().channel !== "SMS") $('#composer [data-act="emoji"]').setAttribute("aria-expanded","false");
   BeChatMedia.mount();
+  if (action) {
+    const restored=composer.querySelector('[data-act="'+action+'"]');
+    (restored && !restored.hidden ? restored : input).focus({preventScroll:true});
+  }
   updateSmsMeter();
   showFormatTools();
 }

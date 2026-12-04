@@ -67,6 +67,10 @@ async function fixture(browser, touch, theme = "dark", signedIn = true, origin =
       },
     });
     if (routePath === "/api/changes") return;
+    if (controls.composeMediaResponse && (routePath === "/api/library" || routePath === "/api/library/file" ||
+        routePath === "/api/files" || (routePath.endsWith("/messages") && route.request().method() === "POST"))) {
+      return controls.composeMediaResponse(route, url);
+    }
     if (routePath.startsWith("/api/files/") && controls.attachmentResponse) {
       return controls.attachmentResponse(route, url);
     }
@@ -662,6 +666,186 @@ async function pollEmpty(browser, observer) {
   } finally { await page.close(); }
 }
 
+async function attachmentFocus(browser, touch) {
+  const { page, errors } = await fixture(browser, touch);
+  try {
+    if (touch) await page.setViewportSize({ width: 320, height: 568 });
+    await loaded(page);
+    if (touch) await page.locator('[data-chat="0"]').tap();
+    const clip = act(page, "attach");
+    const checkClipFocus = () => clip.evaluate(el => document.activeElement === el);
+    await use(clip, touch);
+    const poll = page.getByRole("menuitem", { name: "Опрос" });
+    if (touch) await poll.tap();
+    else {
+      await page.keyboard.press("ArrowDown");
+      await page.keyboard.press("ArrowDown");
+      assert.ok(await poll.evaluate(el => document.activeElement === el));
+      await page.keyboard.press("Enter");
+    }
+    await page.getByRole("dialog", { name: "Опрос" }).waitFor();
+    assert.ok(await page.getByRole("textbox", { name: "Вопрос" }).evaluate(el => document.activeElement === el));
+    await page.keyboard.press("Escape");
+    await page.locator("#modal").waitFor({ state: "hidden" });
+    assert.ok(await checkClipFocus());
+    await use(clip, touch);
+    const choosing = page.waitForEvent("filechooser");
+    await use(page.getByRole("menuitem", { name: "Документ" }), touch);
+    const chooser = await choosing;
+    assert.ok(await checkClipFocus());
+    await chooser.setFiles({ name: "Test.pdf", mimeType: "application/pdf", buffer: Buffer.from("%PDF") });
+    await page.locator(".attached").getByText("Test.pdf", { exact: false }).waitFor();
+    assert.ok(await checkClipFocus());
+    assert.deepEqual(errors, []);
+    console.log("Attachment menu, card dismissal and file chooser restore focus", touch ? "touch" : "keyboard", "OK");
+  } finally { await page.close(); }
+}
+
+async function composerLibrary(browser, touch) {
+  const { page, errors, controls } = await fixture(browser, touch);
+  const offsets = [];
+  controls.composeMediaResponse = (route, url) => {
+    const offset = Number(url.searchParams.get("offset"));
+    offsets.push(offset);
+    if (offsets.length % 2 === 1) return route.fulfill({ status: 503, json: { error: "Нет связи" } });
+    return route.fulfill({ json: {
+      items: [{ id: String(offset + 1), name: offset === 0 ? "Первая GIF" : "Вторая GIF" }],
+      next: offset === 0 ? 1 : null,
+    } });
+  };
+  try {
+    if (touch) await page.setViewportSize({ width: 320, height: 568 });
+    await loaded(page);
+    if (touch) await page.locator('[data-chat="0"]').tap();
+    const opener = act(page, "emoji");
+    await use(opener, touch);
+    const library = page.getByRole("region", { name: "Эмодзи, GIF и стикеры" });
+    const more = library.getByRole("button", { name: "Ещё" });
+    const retry = library.getByRole("button", { name: "Повторить загрузку" });
+    const unavailable = library.getByRole("status").getByText("Не удалось загрузить библиотеку");
+    const first = library.getByRole("button", { name: "Первая GIF" });
+    const second = library.getByRole("button", { name: "Вторая GIF" });
+    await unavailable.waitFor();
+    assert.ok(await library.getByRole("button", { name: "GIF", exact: true })
+      .evaluate(el => document.activeElement === el));
+    assert.equal(await more.isVisible(), false);
+    assert.ok(await inside(retry));
+    await shot(page, `composer-library-error-${touch ? "320" : "desktop"}`);
+    if (touch) await retry.tap();
+    else {
+      await retry.focus();
+      await retry.press("Enter");
+    }
+    await first.waitFor();
+    if (!touch) assert.ok(await first.evaluate(el => document.activeElement === el));
+    await use(more, touch);
+    await unavailable.waitFor();
+    assert.ok(await first.isVisible());
+    assert.equal(await more.isVisible(), false);
+    await use(retry, touch);
+    await second.waitFor();
+    assert.ok(await first.isVisible());
+    assert.deepEqual(offsets, [0, 0, 1, 1]);
+    await page.keyboard.press("Escape");
+    await library.waitFor({ state: "detached" });
+    assert.equal(await opener.getAttribute("aria-expanded"), "false");
+    assert.ok(await opener.evaluate(el => document.activeElement === el));
+    assert.deepEqual(errors, []);
+    console.log("Animation library retries the failed page and restores focus", touch ? "touch" : "keyboard", "OK");
+  } finally { await page.close(); }
+}
+
+async function animationSelection(browser) {
+  const { page, controls, errors } = await fixture(browser, false);
+  let releaseFile, releaseAcknowledgment;
+  const file = new Promise(resolve => { releaseFile = resolve; });
+  const acknowledgment = new Promise(resolve => { releaseAcknowledgment = resolve; });
+  controls.composeMediaResponse = async (route, url) => {
+    if (url.pathname === "/api/library") {
+      return route.fulfill({ json: { items: [{ id: "1", name: "Тестовый GIF" }], next: null } });
+    }
+    if (url.pathname === "/api/library/file") {
+      assert.equal(url.searchParams.get("type"), "gif");
+      await file;
+      return route.fulfill({ contentType: "image/gif", body: Buffer.from("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7", "base64") });
+    }
+    if (url.pathname === "/api/files") {
+      assert.equal(route.request().headers()["x-bechat-media"], "gif");
+      return route.fulfill({ json: { id: "synthetic-gif", name: "Test.gif" } });
+    }
+    await acknowledgment;
+    return route.fulfill({ json: {} });
+  };
+  try {
+    await loaded(page);
+    await page.locator('#thread [data-mid="0-0"] .bubble').dblclick();
+    await page.locator("#composer .attached").waitFor();
+    await act(page, "emoji").click();
+    const library = page.getByRole("region", { name: "Эмодзи, GIF и стикеры" });
+    const item = library.getByRole("button", { name: "Тестовый GIF" });
+    const fetching = page.waitForRequest(req => new URL(req.url()).pathname === "/api/library/file");
+    await item.click();
+    await fetching;
+    await library.getByRole("button", { name: "Стикеры" }).click();
+    const sending = page.waitForRequest(req => req.method() === "POST" && new URL(req.url()).pathname.endsWith("/messages"));
+    releaseFile();
+    const sent = await sending;
+    assert.equal(new URL(sent.url()).pathname, "/api/chats/0/messages");
+    assert.equal(sent.postDataJSON().file.kind, "gif");
+    assert.equal(sent.postDataJSON().replyTo, "0-0");
+    await page.locator('[data-chat="1"]').click();
+    await page.locator("#thread").getByText("Сообщение 1", { exact: true }).waitFor();
+    await act(page, "emoji").click();
+    await item.waitFor();
+    const refreshed = page.waitForResponse(res => new URL(res.url()).pathname === "/api/state");
+    releaseAcknowledgment();
+    await (await refreshed).finished();
+    assert.ok(await item.isVisible());
+    assert.deepEqual(errors, []);
+    console.log("Delayed animation keeps its kind and quote and leaves another chat's picker open");
+  } finally {
+    releaseFile();
+    releaseAcknowledgment();
+    await page.close();
+  }
+}
+
+async function embeddedLibraryEscape(browser) {
+  const { page, errors, controls } = await fixture(browser, false);
+  controls.composeMediaResponse = route => route.fulfill({ json: { items: [], next: null } });
+  await page.route("https://crm.test/**", route => route.fulfill({
+    contentType: "text/html",
+    body: `<!doctype html><output id="closes">0</output>
+      <iframe style="width:100%;height:760px" src="${testOrigin}/?embed=1&workspace=1&crmUser=1"></iframe>
+      <script>
+        onmessage=e=>{
+          if (e.data.type==="bechat:sso:ready") e.source.postMessage({type:"bechat:sso:result",ticket:"fixture",nonce:e.data.nonce},e.origin);
+          if (e.data.type==="bechat:panel:close") closes.value=String(Number(closes.value)+1);
+        };
+      </script>`,
+  }));
+  await page.route(testOrigin + "/config.js", route => route.fulfill({
+    contentType: "application/javascript", body: 'window.BECHAT_CONFIG={crmOrigin:"https://crm.test"}',
+  }));
+  await page.route(testOrigin + "/auth/exchange", route => route.fulfill({ json: { token: "t".repeat(43) } }));
+  try {
+    await page.goto("https://crm.test/");
+    const frame = page.frameLocator("iframe");
+    const opener = frame.locator('[data-act="emoji"]');
+    await opener.click();
+    const library = frame.getByRole("region", { name: "Эмодзи, GIF и стикеры" });
+    await library.waitFor();
+    await page.keyboard.press("Escape");
+    await library.waitFor({ state: "detached" });
+    assert.ok(await opener.evaluate(el => document.activeElement === el));
+    await page.keyboard.press("Escape");
+    await page.waitForFunction(() => Number(document.getElementById("closes").value) >= 1);
+    assert.equal(await page.locator("#closes").innerText(), "1");
+    assert.deepEqual(errors, []);
+    console.log("Escape closes the animation library before the enclosing CRM panel");
+  } finally { await page.close(); }
+}
+
 async function entry(browser) {
   const elapsed = [];
   for (let i = 0; i < (survey ? 7 : 2); i++) {
@@ -699,6 +883,12 @@ async function entry(browser) {
       await pollSettings(browser, true);
       await pollEmpty(browser, false);
       await pollEmpty(browser, true);
+      await attachmentFocus(browser, false);
+      await attachmentFocus(browser, true);
+      await composerLibrary(browser, false);
+      await composerLibrary(browser, true);
+      await animationSelection(browser);
+      await embeddedLibraryEscape(browser);
       if (channel === "chrome") await voiceKeyboard(browser);
     }
     await viewports(browser, false);
