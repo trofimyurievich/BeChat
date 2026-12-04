@@ -18,6 +18,22 @@ const reader = document.querySelector("#file-preview"),
 const bookControls=document.querySelector("#workbook-controls"),
   sheetPicker=document.querySelector("#workbook-sheet"), sheetSearch=document.querySelector("#workbook-search");
 let opened = null;
+// The visible canvas and the browser's accessibility tree share the same source page.
+function readableDocumentText() {
+  const text = document.createElement("p");
+  text.className = "viewer-readable-text";
+  return text;
+}
+async function setReadableDocumentText(element, content, fallback) {
+  let text = "";
+  try {
+    text = (await content).map(item => item.str ? item.str + (item.hasEOL ? "\n" : " ") : "")
+      .join("").trim();
+  } catch {
+    // The canvas can still be readable when there is no extractable text.
+  }
+  if (element.isConnected) element.textContent = text || fallback;
+}
 function currentPreview(session) {
   return opened === session && reader.open;
 }
@@ -86,6 +102,7 @@ async function openDocument(file, opener) {
   }
   const kind = previewType(file);
   if (!kind) return;
+  const workbook = /^(xls[xmb]?|xlt[xm]?|ods|csv)$/.test(kind);
   if (opened) disposePreview();
   const s = {
     file,
@@ -96,6 +113,7 @@ async function openDocument(file, opener) {
     abort: new AbortController(),
   };
   opened = s;
+  scrollPane.setAttribute("aria-label", workbook ? "Листы таблицы" : "Страницы документа");
   document.querySelector("#viewer-title").textContent = file.name;
   document.querySelector(".viewer-type").textContent = kind.toUpperCase();
   pageInput.value = "";
@@ -107,7 +125,6 @@ async function openDocument(file, opener) {
   reader.showModal();
   document.querySelector("#viewer-close").focus();
   try {
-    const workbook=/^(xls[xmb]?|xlt[xm]?|ods|csv)$/.test(kind);
     if(workbook) {
       const response=await fetch(scopedPath("/api/workbook/"+encodeURIComponent(file.id)),{
         headers:{Authorization:"Bearer "+token},signal:s.abort.signal,
@@ -291,7 +308,9 @@ async function openPdf(s, bytes) {
       const canvas = document.createElement("canvas");
       canvas.width = Math.max(1, Math.ceil(view.width * density));
       canvas.height = Math.max(1, Math.ceil(view.height * density));
-      item.el.replaceChildren(canvas);
+      canvas.setAttribute("aria-hidden", "true");
+      const readable = readableDocumentText();
+      item.el.replaceChildren(canvas, readable);
       item.task = page.render({
         canvas,
         canvasContext: canvas.getContext("2d"),
@@ -299,6 +318,11 @@ async function openPdf(s, bytes) {
         transform: [density, 0, 0, density, 0, 0],
       });
       await item.task.promise;
+      if (currentPreview(s) && seq === item.seq) {
+        void setReadableDocumentText(
+          readable, page.getTextContent().then(content => content.items), "Текст страницы недоступен.",
+        );
+      }
     } catch (e) {
       if (
         currentPreview(s) &&
@@ -372,6 +396,7 @@ async function openPdf(s, bytes) {
 async function openWorkbook(s,doc,pdfjs) {
   const canvas=document.createElement("canvas"), highlight=document.createElement("div"), paper=document.createElement("section");
   paper.className="workbook-page";
+  canvas.setAttribute("aria-hidden", "true");
   highlight.className="workbook-hit";
   highlight.hidden=true;
   paper.append(canvas,highlight);
@@ -383,8 +408,10 @@ async function openWorkbook(s,doc,pdfjs) {
     sheetPicker.append(option);
   }
   const count=doc.numPages, result=sheetSearch.querySelector("output");
-  let serial=0,task=null,mode="fit",page,view,zoom=1,match=0,found=[],lastQuery="",index;
+  let serial=0,task=null,mode="fit",page,view,zoom=1,match=0,found=[],lastQuery="";
   let requestedPage = 1, usableWidth = 0;
+  let readable, sheetTextRequest;
+  const loadSheetText = () => sheetTextRequest ||= page.getTextContent().then(content => content.items);
   const resize = new ResizeObserver(() => {
     if (mode === "fit" && Math.abs(usableWidth - scrollPane.clientWidth) > 1) {
       void draw(requestedPage, true);
@@ -402,7 +429,9 @@ async function openWorkbook(s,doc,pdfjs) {
     task?.cancel();
     task = null;
     if (!keepSearch) {
-      index = null;
+      sheetTextRequest = null;
+      readable?.remove();
+      readable = null;
       found = [];
       match = 0;
       lastQuery = "";
@@ -413,6 +442,11 @@ async function openWorkbook(s,doc,pdfjs) {
       const current=await doc.getPage(n);
       if(!currentPreview(s) || generation!==serial)return;
       page=current;
+      if (!readable) {
+        readable = readableDocumentText();
+        paper.append(readable);
+        void setReadableDocumentText(readable, loadSheetText(), "Текст листа недоступен.");
+      }
       const base=page.getViewport({scale:96/72});
       usableWidth = scrollPane.clientWidth;
       zoom=mode==="fit"?Math.min(1.35,Math.max(.14,(usableWidth-24)/base.width)):mode;
@@ -455,10 +489,10 @@ async function openWorkbook(s,doc,pdfjs) {
       reveal();
       return;
     }
-    const local=index || (await page.getTextContent()).items;
+    const local = await loadSheetText();
     if(!currentPreview(s) || serial!==generation)return;
-    index=local;lastQuery=query;
-    found=query?index.filter(v=>v.str?.toLocaleLowerCase("ru").includes(query)):[];
+    lastQuery=query;
+    found = query ? local.filter(item => item.str?.toLocaleLowerCase("ru").includes(query)) : [];
     match=0;
     if(found.length)reveal();
     else {highlight.hidden=true;result.textContent=query?"Совпадений нет":"";}

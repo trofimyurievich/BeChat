@@ -273,6 +273,11 @@ async function recoveryAndFocus(browser) {
 async function documentPreview(browser, touch) {
   const file = { id: "test-workbook", name: "Поступления за декабрь и сверка по договорам.xlsx" };
   const original = fs.readFileSync(path.join(__dirname, "fixtures/workbook-qa.xlsx"));
+  // WebKitGTK also reports filenames with spaces normalized to underscores.
+  const downloadNames = [file.name];
+  if (channel === "webkit" && process.platform === "linux") {
+    downloadNames.push(file.name.replaceAll(" ", "_"));
+  }
   const server = createServer((request, response) => {
     if (request.url !== "/test-workbook") return response.writeHead(404).end();
     response.writeHead(200, {
@@ -297,6 +302,8 @@ async function documentPreview(browser, touch) {
     const search = viewer.getByRole("button", { name: "Найти" });
     const result = viewer.locator("output");
     const canvas = viewer.locator(".workbook-page canvas");
+    const readable = viewer.getByRole("region", { name: "Листы таблицы" }).locator(".viewer-readable-text");
+    await readable.filter({ hasText: "Invoice 100" }).waitFor({ state: "attached" });
     await canvas.waitFor();
     await page.waitForFunction(() => document.querySelector("#viewer-total").textContent === "/ 2");
     await query.fill("Invoice");
@@ -320,6 +327,8 @@ async function documentPreview(browser, touch) {
       await result.getByText("2 из 2").waitFor();
       await picker.selectOption("2");
       await page.waitForFunction(() => document.querySelector("#viewer-page").value === "2");
+      await readable.filter({ hasText: "Receipt 200" }).waitFor({ state: "attached" });
+      assert.equal(await readable.filter({ hasText: "Invoice 100" }).count(), 0);
       await query.fill("Invoice");
       await use(search, touch);
       await result.getByText("Совпадений нет").waitFor();
@@ -367,7 +376,7 @@ async function documentPreview(browser, touch) {
       console.log("Workbook first backward tab:", action);
       assert.equal(action, "Скачать файл", "Download action is missing from keyboard navigation");
       const [download] = await Promise.all([page.waitForEvent("download"), page.keyboard.press("Enter")]);
-      assert.equal(download.suggestedFilename(), file.name);
+      assert.ok(downloadNames.includes(download.suggestedFilename()), download.suggestedFilename());
       assert.deepEqual(fs.readFileSync(await download.path()), original);
       await page.keyboard.press("Escape");
       await viewer.waitFor({ state: "hidden" });
@@ -379,7 +388,7 @@ async function documentPreview(browser, touch) {
         header.getByRole("button", { name: "Скачать файл" }).click(),
       ]);
       assert.equal(direct.url(), origin + file.download);
-      assert.equal(direct.suggestedFilename(), file.name);
+      assert.ok(downloadNames.includes(direct.suggestedFilename()), direct.suggestedFilename());
       assert.deepEqual(fs.readFileSync(await direct.path()), original);
       await page.keyboard.press("Escape");
     }

@@ -242,6 +242,9 @@ const { chromium } = require("playwright"),
         await fr.locator("#photo-close").click();
         await fr.locator('[data-gallery="documents:0"]').click();
         await fr.locator('[data-file="testpdf"]').click();
+        await fr.getByRole("region", { name: "Страницы документа" })
+          .locator(".viewer-readable-text").filter({ hasText: "BeChat PDF smoke test" })
+          .waitFor({ state: "attached" });
         await fr.locator("#file-preview canvas").first().waitFor();
         await fr.locator("#viewer-close").click();
         await fr.locator("#modal [data-act=close]").click();

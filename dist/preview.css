@@ -127,6 +127,15 @@
   background: #fff;
   box-shadow: 0 2px 7px #03051c30;
 }
+.viewer-readable-text {
+  position: absolute;
+  inset: 0 auto auto 0;
+  inline-size: 1px;
+  block-size: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: pre-wrap;
+}
 .pdf-sheet canvas {
   display: block;
   width: 100%;
