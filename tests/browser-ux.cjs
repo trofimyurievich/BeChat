@@ -137,6 +137,7 @@ async function stableChatSelection(browser, touch) {
   try {
     if (touch) await page.setViewportSize({ width: 393, height: 852 });
     await loaded(page);
+    assert.equal(await page.getByRole("region", { name: "Список диалогов" }).count(), 1);
     const unchangedRow = await row(2).elementHandle();
     if (touch) await row(1).tap();
     else {
@@ -198,23 +199,39 @@ async function coverageOfThemes(browser) {
   try {
     await loaded(page);
     for (const theme of themes) {
-      await page.evaluate(id => setBeChatTheme(id), theme);
+      await page.evaluate(async id => {
+        setBeChatTheme(id);
+        const transitions = document.getAnimations().filter(animation =>
+          animation instanceof CSSTransition && Number.isFinite(animation.effect?.getComputedTiming().endTime));
+        await Promise.allSettled(transitions.map(animation => animation.finished));
+      }, theme);
       assert.equal(await page.locator("html").getAttribute("data-chat-theme"), theme);
       const surfaces = await page.evaluate(() => {
         const canvas = document.createElement("canvas");
         canvas.width = canvas.height = 1;
         const ctx = canvas.getContext("2d", { willReadFrequently: true });
-        function luminance(color) {
+        function luminance(background, foreground, opacity) {
           ctx.clearRect(0, 0, 1, 1);
-          ctx.fillStyle = color;
+          ctx.fillStyle = background;
           ctx.fillRect(0, 0, 1, 1);
+          if (foreground) {
+            ctx.globalAlpha = opacity;
+            ctx.fillStyle = foreground;
+            ctx.fillRect(0, 0, 1, 1);
+            ctx.globalAlpha = 1;
+          }
           const rgb = [...ctx.getImageData(0, 0, 1, 1).data].slice(0, 3)
             .map(v => (v /= 255) <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4);
           return rgb[0] * .2126 + rgb[1] * .7152 + rgb[2] * .0722;
         }
-        return [".msg.in .bubble", ".msg.out .bubble", ".top", ".composebox"].map(selector => {
-          const style = getComputedStyle(document.querySelector(selector));
-          const values = [luminance(style.color), luminance(style.backgroundColor)].sort((a, b) => a - b);
+        return [".msg.in .bubble", ".msg.out .bubble", ".top", ".composebox", ".day",
+          ".msg.in .meta", ".msg.out .meta", ".msg.out .delivery-state"].map(selector => {
+          const element = document.querySelector(selector);
+          const style = getComputedStyle(element);
+          const metadata = element.closest(".meta");
+          const background = getComputedStyle(metadata ? element.closest(".bubble") : element).backgroundColor;
+          const opacity = Number(getComputedStyle(metadata || element).opacity);
+          const values = [luminance(background, style.color, opacity), luminance(background)].sort((a, b) => a - b);
           return [selector, (values[1] + .05) / (values[0] + .05)];
         });
       });
