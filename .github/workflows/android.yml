@@ -77,4 +77,12 @@ jobs:
           adb reboot
           boot
           launch
-          python3 tests/android-sim-form.py
+          BECHAT_ANDROID_SHOTS="$RUNNER_TEMP/bechat-android" python3 tests/android-sim-form.py
+
+      - name: Save Android verification evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: BeChat-Android-UI
+          path: ${{ runner.temp }}/bechat-android/*.png
+          if-no-files-found: ignore

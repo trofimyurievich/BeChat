@@ -1,8 +1,10 @@
 """Exercise the setup form on the isolated APK without submitting SIM data."""
 
+import os
 import re
 import subprocess
 import time
+from pathlib import Path
 from xml.etree import ElementTree
 
 APP = "ru.onbequick.bechat.sms"
@@ -14,38 +16,53 @@ def adb(*args):
 
 
 def nodes():
-    adb("shell", "uiautomator", "dump", DUMP)
+    result = adb("shell", "uiautomator", "dump", DUMP)
+    if DUMP not in result:
+        return []
     return list(ElementTree.fromstring(adb("exec-out", "cat", DUMP)).iter("node"))
 
 
-def wait_node(text, attribute="text", scroll=False, field=False):
-    for attempt in range(10):
+def matches(node, value, attribute):
+    if node.get("package") != APP:
+        return False
+    if attribute:
+        return node.get(attribute) == value
+    return node.get("class") == "android.widget.EditText" and (
+        node.get("text") in value or node.get("content-desc") in value
+    )
+
+
+def bounds(node):
+    return list(map(int, re.findall(r"\\d+", node.get("bounds"))))
+
+
+def wait_node(value, attribute="text", viewport=False, scroll=False):
+    visible = []
+    for attempt in range(12):
         tree = nodes()
+        if not tree:
+            time.sleep(0.5)
+            continue
+        left, top, right, bottom = bounds(tree[0])
+        height = bottom - top
         for node in tree:
-            if node.get("package") != APP:
-                continue
-            if field and node.get("class") != "android.widget.EditText":
-                continue
-            if attribute is None:
-                if node.get("text") in text or node.get("content-desc") in text:
+            if matches(node, value, attribute):
+                _, start, _, end = bounds(node)
+                if not viewport or (end - start > 10 and top + height * 0.06 < (start + end) / 2 < bottom - height * 0.09):
                     return node
-            elif node.get(attribute) == text:
-                return node
-        if scroll and attempt % 2:
-            left, top, right, bottom = map(int, re.findall(r"\d+", tree[0].get("bounds")))
+        if scroll:
             x = str((left + right) // 2)
-            step = (bottom - top) // 4
+            step = height // 4
             adb("shell", "input", "swipe", x, str(bottom - step), x, str(top + step), "280")
+        visible = [(node.get("class"), node.get("text"), node.get("content-desc"), node.get("bounds"))
+                   for node in tree if node.get("package") == APP and (node.get("text") or node.get("content-desc"))]
         time.sleep(0.4)
-    visible = [(node.get("class"), node.get("text"), node.get("content-desc"))
-               for node in tree if node.get("package") == APP and (node.get("text") or node.get("content-desc"))]
-    raise AssertionError(f"Android UI did not expose {attribute}={text!r}. Visible nodes: {visible}")
+    raise AssertionError(f"Android UI did not expose {attribute}={value!r}. Visible nodes: {visible}")
 
 
-def tap(text, attribute="text", scroll=False, field=False):
-    bounds = wait_node(text, attribute, scroll, field).get("bounds")
-    left, top, right, bottom = map(int, re.findall(r"\d+", bounds))
-    adb("shell", "input", "tap", str((left + right) // 2), str((top + bottom) // 2))
+def tap(value, attribute="text", scroll=False):
+    left, top, right, bottom = bounds(wait_node(value, attribute, viewport=True, scroll=scroll))
+    adb("shell", "input", "touchscreen", "tap", str((left + right) // 2), str((top + bottom) // 2))
 
 
 def enter(text):
@@ -53,32 +70,46 @@ def enter(text):
     adb("shell", "input", "keyevent", "KEYCODE_BACK")
 
 
+def shot(name):
+    if "BECHAT_ANDROID_SHOTS" in os.environ:
+        path = Path(os.environ["BECHAT_ANDROID_SHOTS"])
+        path.mkdir(parents=True, exist_ok=True)
+        (path / (name + ".png")).write_bytes(subprocess.check_output(["adb", "exec-out", "screencap", "-p"]))
+
+
 def main():
     wait_node("Подключите телефон")
+    shot("setup")
     tap("Ввести код вручную", scroll=True)
     tap("android.widget.EditText", "class", scroll=True)
     enter("a" * 43)
     tap("Подключиться по коду", scroll=True)
     wait_node("Выберите рабочую SIM")
-    tap(("Название канала", "Например, «Отдел продаж»"), None, scroll=True, field=True)
+    tap(("Название канала", "Например, «Отдел продаж»"), None, scroll=True)
     enter("TestSIM")
     wait_node("TestSIM", scroll=True)
+    shot("sim-portrait")
     adb("shell", "wm", "user-rotation", "lock", "1")
     try:
         # Wait for the new configuration before checking the restored field.
         for _ in range(20):
             window = adb("shell", "dumpsys", "window", "displays")
-            if re.search(r"\bmRotation=ROTATION_90\b", window):
+            if re.search(r"\\bmRotation=ROTATION_90\\b", window):
                 break
             time.sleep(0.5)
         else:
             raise AssertionError("Android emulator did not rotate")
         wait_node("TestSIM", scroll=True)
+        shot("sim-landscape")
         print("SIM form draft survived Android activity recreation")
     finally:
         adb("shell", "wm", "user-rotation", "free")
 
 
 if __name__ == "__main__":
-    main()
-
+    try:
+        main()
+    except Exception:
+        shot("failure")
+        print(adb("logcat", "-d", "-s", "AndroidRuntime:E"))
+        raise
