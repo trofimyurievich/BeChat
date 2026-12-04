@@ -41,7 +41,7 @@
     19px/1 "Segoe UI Emoji",
     sans-serif;
 }
-.reaction-tray button:is(:hover, :focus-visible),
+.reaction-tray button:focus-visible,
 .reaction-tray button[aria-pressed="true"] {
   background: var(--button);
 }
@@ -81,6 +81,7 @@
   font-size: 13.5px;
   text-align: left;
   border-radius: 6px;
+  color: var(--ink);
 }
 .message-menu-sheet button > svg,
 .message-menu-time > svg {
@@ -92,9 +93,16 @@
 .message-menu-sheet button:focus:not(:focus-visible) {
   outline: none;
 }
-.message-menu-sheet button:is(:hover, :focus-visible):enabled {
+.message-menu-sheet button:focus-visible:enabled {
   background: var(--shade);
-  color: var(--ink);
+}
+@media (hover: hover) {
+  .reaction-tray button:hover {
+    background: var(--button);
+  }
+  .message-menu-sheet button:hover:enabled {
+    background: var(--shade);
+  }
 }
 .message-menu-time {
   display: flex;

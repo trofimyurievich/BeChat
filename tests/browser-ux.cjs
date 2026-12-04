@@ -239,6 +239,12 @@ async function messageActionsTouch(browser) {
     assert.equal(await page.locator("#composer .attached").count(), 0);
     const reply = panel.getByRole("button", { name: "Ответить", exact: true });
     assert.ok(await reply.evaluate(button => button === document.activeElement), "Touch release must preserve the initial menu focus");
+    const forward = panel.getByRole("button", { name: "Переслать", exact: true });
+    const forwardBackground = await forward.evaluate(async button => {
+      await Promise.allSettled(button.getAnimations().map(animation => animation.finished));
+      return getComputedStyle(button).backgroundColor;
+    });
+    assert.equal(forwardBackground, "rgba(0, 0, 0, 0)", "A released finger must not leave the command underneath highlighted");
     await reply.tap();
     await panel.waitFor({ state: "hidden" });
     await page.locator("#composer .attached").waitFor();
