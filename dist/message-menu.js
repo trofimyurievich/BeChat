@@ -88,7 +88,7 @@ window.beChatMessageMenu = (() => {
       `<button type="button" data-reaction="${e}" aria-label="Реакция ${e}" aria-pressed="${m.reaction === e}" ${editable() ? "" : "disabled"}>${e === "❤️‍🔥" ? '<span class="burning-heart" aria-hidden="true">🔥</span>' : e}</button>`;
     const when = dayKey(m.at) === dayKey(Date.now()) ? "сегодня" : date(m.at);
     host.innerHTML = `<div class="reaction-tray" role="group" aria-label="Реакции BeChat">${quick.map(reaction).join("")}<button type="button" class="more-reactions" data-menu="expand" aria-label="Ещё реакции" aria-expanded="${expanded}">${icon("down")}</button>${expanded ? `<div class="reaction-extra">${extra.map(reaction).join("")}</div>` : ""}</div>
-  <div class="message-menu-sheet"><div role="menu" aria-label="Сообщение">${actions.map(([a, i, t, ok]) => `<button type="button" role="menuitem" data-menu="${a}" ${ok ? "" : "disabled"}>${icon(i)}<span>${t}</span></button>`).join("")}</div><div class="message-menu-time">${(m.side === "out" && deliveryIcon(m.status)) || icon("clock")}<time datetime="${esc(m.at)}">${when} в ${time(m.at)}</time></div></div>`;
+  <div class="message-menu-sheet">${actions.map(([a, i, t, ok]) => `<button type="button" data-menu="${a}" ${ok ? "" : "disabled"}>${icon(i)}<span>${t}</span></button>`).join("")}<div class="message-menu-time">${(m.side === "out" && deliveryIcon(m.status)) || icon("clock")}<time datetime="${esc(m.at)}">${when} в ${time(m.at)}</time></div></div>`;
     position();
   }
   function show(el, x, y) {
@@ -105,7 +105,7 @@ window.beChatMessageMenu = (() => {
     el.classList.add("context-active");
     paint();
     host
-      .querySelector("[role=menuitem]:not(:disabled)")
+      .querySelector(".message-menu-sheet button:not(:disabled)")
       ?.focus({ preventScroll: true });
   }
   function resetSelection() {
@@ -313,13 +313,15 @@ window.beChatMessageMenu = (() => {
     }
   });
   thread.addEventListener("keydown", (e) => {
-    if (e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey)) {
-      const el = e.target.closest(".bubble");
-      if (!el) return;
-      e.preventDefault();
-      const r = el.getBoundingClientRect();
-      show(el, r.left + 20, r.top + 15);
-    }
+    const el = e.target.closest(".bubble");
+    if (!el || e.defaultPrevented) return;
+    const contextKey = e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey);
+    const enter = e.key === "Enter" && e.target === el && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey;
+    if (!contextKey && !enter) return;
+    e.preventDefault();
+    if (e.repeat) return;
+    const r = el.getBoundingClientRect();
+    show(el, r.left + 20, r.top + 15);
   });
   function cancelHold() {
     clearTimeout(touchTimer);
@@ -376,8 +378,11 @@ window.beChatMessageMenu = (() => {
       close(true);
       return;
     }
+    if (!host.contains(e.target)) return;
+    const buttons = [...host.querySelectorAll("button:not(:disabled)")];
     if (e.key === "Tab") {
-      close(true);
+      const boundary = e.shiftKey ? buttons[0] : buttons.at(-1);
+      if (e.target === boundary) close(true);
       return;
     }
     if (
@@ -392,8 +397,7 @@ window.beChatMessageMenu = (() => {
     )
       return;
     e.preventDefault();
-    const buttons = [...host.querySelectorAll("button:not(:disabled)")],
-      i = buttons.indexOf(document.activeElement);
+    const i = buttons.indexOf(document.activeElement);
     buttons[
       e.key === "Home"
         ? 0

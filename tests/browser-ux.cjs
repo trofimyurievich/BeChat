@@ -184,6 +184,40 @@ async function deliveryReceipts(browser, touch) {
   } finally { await page.close(); }
 }
 
+async function messageActionsKeyboard(browser) {
+  const { page, errors } = await fixture(browser, false);
+  const bubble = page.locator("#thread .bubble").first();
+  const panel = page.getByRole("dialog", { name: "Действия с сообщением" });
+  const more = panel.getByRole("button", { name: "Ещё реакции" });
+  const focusIn = locator => locator.evaluate(element => element === document.activeElement);
+  try {
+    await loaded(page);
+    await bubble.press("Enter");
+    assert.ok(await panel.isVisible(), "Enter on a focused message opens its actions");
+    assert.ok(await focusIn(panel.getByRole("button", { name: "Ответить" })));
+    await page.keyboard.press("Tab");
+    assert.ok(await focusIn(panel.getByRole("button", { name: "Изменить" })));
+    await page.keyboard.press("Shift+Tab");
+    await page.keyboard.press("Shift+Tab");
+    assert.ok(await focusIn(more));
+    await page.keyboard.press("Enter");
+    assert.ok(await focusIn(more));
+    await page.keyboard.press("Tab");
+    assert.ok(await focusIn(panel.getByRole("button", { name: "Реакция 👍" })));
+    await page.keyboard.press("Escape");
+    assert.equal(await panel.isVisible(), false);
+    assert.ok(await focusIn(bubble));
+
+    await bubble.press("Shift+F10");
+    await panel.getByRole("button", { name: "Выделить", exact: true }).focus();
+    await page.keyboard.press("Tab");
+    assert.equal(await panel.isVisible(), false);
+    assert.ok(await focusIn(page.locator("#thread .bubble").nth(1)));
+    assert.deepEqual(errors, []);
+    console.log("Message actions support Enter, Tab, reactions, Escape and continued thread navigation");
+  } finally { await page.close(); }
+}
+
 async function viewports(browser, touch) {
   const { page, errors } = await fixture(browser, touch);
   try {
@@ -377,7 +411,9 @@ async function documentPreview(browser, touch) {
     await loaded(page, origin);
     if (touch) await page.locator(".chatrow").first().tap();
     const attachment = page.locator('[data-file="test-workbook"]');
-    await use(attachment, touch);
+    if (touch) await attachment.tap();
+    else await attachment.press("Enter");
+    assert.equal(await page.getByRole("dialog", { name: "Действия с сообщением" }).isVisible(), false);
     const header = page.locator("#file-preview header");
     const viewer = page.getByRole("dialog", { name: /Поступления за декабрь/ });
     const picker = viewer.getByRole("combobox", { name: "Лист книги" });
@@ -1008,6 +1044,7 @@ async function entry(browser) {
     console.log("browser", channel, browser.version());
     await entry(browser);
     if (!survey) {
+      await messageActionsKeyboard(browser);
       await deliveryReceipts(browser, false);
       await deliveryReceipts(browser, true);
       await stableChatSelection(browser, false);
