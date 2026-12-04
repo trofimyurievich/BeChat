@@ -20,6 +20,20 @@ test("SIM labels survive pairing and retry",t=>{
   assert.deepEqual(d.pair({code,sims,credential:linked.credential}),linked);
 });
 
+test("the pairing code works until its ten-minute expiry", t => {
+  const issued = Date.UTC(2026, 11, 4);
+  t.mock.timers.enable({ apis:["Date"], now:issued });
+  const { d } = fixture(t);
+  const { code, expires } = d.manage({op:"pair-phone"}).pairing;
+  const { code: second } = d.manage({op:"pair-phone"}).pairing;
+  const sims = [{slot:2, number:"+79990000101", name:"Тестовая SIM"}];
+  assert.equal(expires, issued + 600000);
+  t.mock.timers.setTime(expires - 1);
+  assert.equal(d.pair({code, sims}).sims.length, 1);
+  t.mock.timers.setTime(expires);
+  assert.throws(() => d.pair({code:second, sims}), { http:410 });
+});
+
 test("only the first successful receipt imports a message",async t=>{
   const {sync,event,imports,phase}=fixture(t);
   await sync();

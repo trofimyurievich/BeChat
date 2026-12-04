@@ -157,6 +157,9 @@ async function showMyPolls(panel) {
       const { polls } = await api("my-polls");
       if (!current()) return;
       const restoreFocus = status.contains(document.activeElement);
+      const createPollHint = profile.role !== "Наблюдатель" && state.chats.some(chat => !chat.readOnly)
+        ? " Чтобы создать опрос, откройте меню вложений в диалоге с правом отправки."
+        : "";
       results.innerHTML = polls.map(poll =>
         `<article class="poll-result"><h3>${esc(poll.title)}</h3><small>Голосов: ${poll.total} · до ${esc(date.format(poll.until))}</small>` +
         poll.items.map(item => {
@@ -164,7 +167,7 @@ async function showMyPolls(panel) {
           const label = esc(item.label);
           return `<div class="poll-option"><div><span>${label}</span><b>${item.count} · ${percent}%</b></div><progress aria-label="Доля голосов: ${label}" value="${percent}" max="100"></progress></div>`;
         }).join("") + "</article>"
-      ).join("") || '<p class="formhint">Пока нет активных опросов. Чтобы создать опрос, нажмите скрепку в переписке и выберите «Опрос».</p>';
+      ).join("") || `<p class="formhint">Пока нет активных опросов.${createPollHint}</p>`;
       status.replaceChildren();
       if (restoreFocus) results.focus();
     } catch {

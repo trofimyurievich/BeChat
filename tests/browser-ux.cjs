@@ -62,7 +62,7 @@ async function fixture(browser, touch, theme = "dark", signedIn = true, origin =
     if (routePath === "/api/state") return route.fulfill({
       json: {
         selected: url.searchParams.get("active") || "0", revision: "ux-fixture",
-        profile: { name: "Тестовый менеджер", role: "Менеджер", crmUserId: "1" },
+        profile: { name: "Тестовый менеджер", role: "Менеджер", crmUserId: "1", ...controls.profile },
         options: [], templates: [], channels: [], chats,
       },
     });
@@ -646,6 +646,22 @@ async function pollSettings(browser, touch) {
   }
 }
 
+async function pollEmpty(browser, observer) {
+  const { page, controls } = await fixture(browser, false);
+  if (observer) controls.profile = { role: "Наблюдатель" };
+  controls.pollResponse = route => route.fulfill({ json: { polls: [] } });
+  try {
+    await loaded(page);
+    assert.equal(await page.locator("#draft").isVisible(), !observer);
+    await act(page, "settings").click();
+    await page.getByRole("button", { name: "Мои опросы" }).click();
+    const empty = page.locator("#settings-content").getByText("Пока нет активных опросов.", { exact: false });
+    await empty.waitFor();
+    assert.equal((await empty.innerText()).includes("Чтобы создать опрос"), !observer);
+    console.log("Poll empty state reflects composer access", observer ? "observer" : "manager", "OK");
+  } finally { await page.close(); }
+}
+
 async function entry(browser) {
   const elapsed = [];
   for (let i = 0; i < (survey ? 7 : 2); i++) {
@@ -681,6 +697,8 @@ async function entry(browser) {
       await recoveryAndFocus(browser);
       await pollSettings(browser, false);
       await pollSettings(browser, true);
+      await pollEmpty(browser, false);
+      await pollEmpty(browser, true);
       if (channel === "chrome") await voiceKeyboard(browser);
     }
     await viewports(browser, false);

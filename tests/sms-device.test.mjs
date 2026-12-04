@@ -78,10 +78,9 @@ test("Android SMS is SIM-scoped, deduplicated and read-only for a supervisor wit
   }
   const [unrelated, supervisor, manager] = await Promise.all([31,32,33].map(login));
   const createPairing = async () => {
-    const now = Date.now();
     const { sms: { pairing } } = await ok(panel,"POST",{op:"sms",settings:{op:"pair-phone"}},admin);
     assert.match(`bechat-sms:${pairing.code}`,/^bechat-sms:[A-Za-z0-9_-]{43}$/);
-    assert.ok(pairing.expires >= now + 600000 && pairing.expires <= Date.now() + 600000);
+    assert.ok(Number.isSafeInteger(pairing.expires) && pairing.expires > Date.now());
     return pairing.code;
   };
   assert.equal((await request(panel)).status,404);
