@@ -34,7 +34,8 @@ def nodes():
 
 
 def labelled(label):
-    return lambda node: label in (node.get("text"), node.get("content-desc"))
+    expected = " ".join(label.split())
+    return lambda node: any(" ".join(node.get(key, "").split()) == expected for key in ("text", "content-desc"))
 
 
 def locate(*labels, timeout=25):
@@ -190,10 +191,23 @@ def main():
     (QA / "results.json").write_text(json.dumps(status, indent=2), encoding="utf-8")
     print("Passed: runtime SMS permissions, both themes, pairing, heartbeat and emulator inbound SMS. Camera-linked:", camera_link)
     tap(locate("Поставить на паузу"))
-    locate("На паузе")
+    screenshot("paused", locate("На паузе"))
+    end = time.monotonic() + 15
+    while PACKAGE + "/.RelayService" in adb("shell", "dumpsys", "activity", "services", PACKAGE):
+        if time.monotonic() >= end:
+            raise AssertionError("BeChat SMS foreground service remained active while paused")
+        time.sleep(0.5)
+    queue_request = urllib.request.Request("http://127.0.0.1:18792/queue-outgoing", method="POST")
+    with urllib.request.urlopen(queue_request, timeout=15) as result:
+        assert json.load(result)["status"] == "queued"
+    assert fixture_status()["outgoing"] == "queued"
     tap(locate("Возобновить"))
     locate("На связи с BeChat")
+    status = wait_backend(lambda result: result.get("outgoing") in ("sent", "delivered"))
+    assert status["messages"] == 2
+    screenshot("activity", locate("Отправлено сегодня: 1\nПолучено сегодня: 1"))
     status.update({"installMode":"adb-emulator","resumed":True})
+    status["cameraLink"] = camera_link
     print("RESULTS",status,flush=True)
     (QA / "results.json").write_text(json.dumps(status, indent=2), encoding="utf-8")
     assert camera_link, "Camera input required manual code. Backend and manual app flow passed."

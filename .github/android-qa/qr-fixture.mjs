@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from "node:child_process";
-import { createHmac, randomBytes, randomUUID } from "node:crypto";
+import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer as httpServer, request } from "node:http";
@@ -38,6 +38,8 @@ const dbPath = join(dir, "fixture-" + nonce + ".sqlite");
 const adminSecret = randomBytes(32).toString("hex");
 const adminKey = createHmac("sha256", adminSecret).update("bechat:corporate-channels:v1").digest("hex");
 const fakeCRMToken = randomUUID();
+const fakeCRMClient = randomUUID();
+const fakeCRMSecret = randomBytes(32).toString("base64");
 const stubPath = join(dir, "fake-amo.mjs");
 writeFileSync(stubPath, `
 globalThis.fetch = async (input, params) => {
@@ -47,7 +49,9 @@ globalThis.fetch = async (input, params) => {
   }
   if (url.pathname === "/api/v4/users") return Response.json({_embedded:{users:[{id:31,name:"Тестовый учредитель",rights:{is_active:true,is_free:false,group_id:9}}]}});
   if (url.pathname === "/api/v4/contacts") return Response.json({_embedded:{contacts:[{id:51,name:"Тестовый клиент",custom_fields_values:[{field_code:"PHONE",values:[{value:${JSON.stringify(fixtureContact)}}]}]}]}});
-  if (url.pathname === "/api/v4/leads") return Response.json({_embedded:{leads:[]}});
+  const deal={id:100,responsible_user_id:31,name:"Тестовая сделка",custom_fields_values:[{field_code:"PHONE",values:[{value:${JSON.stringify(fixtureContact)}}]}]};
+  if (url.pathname === "/api/v4/leads/100") return Response.json(deal);
+  if (url.pathname === "/api/v4/leads") return Response.json({_embedded:{leads:[deal]}});
   return new Response(null, {status:404});
 };
 `);
@@ -62,7 +66,7 @@ const child = spawn(process.execPath, ["--import", pathToFileURL(stubPath).href,
       { PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: process.env.TMPDIR }),
     HOST: "127.0.0.1", PORT: String(backendPort), BECHAT_DB: dbPath,
     AMO_SUBDOMAIN: "bechat-sms-fixture", AMO_TOKEN: fakeCRMToken, AMO_TENANT_ID: "501",
-    AMO_CLIENT_ID: randomUUID(), AMO_CLIENT_SECRET: randomBytes(32).toString("base64"),
+    AMO_CLIENT_ID: fakeCRMClient, AMO_CLIENT_SECRET: fakeCRMSecret,
     BECHAT_FOUNDER_ID: "31", BECHAT_ACCOUNT_KEY: randomBytes(32).toString("base64"),
     PUBLIC_ORIGIN: origin, BECHAT_ANALYTICS_TOKEN: adminSecret,
   },
@@ -75,11 +79,16 @@ process.on("exit", close);
 process.on("SIGINT", () => process.exit());
 process.on("SIGTERM", () => process.exit());
 
-const api = (path, body) => fetch("http://127.0.0.1:" + backendPort + path, {
+const api = (path, body, auth = { Authorization: "Bearer " + adminKey }) => fetch("http://127.0.0.1:" + backendPort + path, {
   method: body ? "POST" : "GET",
-  headers: { Authorization: "Bearer " + adminKey, "Content-Type": "application/json" },
+  headers: { ...auth, "Content-Type": "application/json" },
   body: body && JSON.stringify(body),
 });
+async function json(path, body, auth) {
+  const response = await api(path, body, auth);
+  if (!response.ok) throw new Error(`${path.split("?")[0]} returned HTTP ${response.status}`);
+  return response.json();
+}
 for (let i = 0; ; ++i) {
   if (await api("/healthz").then(res => res.ok, () => false)) break;
   if (i > 120 || child.exitCode !== null) throw new Error("Fixture backend did not start.");
@@ -99,6 +108,32 @@ async function refresh() {
   return { expires: sms.pairing.expires, qr: qrImage };
 }
 const stats = {};
+let outgoingId;
+async function queueOutgoing() {
+  if (outgoingId) throw new Error("The fixture already queued an outgoing SMS");
+  const { sms } = await json(panel);
+  if (sms.simRoutes.length !== 1) throw new Error("Expected a single paired fixture SIM");
+  const accountId = sms.simRoutes[0].id;
+  await json(panel, { op:"access", accountId, changes:[{ uid:"31", mode:"send", enabled:true }] });
+  const verifier = randomBytes(32).toString("base64url");
+  const now = Math.floor(Date.now() / 1000);
+  const packed = [{alg:"HS256",typ:"JWT"},{iss:fakeCRM,aud:origin,client_uuid:fakeCRMClient,
+    account_id:501,user_id:31,jti:randomUUID(),iat:now,nbf:now,exp:now+600}]
+    .map(value => Buffer.from(JSON.stringify(value)).toString("base64url")).join(".");
+  const signature = createHmac("sha256", fakeCRMSecret).update(packed).digest("base64url");
+  const { ticket } = await json("/auth/widget", { challenge:createHash("sha256").update(verifier).digest("base64url") },
+    { Origin:fakeCRM, "X-Auth-Token":packed+"."+signature });
+  const { token } = await json("/auth/exchange", { ticket, verifier, client:"widget" });
+  const auth = { Authorization:"Bearer "+token };
+  const context = "?lead=100&phone=" + encodeURIComponent(fixtureContact);
+  const { id:chat } = await json("/api/deal-open"+context, { accountId }, auth);
+  const id = randomUUID();
+  const accepted = await json("/api/chats/"+encodeURIComponent(chat)+"/messages"+context,
+    { id, text:"BeChat Android QA, simulated carrier" }, auth);
+  if (accepted.status !== "queued") throw new Error("Outgoing fixture did not enter the queue");
+  outgoingId = id;
+  return { status:accepted.status };
+}
 httpsServer({ pfx: readFileSync(pfx), passphrase: password }, (req, res) => {
   if (!["/sms-device/pair", "/sms-device/sync"].includes(req.url)) {
     res.writeHead(404).end();
@@ -123,6 +158,11 @@ httpServer(async (req, res) => {
       res.end(JSON.stringify(await refresh()));
       return;
     }
+    if (req.method === "POST" && req.url === "/queue-outgoing") {
+      res.setHeader("Content-Type", "application/json");
+      res.end(JSON.stringify(await queueOutgoing()));
+      return;
+    }
     if (req.method === "GET" && req.url === "/status") {
       const { sms } = await api(panel).then(r => r.json());
       const db = new DatabaseSync(dbPath, { readOnly: true });
@@ -130,7 +170,8 @@ httpServer(async (req, res) => {
         const messages = db.prepare("SELECT count(*) AS total FROM messages").get().total;
         const simRoutes = sms.simRoutes.map(({ name, sender, online }) => ({ name, sender, online }));
         res.setHeader("Content-Type", "application/json");
-        res.end(JSON.stringify({ simRoutes, messages, stats }));
+        const outgoing = outgoingId && db.prepare("SELECT phase FROM sms_out WHERE id=?").get(outgoingId)?.phase;
+        res.end(JSON.stringify({ simRoutes, messages, stats, outgoing }));
       } finally { db.close(); }
       return;
     }
