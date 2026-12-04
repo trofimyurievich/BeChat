@@ -69,7 +69,7 @@ function settingsNav() {
   return modalBtn("settings", "back", "Назад");
 }
 const settingsSections = [
-  ["accounts", "user", "Аккаунты", "Подключённые аккаунты"],
+  ["accounts", "user", "Аккаунты", "Личные мессенджеры"],
   ["themes", "image", "Оформление", "Оформление"],
   ["polls", "poll", "Мои опросы", "Мои опросы", "Ответы и результаты за последние три дня"],
   ["sms", "chat", "SMS организации", "SMS организации"],

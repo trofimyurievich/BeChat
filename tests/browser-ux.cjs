@@ -197,6 +197,9 @@ async function recoveryAndFocus(browser) {
     await page.getByRole("button", { name: "Повторить загрузку" }).press("Enter");
     await page.locator(".provider-row").first().waitFor();
     assert.ok(await page.locator(".provider-row").first().evaluate(el => el === document.activeElement));
+    await page.getByRole("heading", { name: "Личные мессенджеры", exact: true }).waitFor();
+    assert.equal(await page.locator('.provider-status[data-connected="true"]').count(), 1);
+    assert.equal(await page.locator('.provider-status[data-connected="false"]').count(), 3);
     const section = page.getByRole("combobox", { name: "Раздел настроек" });
     for (const item of ["polls", "sms", "setup", "exit", "themes"]) {
       await section.selectOption(item);
