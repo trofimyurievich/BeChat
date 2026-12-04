@@ -846,6 +846,70 @@ async function embeddedLibraryEscape(browser) {
   } finally { await page.close(); }
 }
 
+async function libraryPlacement(browser) {
+  const { page, controls, errors } = await fixture(browser, true);
+  controls.composeMediaResponse = (route, url) => {
+    const offset = Number(url.searchParams.get("offset"));
+    return route.fulfill({ json: {
+      items: Array.from({ length: 18 }, (_, i) => ({ id: String(offset + i), name: "GIF " + (offset + i) })),
+      next: offset ? null : 18,
+    } });
+  };
+  try {
+    await loaded(page);
+    await page.locator('[data-chat="0"]').tap();
+    await act(page, "emoji").tap();
+    const library = page.getByRole("region", { name: "Эмодзи, GIF и стикеры" });
+    const dismiss = library.getByRole("button", { name: "Закрыть" });
+    const position = () => library.evaluate(el => getComputedStyle(el).position);
+    const input = library.getByRole("searchbox", { name: "Поиск GIF" });
+    await library.getByRole("button", { name: "GIF 0", exact: true }).waitFor();
+    assert.equal(await position(), "static");
+    const query = page.waitForResponse(res => new URL(res.url()).searchParams.get("q") === "тест");
+    await input.fill("Тест");
+    await (await query).finished();
+    await page.setViewportSize({ width: 390, height: 844 });
+    assert.equal(await position(), "absolute");
+    assert.equal(await input.inputValue(), "Тест");
+    assert.ok(await input.evaluate(el => document.activeElement === el));
+    assert.ok(await page.locator(".composebox").evaluate(el => el.clientWidth > 320));
+    await page.setViewportSize({ width: 844, height: 390 });
+    const more = library.getByRole("button", { name: "Ещё" });
+    await more.waitFor();
+    assert.ok(await inside(dismiss));
+    assert.ok(await inside(more));
+    await page.setViewportSize({ width: 320, height: 320 });
+    assert.ok(await inside(dismiss));
+    assert.ok(await inside(input));
+    if (channel === "chrome" && !await inside(more)) {
+      const { x, y, height } = await library.boundingBox();
+      const cdp = await page.context().newCDPSession(page);
+      await library.evaluate(el => {
+        el.addEventListener("scrollend", () => { el.dataset.swipeFinished = "true"; }, { once: true });
+      });
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x:x+6, y:y+height-12 }] });
+      for (let i=1;i<=8;i++) {
+        await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x:x+6, y:y+height-12-i*7 }] });
+      }
+      await cdp.send("Input.dispatchTouchEvent", { type:"touchEnd", touchPoints:[] });
+      await page.locator('#composer-media-picker[data-swipe-finished="true"]').waitFor();
+      await page.waitForFunction(() => {
+        const el = document.querySelector(".animation-picker .next");
+        const rect = el.getBoundingClientRect();
+        return el.contains(document.elementFromPoint(rect.x+rect.width/2, rect.y+rect.height/2));
+      });
+      const box = await more.boundingBox();
+      await page.touchscreen.tap(box.x+box.width/2, box.y+box.height/2);
+    } else await more.tap();
+    await library.getByRole("button", { name: "GIF 18", exact: true }).waitFor();
+    await shot(page, "composer-library-320x320");
+    await page.keyboard.press("Escape");
+    await library.waitFor({ state: "detached" });
+    assert.deepEqual(errors, []);
+    console.log("Library keeps the query across rotation and stays usable in short viewports");
+  } finally { await page.close(); }
+}
+
 async function entry(browser) {
   const elapsed = [];
   for (let i = 0; i < (survey ? 7 : 2); i++) {
@@ -889,6 +953,7 @@ async function entry(browser) {
       await composerLibrary(browser, true);
       await animationSelection(browser);
       await embeddedLibraryEscape(browser);
+      await libraryPlacement(browser);
       if (channel === "chrome") await voiceKeyboard(browser);
     }
     await viewports(browser, false);

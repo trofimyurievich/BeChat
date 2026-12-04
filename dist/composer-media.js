@@ -10,7 +10,6 @@ const BeChatMedia = (() => {
     if (restoreFocus && pickerChat === active) opener?.focus({ preventScroll: true });
     panel.remove();
     panel=null;pickerChat="";
-    $("#dialog")?.classList.remove("media-docked");
   }
   function stopTracks(r) {r.stream?.getTracks().forEach(t=>t.stop());clearInterval(r.timer);}
   function discard(restoreFocus = false) {
@@ -147,8 +146,7 @@ const BeChatMedia = (() => {
     opener.setAttribute("aria-controls",host.id);
     host.className="animation-picker";host.setAttribute("aria-label","Эмодзи, GIF и стикеры");
     host.innerHTML='<header><button data-type="emoji">Эмодзи</button><button data-type="sticker">Стикеры</button><button data-type="gif">GIF</button><button class="icon dismiss" aria-label="Закрыть">×</button></header><input type="search" maxlength="100"><div class="animation-grid"></div><footer><span role="status" tabindex="-1"></span><button class="next" hidden>Ещё</button><button class="retry" hidden>Повторить загрузку</button></footer>';
-    const target=$("#dialog");
-    if(target.clientWidth>=660) {target.classList.add("media-docked");target.append(host);} else $("#composer .composewrap").append(host);
+    $("#dialog .chatbody").append(host);
     const input=host.querySelector("input"), grid=host.querySelector(".animation-grid"), status=host.querySelector('[role="status"]');
     const more=host.querySelector(".next"), retry=host.querySelector(".retry");
     let type="gif", generation=0, next=null, timer=0, picking=false, pending=null;
