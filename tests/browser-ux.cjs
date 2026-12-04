@@ -126,6 +126,7 @@ async function viewports(browser, touch) {
       assert.equal(await page.locator(".chatrow").count(), 1);
       await use(page.locator(".chatrow").first(), touch);
       await page.locator("#thread .bubble").last().waitFor();
+      if (!survey) assert.equal(await page.locator("#chat-presence").isVisible(), false, "Missing presence must stay unknown");
       if (!survey) assert.ok(await page.locator("#thread").evaluate(el =>
         el.scrollHeight - el.clientHeight - el.scrollTop < 3), label + " latest messages are visible");
       await page.locator("#draft").fill("Проверка черновика");

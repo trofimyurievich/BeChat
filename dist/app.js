@@ -440,7 +440,10 @@ async function patch(fields) {
   }
   render();
 }
+const controlMarkup = new WeakMap();
 function renderControls(container, markup) {
+  if (controlMarkup.get(container) === markup) return;
+  controlMarkup.set(container, markup);
   const focused = container.contains(document.activeElement) && document.activeElement;
   container.innerHTML = markup;
   if (!focused) return;
@@ -550,7 +553,7 @@ function renderList() {
         const label=account.channel==="SMS" ? "Написать SMS" : "Написать в "+account.channel;
         return '<button class="deal-start" type="button" '+attr+'>'+channelBadge(account.channel)+'<span class="deal-start-label">'+esc(label)+'</span><small>'+esc(recipient.address)+'</small></button>';
       }).join("")+'</div>').join("");
-    $("#tabs").innerHTML = "";
+    renderControls($("#tabs"), "");
     setChatList(assistant + ((chats +
       (options ? '<div class="sectioncap">Начать переписку</div>'+options : "")) ||
       '<p class="quickempty">'+(q?"Совпадений нет":"У этой сделки пока нет доступных переписок.")+'</p>'));
@@ -833,9 +836,8 @@ function refreshPresence() {
   if(label && remaining>0){
     label.hidden=false;
     label.classList.remove("online");
-    const dots=[".","..","…"];
-    label.textContent="Печатает"+dots[Math.floor(Date.now()/400)%3];
-    presenceTimer=setTimeout(refreshPresence,Math.min(remaining,400));
+    label.textContent = "Печатает…";
+    presenceTimer = setTimeout(refreshPresence, remaining);
     return;
   }
   if(!label)return;
@@ -861,7 +863,7 @@ function refreshPresence() {
     }
     presenceTimer=setTimeout(refreshPresence,60000);
   }
-  label.textContent=c()?.channel==="SMS"?"":value||"Был(а) недавно";
+  label.textContent = c()?.channel === "SMS" ? "" : value;
   label.hidden=!label.textContent;
   label.classList.toggle("online",online);
 }

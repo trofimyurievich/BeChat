@@ -159,22 +159,6 @@
   gap: 10px;
   margin-top: 18px;
 }
-@media (prefers-reduced-motion: no-preference) {
-  body:not(.no-motion) #message-menu:not([hidden]) {
-    animation: messageMenuIn 0.14s ease-out;
-    transform-origin: top left;
-  }
-  @keyframes messageMenuIn {
-    from {
-      opacity: 0;
-      transform: translateY(3px) scale(0.98);
-    }
-    to {
-      opacity: 1;
-      transform: none;
-    }
-  }
-}
 .burning-heart {
   display: inline-grid;
   position: relative;

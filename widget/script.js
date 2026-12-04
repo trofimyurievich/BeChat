@@ -646,8 +646,8 @@ define(["jquery"], function ($) {
         state.className="bechat-presence"+(online?" online":"");
         state.textContent=online?"В сети":presence?.kind==="offline" && at>0 ?
           "Был(а) "+last:
-          {week:"Был(а) на этой неделе",month:"Был(а) в этом месяце"}[presence?.kind]||"Был(а) недавно";
-        header.append(state);
+          {recently:"Был(а) недавно",week:"Был(а) на этой неделе",month:"Был(а) в этом месяце"}[presence?.kind]||"";
+        if (state.textContent) header.append(state);
       }
       node.append(header);
       for(const m of group){

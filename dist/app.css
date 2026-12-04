@@ -1174,19 +1174,6 @@ dialog > header {
 .mediaentry .filecover {
   width: 100%;
 }
-.details:not(.closed) {
-  animation: fromRight 0.28s ease-out;
-}
-@keyframes fromRight {
-  from {
-    transform: translateX(12px);
-    opacity: 0.3;
-  }
-  to {
-    transform: none;
-    opacity: 1;
-  }
-}
 .no-motion * {
   animation: none !important;
   transition: none !important;
