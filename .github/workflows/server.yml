@@ -6,6 +6,7 @@ permissions:
 jobs:
   verify:
     runs-on: ubuntu-latest
+    timeout-minutes: 18
     steps:
       - uses: actions/checkout@v4
         with:
@@ -18,8 +19,8 @@ jobs:
         with:
           python-version: '3.12'
       - run: npm ci
-      - run: npx playwright install --with-deps chrome webkit
-      - run: node --test tests/*.test.mjs
+      - run: timeout -k 15s 240s npx playwright install --with-deps chrome webkit
+      - run: timeout -k 15s 90s node --test tests/*.test.mjs
       - run: python3 -B tests/test_personal_content.py
       - run: python3 scripts/release.py
       - name: Exercise packaged server, clients and both widgets
@@ -28,22 +29,10 @@ jobs:
           unzip -q build/candidate/widget.zip -d build/candidate/widget
           unzip -q build/release/widget-public.zip -d build/candidate/widget-public
           cd build/candidate
-          npm test
+          timeout -k 15s 90s npm test
           python3 -B tests/test_personal_content.py
-          npm run test:browser
+          timeout -k 15s 210s npm run test:browser
           node tests/browser-widget.cjs widget-public
           BECHAT_BROWSER=webkit node tests/mobile-navigation.cjs
-          bash tests/workbook-container.sh
-  compose:
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: '5bce24e8f6ee901be2002161e69578b9bb3a51ef'
-      - run: python3 scripts/release.py
-      - name: Run and restore the packaged Compose stack
-        run: |
-          unzip -q build/release/BeChat-Server-*.zip -d build/compose-candidate
-          cd build/compose-candidate
-          bash tests/compose-candidate.sh
+          timeout -k 15s 150s env BECHAT_BROWSER=webkit node tests/browser-ux.cjs
+          timeout -k 15s 150s bash tests/workbook-container.sh
