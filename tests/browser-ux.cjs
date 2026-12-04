@@ -477,8 +477,8 @@ async function mediaPreview(browser, touch) {
     const cancelled = page.waitForEvent("requestfailed", musicPath);
     await page.keyboard.press("Escape");
     await player.waitFor({ state: "hidden" });
-    pending.resolve();
     await cancelled;
+    pending.resolve();
     if (touch) await use(act(page, "back"), true);
     await use(page.locator('[data-chat="1"]'), touch);
     await page.locator("#thread").getByText("Сообщение 1", { exact: true }).waitFor();

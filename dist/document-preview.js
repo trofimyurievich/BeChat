@@ -586,6 +586,10 @@ sheetSearch.addEventListener("submit",event=>{
   event.preventDefault();
   guarded(()=>opened?.find?.(sheetSearch.elements.query.value.trim().toLocaleLowerCase("ru")));
 });
+reader.addEventListener("cancel", event => {
+  event.preventDefault();
+  closeFilePreview();
+});
 reader.addEventListener("close", () => { if (!reader.open) disposePreview(); });
 viewerClose.onclick = () => closeFilePreview();
 document.querySelector("#viewer-download").onclick = () => guarded(async () => {
