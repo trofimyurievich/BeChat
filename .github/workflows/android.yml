@@ -50,9 +50,10 @@ jobs:
           test -f "$ANDROID_AVD_HOME/BeChatCI.ini"
           "$ANDROID_HOME/emulator/emulator" -list-avds | grep -Fxq BeChatCI
           "$ANDROID_HOME/emulator/emulator" -accel-check
-          "$ANDROID_HOME/emulator/emulator" -avd BeChatCI -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          "$ANDROID_HOME/emulator/emulator" -avd BeChatCI -no-window -no-audio -no-snapshot -no-boot-anim \
+            -gpu swiftshader -feature -Vulkan -memory 3072 -cores 2 > "$RUNNER_TEMP/emulator.log" 2>&1 &
           emulator_pid=$!
-          trap 'adb emu kill || true; tail -n 25 "$RUNNER_TEMP/emulator.log"' EXIT
+          trap 'timeout 8 adb logcat -d -b events -s am_anr am_crash || true; adb emu kill || true; tail -n 25 "$RUNNER_TEMP/emulator.log"' EXIT
           until adb devices | grep -q '^emulator-'; do
             kill -0 "$emulator_pid" 2>/dev/null || exit 1
             sleep 2
