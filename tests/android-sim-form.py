@@ -65,9 +65,25 @@ def tap(value, attribute="text", scroll=False):
     adb("shell", "input", "touchscreen", "tap", str((left + right) // 2), str((top + bottom) // 2))
 
 
-def enter(text):
-    adb("shell", "input", "text", text)
-    adb("shell", "input", "keyevent", "KEYCODE_BACK")
+def enter(text, labels):
+    remaining = text
+    for attempt in range(5):
+        for start in range(0, len(remaining), 8):
+            adb("shell", "input", "text", remaining[start:start + 8])
+        adb("shell", "input", "keyevent", "KEYCODE_BACK")
+        field = wait_node(labels, None)
+        value = field.get("text", "")
+        if value == text:
+            return
+        if value in labels:
+            value = ""
+        if not text.startswith(value):
+            raise AssertionError("Android input produced an unexpected field value")
+        remaining = text[len(value):]
+        if attempt < 4:
+            tap(labels, None, scroll=True)
+            adb("shell", "input", "keyevent", "KEYCODE_MOVE_END")
+    raise AssertionError("Android input missed part of the test value")
 
 
 def shot(name):
@@ -84,12 +100,14 @@ def main():
     wait_node("Светлая")
     shot("setup-dark")
     tap("Ввести код вручную", scroll=True)
-    tap("android.widget.EditText", "class", scroll=True)
-    enter("a" * 43)
+    code = ("Код из BeQuick", "Вставьте одноразовый код")
+    tap(code, None, scroll=True)
+    enter("a" * 43, code)
     tap("Подключиться по коду", scroll=True)
     wait_node("Выберите рабочую SIM")
-    tap(("Название канала", "Например, «Отдел продаж»"), None, scroll=True)
-    enter("TestSIM")
+    name = ("Название канала", "Например, «Отдел продаж»")
+    tap(name, None, scroll=True)
+    enter("TestSIM", name)
     wait_node("TestSIM", scroll=True)
     shot("sim-portrait")
     scale = adb("shell", "settings", "get", "system", "font_scale").strip()
