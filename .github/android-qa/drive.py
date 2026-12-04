@@ -13,17 +13,20 @@ QA = Path(__file__).resolve().parent
 SCREENS = QA / "screens"
 SCREENS.mkdir(exist_ok=True)
 PACKAGE = "ru.onbequick.bechat.sms"
-DUMP = "/sdcard/bechat-ui.xml"
+DUMP = "/data/local/tmp/bechat-ui.xml"
 MARKS = {}
 
 
 def adb(*args, binary=False, check=True):
-    result = subprocess.run(["adb", *map(str, args)], check=check, capture_output=True, timeout=30)
+    result = subprocess.run(["adb", *map(str, args)], capture_output=True, timeout=30)
+    if check and result.returncode:
+        raise RuntimeError(f"adb {args[0]} failed: {result.stderr.decode('utf-8', errors='replace').strip()}")
     return result.stdout if binary else result.stdout.decode("utf-8", errors="replace").strip()
 
 
 def nodes():
-    adb("shell", "uiautomator", "dump", DUMP, check=False)
+    if DUMP not in adb("shell", "uiautomator", "dump", DUMP, check=False):
+        return []
     try:
         return list(ET.fromstring(adb("shell", "cat", DUMP)).iter("node"))
     except ET.ParseError:
@@ -123,6 +126,12 @@ def main():
         print([l.strip() for l in state.splitlines() if "granted=" in l and
                any(x in l for x in ("SEND_SMS","RECEIVE_SMS","READ_PHONE_STATE","READ_PHONE_NUMBERS"))],flush=True)
         return state
+    deadline = time.monotonic() + 40
+    while adb("shell", "test -d /sdcard && echo mounted", check=False) != "mounted":
+        if time.monotonic() >= deadline:
+            raise RuntimeError("Android shared storage is not mounted after boot")
+        time.sleep(0.5)
+    adb("shell", "mkdir", "-p", "/sdcard/Download")
     adb("push",apk,"/sdcard/Download/BeChat.apk")
     adb("shell","am","start","-W","-a","android.intent.action.VIEW","-d",
         "content://com.android.externalstorage.documents/document/primary%3ADownload","-t","vnd.android.document/directory",check=False)
