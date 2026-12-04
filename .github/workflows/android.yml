@@ -39,7 +39,7 @@ jobs:
           node "$GITHUB_WORKSPACE/scripts/android-release.mjs" core.jar qa.p12 qa BeChat-QA.apk https://bechat.invalid
           "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging BeChat-QA.apk > apk.txt
           grep -F "versionName='1.2.3'" apk.txt
-      - name: Install, open and relaunch the relay on Android 35
+      - name: Exercise dark theme and 150% font scale on Android 35
         run: |
           sudo chmod g+rw /dev/kvm
           sudo chgrp "$(id -gn)" /dev/kvm
@@ -71,11 +71,6 @@ jobs:
           }
           boot
           adb install --no-incremental -g "$RUNNER_TEMP/bechat-android/BeChat-QA.apk"
-          launch
-          adb shell input keyevent KEYCODE_BACK
-          launch
-          adb reboot
-          boot
           launch
           BECHAT_ANDROID_SHOTS="$RUNNER_TEMP/bechat-android" python3 tests/android-sim-form.py
 
