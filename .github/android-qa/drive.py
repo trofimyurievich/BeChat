@@ -206,8 +206,45 @@ def main():
     status = wait_backend(lambda result: result.get("outgoing") in ("sent", "delivered"))
     assert status["messages"] == 2
     screenshot("activity", locate("Отправлено сегодня: 1\nПолучено сегодня: 1"))
+    adb("shell", "input", "keyevent", "KEYCODE_HOME")
+    end = time.monotonic() + 15
+    while True:
+        activities = adb("shell", "dumpsys", "activity", "activities")
+        resumed = [line for line in activities.splitlines() if re.search(r"mResumedActivity|topResumedActivity", line)]
+        if resumed and all(PACKAGE not in line for line in resumed):
+            break
+        if time.monotonic() >= end:
+            raise AssertionError("BeChat SMS stayed in the foreground after Home")
+        time.sleep(0.5)
+    adb("emu", "sms", "send", "15555550199", "Test-sms-while-in-background")
+    wait_backend(lambda result: result["messages"] == 3)
+    launch()
+    locate("На связи с BeChat")
+    try:
+        adb("shell", "cmd", "connectivity", "airplane-mode", "enable")
+        screenshot("offline", locate("Нет связи с BeChat. Повторяем подключение", timeout=40))
+    finally:
+        adb("shell", "cmd", "connectivity", "airplane-mode", "disable")
+    locate("На связи с BeChat", timeout=40)
+    adb("reboot")
+    end = time.monotonic() + 150
+    while adb("shell", "getprop", "sys.boot_completed", check=False) != "1":
+        if time.monotonic() >= end:
+            raise AssertionError("Android did not complete boot after reboot")
+        time.sleep(1)
+    adb("shell", "wm", "dismiss-keyguard", check=False)
+    after_boot = fixture_status()["stats"]["/sms-device/sync 200"]
+    heartbeat = wait_backend(lambda result: result["stats"]["/sms-device/sync 200"] > after_boot)
+    assert heartbeat["stats"]["/sms-device/pair 200"] == 1
+    assert heartbeat["messages"] == 3
+    launch()
+    screenshot("reboot", locate("Отправлено сегодня: 1\nПолучено сегодня: 2"))
+    status = fixture_status()
     status.update({"installMode":"adb-emulator","resumed":True})
     status["cameraLink"] = camera_link
+    status["receivedInBackground"] = True
+    status["reconnectedAfterAirplaneMode"] = True
+    status["heartbeatAfterReboot"] = True
     print("RESULTS",status,flush=True)
     (QA / "results.json").write_text(json.dumps(status, indent=2), encoding="utf-8")
     assert camera_link, "Camera input required manual code. Backend and manual app flow passed."
