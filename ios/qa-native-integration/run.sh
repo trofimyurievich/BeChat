@@ -51,7 +51,7 @@ finish() {
   exit "$result"
 }
 trap finish EXIT
-curl -fsS --max-time 10 --retry 4 --retry-connrefused --cacert "$certificates/ca.pem" https://localhost:10443/ >/dev/null
+curl -fsS --ipv4 --max-time 10 --retry 4 --retry-connrefused --cacert "$certificates/ca.pem" https://localhost:10443/ >/dev/null
 xcrun simctl boot "$simulator"
 xcrun simctl bootstatus "$simulator" -b
 xcrun simctl keychain "$simulator" add-root-cert "$certificates/ca.pem"

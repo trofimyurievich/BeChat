@@ -3,7 +3,7 @@ import hashlib
 import json
 import ssl
 import sys
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit
 
@@ -86,9 +86,22 @@ class Fixture(BaseHTTPRequestHandler):
         print("native ticket exchange and matching challenge verified", flush=True)
 
 
-server = HTTPServer(("127.0.0.1", 10443), Fixture)
-context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-context.load_cert_chain(sys.argv[1], sys.argv[2])
-server.socket = context.wrap_socket(server.socket, server_side=True)
+class FixtureServer(ThreadingHTTPServer):
+    def __init__(self, address, certificate, key):
+        super().__init__(address, Fixture)
+        self.context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        self.context.load_cert_chain(certificate, key)
+
+    def process_request_thread(self, request, client_address):
+        request.settimeout(8)
+        try:
+            secure = self.context.wrap_socket(request, server_side=True)
+        except OSError:
+            request.close()
+            return
+        super().process_request_thread(secure, client_address)
+
+
+server = FixtureServer(("127.0.0.1", 10443), sys.argv[1], sys.argv[2])
 print("local HTTPS fixture ready", flush=True)
 server.serve_forever()
