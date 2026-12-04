@@ -97,10 +97,10 @@
   background: var(--shade);
 }
 @media (hover: hover) {
-  .reaction-tray button:hover {
+  #message-menu:not([data-touch]) .reaction-tray button:hover {
     background: var(--button);
   }
-  .message-menu-sheet button:hover:enabled {
+  #message-menu:not([data-touch]) .message-menu-sheet button:hover:enabled {
     background: var(--shade);
   }
 }

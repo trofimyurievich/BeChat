@@ -102,6 +102,7 @@ window.beChatMessageMenu = (() => {
     origin = el;
     target = mid;
     host.dataset.chat = active;
+    host.toggleAttribute("data-touch", fromTouch);
     anchor = { x, y };
     host.style.left = "0px";
     host.style.top = "0px";
@@ -267,6 +268,9 @@ window.beChatMessageMenu = (() => {
           }
         });
   }
+  host.addEventListener("pointermove", (e) => {
+    if (e.pointerType === "mouse" || e.pointerType === "pen") host.removeAttribute("data-touch");
+  });
   host.addEventListener("click", (e) =>
     guarded(async () => {
       const button = e.target.closest("button");

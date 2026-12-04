@@ -218,13 +218,13 @@ async function messageActionsKeyboard(browser) {
   } finally { await page.close(); }
 }
 
-async function messageActionsTouch(browser) {
-  const { page, errors } = await fixture(browser, true);
+async function messageActionsTouch(browser, mobileInput) {
+  const { page, errors } = await fixture(browser, mobileInput);
   try {
     await page.setViewportSize({ width: 844, height: 390 });
     await loaded(page);
-    if (await act(page, "back").isVisible()) await act(page, "back").tap();
-    await page.locator('#chatlist [data-chat="0"]').tap();
+    if (await act(page, "back").isVisible()) await use(act(page, "back"), mobileInput);
+    await use(page.locator('#chatlist [data-chat="0"]'), mobileInput);
     const bubble = page.locator("#thread .bubble").last();
     await bubble.scrollIntoViewIfNeeded();
     const bounds = await bubble.boundingBox();
@@ -240,16 +240,21 @@ async function messageActionsTouch(browser) {
     const reply = panel.getByRole("button", { name: "Ответить", exact: true });
     assert.ok(await reply.evaluate(button => button === document.activeElement), "Touch release must preserve the initial menu focus");
     const forward = panel.getByRole("button", { name: "Переслать", exact: true });
-    const forwardBackground = await forward.evaluate(async button => {
+    await page.waitForFunction(() => document.querySelector('#message-menu [data-menu="forward"]')?.matches(":hover"));
+    const forwardBackground = () => forward.evaluate(async button => {
       await Promise.allSettled(button.getAnimations().map(animation => animation.finished));
       return getComputedStyle(button).backgroundColor;
     });
-    assert.equal(forwardBackground, "rgba(0, 0, 0, 0)", "A released finger must not leave the command underneath highlighted");
-    await reply.tap();
+    assert.equal(await forwardBackground(), "rgba(0, 0, 0, 0)", "A released finger must not leave the command underneath highlighted");
+    if (!mobileInput) {
+      await forward.hover();
+      assert.notEqual(await forwardBackground(), "rgba(0, 0, 0, 0)", "Moving a mouse must restore hover on a hybrid device");
+    }
+    await use(reply, mobileInput);
     await panel.waitFor({ state: "hidden" });
     await page.locator("#composer .attached").waitFor();
     assert.deepEqual(errors, []);
-    console.log("Touch release leaves message actions open until the user taps an action");
+    console.log("Touch release keeps the menu neutral until a separate action", mobileInput ? "mobile" : "hybrid");
   } finally { await page.close(); }
 }
 
@@ -1097,7 +1102,10 @@ async function entry(browser) {
     await entry(browser);
     if (!survey) {
       await messageActionsKeyboard(browser);
-      if (channel === "chrome") await messageActionsTouch(browser);
+      if (channel === "chrome") {
+        await messageActionsTouch(browser, true);
+        await messageActionsTouch(browser, false);
+      }
       await readOnlyMessageActions(browser, true);
       await readOnlyMessageActions(browser, false);
       await deliveryReceipts(browser, false);
