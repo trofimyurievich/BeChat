@@ -345,10 +345,16 @@ async function gestures(browser) {
   await p.locator("#row-unread").tap();
   await row.locator(".unread-dot").waitFor();
   assert.ok(await p.locator(".inbox").isVisible());
+  const list = p.locator("#chatlist");
+  await list.evaluate(el => {
+    el.addEventListener("scrollend", () => { el.dataset.swipeFinished = "true"; }, { once: true });
+  });
   await touch("touchStart", 160, 620);
   for (let i = 1; i <= 10; i++) await touch("touchMove", 160, 620 - i * 29);
   await touch("touchEnd");
-  await p.waitForFunction(() => document.getElementById("chatlist").scrollTop > 100);
+  // Chromium consumes the next tap while the native fling is still settling.
+  await p.locator('#chatlist[data-swipe-finished="true"]').waitFor();
+  assert.ok(await list.evaluate(el => el.scrollTop > 100));
   assert.equal(await p.locator("#modal").isVisible(), false);
   await p.locator('[data-chat="c119"]').tap();
   await p.locator("#thread").getByText("Письмо 119", { exact: true }).waitFor();
