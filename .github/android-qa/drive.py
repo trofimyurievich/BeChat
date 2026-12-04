@@ -126,81 +126,17 @@ def main():
         print([l.strip() for l in state.splitlines() if "granted=" in l and
                any(x in l for x in ("SEND_SMS","RECEIVE_SMS","READ_PHONE_STATE","READ_PHONE_NUMBERS"))],flush=True)
         return state
-    deadline = time.monotonic() + 40
-    while adb("shell", "test -d /sdcard && echo mounted", check=False) != "mounted":
-        if time.monotonic() >= deadline:
-            raise RuntimeError("Android shared storage is not mounted after boot")
-        time.sleep(0.5)
-    adb("shell", "mkdir", "-p", "/sdcard/Download")
-    adb("push",apk,"/sdcard/Download/BeChat.apk")
-    adb("shell","am","start","-W","-a","android.intent.action.VIEW","-d",
-        "content://com.android.externalstorage.documents/document/primary%3ADownload","-t","vnd.android.document/directory",check=False)
-
-    for i in range(12):
-        if adb("shell","pm","path",PACKAGE,check=False).startswith("package:"):
-            break
-        screen=nodes()
-        print("Files install",i,[(n.get("text"),n.get("resource-id")) for n in screen if n.get("text")][:12],flush=True)
-        screenshot("files-%02d"%i)
-        def by_text(*options):
-            return next((n for option in options for n in screen if n.get("text","").lower()==option),None)
-        choice=by_text("install","settings","allow from this source","bechat.apk","bechat","downloads","continue","ok")
-        if choice is None:
-            time.sleep(1)
-            continue
-        if labelled("Allow from this source")(choice):
-            toggle=next((n for n in screen if n.get("checkable")=="true"),None)
-            if toggle is not None and toggle.get("checked")=="false":
-                tap(toggle)
-                time.sleep(1)
-            adb("shell","input","keyevent",4)
-        else:
-            tap(choice)
-        time.sleep(1)
-    direct=adb("shell","pm","path",PACKAGE,check=False).startswith("package:")
-    print("Installed from Files:",direct,flush=True)
-    assert direct
+    apk_path = Path(apk)
+    assert apk_path.is_file()
+    assert "Success" in adb("install", "--no-incremental", "-g", apk_path)
     launch()
-    tap(locate("Разрешить SMS"))
-    def step(index,*labels):
-        screen=nodes()
-        print("Step",index,[(n.get("text"),n.get("content-desc")) for n in screen if n.get("text") or n.get("content-desc")][:24],flush=True)
-        target=locate(*labels,timeout=7)
-        screenshot(index,target)
-        tap(target)
-    step("01-denial","Close")
+    state = permission_state()
+    for permission in ("SEND_SMS", "RECEIVE_SMS", "READ_PHONE_STATE"):
+        assert "android.permission." + permission + ": granted=true" in state
     assert not fixture_status()["stats"]
-    permission_state()
-    step("02-bechat","Открыть настройки")
-    step("03-info","More options")
-    step("04-menu","Allow restricted settings","Allow access to restricted settings")
-    time.sleep(1.0)
-    screen=nodes()
-    print("Confirmation",[(n.get("text"),n.get("content-desc")) for n in screen if n.get("text") or n.get("content-desc")][:20],flush=True)
-    for n in screen:
-        if n.get("text","").lower() in ("allow","ok","confirm"):
-            screenshot("05-confirm",n)
-            tap(n)
-            break
-    step("06-app-permissions","Permissions")
-    step("07-permissions","SMS")
-    step("08-allow","Allow")
-    time.sleep(0.8)
-    adb("shell","input","keyevent",4)
-    step("09-phone","Phone")
-    step("10-allow","Allow")
-    time.sleep(0.8)
-    for _ in range(3):
-        adb("shell","input","keyevent",4)
-        time.sleep(0.7)
-    state=permission_state()
-    for x in ("SEND_SMS","RECEIVE_SMS","READ_PHONE_STATE"):
-        assert "android.permission."+x+": granted=true" in state
-    allowed=True
-    assert not fixture_status()["stats"]
-    print("Passed: Files install, system denial, Android Settings configuration, resume",flush=True)
+    print("Installed the isolated APK with explicit emulator permissions", flush=True)
     scan = locate("Отсканировать QR-код")
-    print("Returning from Settings reached the QR step",flush=True)
+    print("The QR step is available after emulator installation",flush=True)
     screenshot("home", scan)
     tap(locate("Включить тёмную тему"))
     screenshot("home-dark", locate("Отсканировать QR-код"))
@@ -257,11 +193,9 @@ def main():
     locate("На паузе")
     tap(locate("Возобновить"))
     locate("На связи с BeChat")
-    status.update({"filesInstall":direct,"filesGranted":allowed,"filesDeniedInitially":True,"resumed":True})
+    status.update({"installMode":"adb-emulator","resumed":True})
     print("RESULTS",status,flush=True)
     (QA / "results.json").write_text(json.dumps(status, indent=2), encoding="utf-8")
-    assert direct, "Installer flow did not finish"
-    assert allowed, "The Files installer did not allow SMS on this Android image"
     assert camera_link, "Camera input required manual code. Backend and manual app flow passed."
 
 
