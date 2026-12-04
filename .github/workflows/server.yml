@@ -10,7 +10,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 'c34a9e6ed2c52136eda4bd58858b8d8558a7ba19'
+          ref: 'a874bfe8c41a4c9095e902e0cb3374f44047b43f'
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -36,3 +36,16 @@ jobs:
           BECHAT_BROWSER=webkit node tests/mobile-navigation.cjs
           timeout -k 15s 150s env BECHAT_BROWSER=webkit node tests/browser-ux.cjs
           timeout -k 15s 150s bash tests/workbook-container.sh
+  compose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 'a874bfe8c41a4c9095e902e0cb3374f44047b43f'
+      - run: python3 scripts/release.py
+      - name: Run and restore the packaged Compose stack
+        run: |
+          unzip -q build/release/BeChat-Server-*.zip -d build/compose-candidate
+          cd build/compose-candidate
+          bash tests/compose-candidate.sh
