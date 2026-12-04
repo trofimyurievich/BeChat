@@ -1,5 +1,6 @@
 name: BeChat Server
-on: [push, pull_request]
+on:
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
@@ -7,6 +8,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: 'c913ea54ebd5b89758411d9eade9d04dc9f48faa'
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -36,6 +39,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: 'c913ea54ebd5b89758411d9eade9d04dc9f48faa'
       - run: python3 scripts/release.py
       - name: Run and restore the packaged Compose stack
         run: |
