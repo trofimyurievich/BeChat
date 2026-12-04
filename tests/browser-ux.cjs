@@ -56,7 +56,7 @@ async function fixture(browser, touch, theme = "dark", signedIn = true, origin =
     const url = new URL(route.request().url());
     const routePath = url.pathname;
     if (url.origin !== origin) return route.abort();
-    if (routePath === "/test-workbook") return route.continue();
+    if (["/test-workbook", "/api/files/test-workbook"].includes(routePath)) return route.continue();
     if (routePath === "/api/state") return route.fulfill({
       json: {
         selected: url.searchParams.get("active") || "0", revision: "ux-fixture",
@@ -71,9 +71,6 @@ async function fixture(browser, touch, theme = "dark", signedIn = true, origin =
         "Content-Type": "application/pdf",
         "X-Workbook-Sheets": Buffer.from(JSON.stringify(["Сводная таблица по клиентам и договорам", "Поступления"])).toString("base64url"),
       },
-    });
-    if (routePath === "/api/files/test-workbook") return route.fulfill({
-      path: path.join(__dirname, "fixtures/workbook-qa.xlsx"),
     });
     if (routePath === "/api/accounts") {
       if (controls.accountsResponse) return controls.accountsResponse(route);
@@ -279,10 +276,16 @@ async function documentPreview(browser, touch) {
     downloadNames.push(file.name.replaceAll(" ", "_"));
   }
   const server = createServer((request, response) => {
-    if (request.url !== "/test-workbook") return response.writeHead(404).end();
+    const route = request.url.split("?")[0];
+    if (route === "/api/files/test-workbook") {
+      if (request.headers.authorization !== "Bearer " + "t".repeat(43)) {
+        return response.writeHead(401).end();
+      }
+    } else if (route !== "/test-workbook") return response.writeHead(404).end();
     response.writeHead(200, {
       "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
       "Content-Disposition": "attachment; filename*=UTF-8''" + encodeURIComponent(file.name),
+      "Content-Length": original.length,
     }).end(original);
   });
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
@@ -375,7 +378,7 @@ async function documentPreview(browser, touch) {
       const action = await page.evaluate(() => document.activeElement?.getAttribute("aria-label"));
       console.log("Workbook first backward tab:", action);
       assert.equal(action, "Скачать файл", "Download action is missing from keyboard navigation");
-      const [download] = await Promise.all([page.waitForEvent("download"), page.keyboard.press("Enter")]);
+      const [download] = await Promise.all([page.waitForEvent("download", { timeout: 10000 }), page.keyboard.press("Enter")]);
       assert.ok(downloadNames.includes(download.suggestedFilename()), download.suggestedFilename());
       assert.deepEqual(fs.readFileSync(await download.path()), original);
       await page.keyboard.press("Escape");
@@ -384,7 +387,7 @@ async function documentPreview(browser, touch) {
       await loaded(page, origin);
       await attachment.click();
       const [direct] = await Promise.all([
-        page.waitForEvent("download"),
+        page.waitForEvent("download", { timeout: 10000 }),
         header.getByRole("button", { name: "Скачать файл" }).click(),
       ]);
       assert.equal(direct.url(), origin + file.download);

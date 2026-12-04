@@ -6,7 +6,8 @@ permissions:
   contents: read
 jobs:
   server:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -42,6 +43,7 @@ jobs:
           npm run test:browser
           node tests/browser-widget.cjs widget-public
           BECHAT_BROWSER=webkit node tests/mobile-navigation.cjs
+          BECHAT_BROWSER=webkit node tests/browser-ux.cjs
           bash tests/workbook-container.sh
       - uses: actions/upload-artifact@v4
         with:
