@@ -64,15 +64,32 @@ jobs:
             adb shell wm dismiss-keyguard
           }
           relay=ru.onbequick.bechat.sms
+          wait_for_activity() {
+            local expected=$1 started=$SECONDS resumed
+            while (( SECONDS - started < 45 )); do
+              resumed=$(timeout 8 adb shell dumpsys activity activities | sed -nE '/mResumedActivity|topResumedActivity/p') || resumed=
+              if [[ -n "$resumed" ]] &&
+                [[ ( "$expected" == foreground && "$resumed" == *"$relay/.MainActivity"* ) ||
+                   ( "$expected" == background && "$resumed" != *"$relay/.MainActivity"* ) ]]; then
+                printf '%s\n' "$resumed"
+                return 0
+              fi
+              sleep 0.5
+            done
+            printf 'Android did not move BeChat SMS to the %s\n' "$expected" >&2
+            printf '%s\n' "$resumed" >&2
+            return 1
+          }
           launch() {
             adb shell am start -W -n "$relay/.MainActivity" | tee "$RUNNER_TEMP/launch.txt"
             grep -Fxq 'Status: ok' "$RUNNER_TEMP/launch.txt"
-            adb shell dumpsys activity activities | grep -E "mResumedActivity|topResumedActivity" | grep -F "$relay/.MainActivity"
+            wait_for_activity foreground
           }
           boot
           adb install --no-incremental -g "$RUNNER_TEMP/bechat-android/BeChat-QA.apk"
           launch
           adb shell input keyevent KEYCODE_BACK
+          wait_for_activity background
           launch
           adb reboot
           boot
