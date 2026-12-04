@@ -1,0 +1,24 @@
+name: BeChat isolated iPhone gestures
+on:
+  push:
+    branches: ['codex/bechat-170-native-touch-qa']
+permissions:
+  contents: read
+jobs:
+  simulator:
+    runs-on: macos-15-intel
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Exercise long press and separate action in landscape WKWebView
+        run: bash ios/qa-native-integration/run.sh "$RUNNER_TEMP/native-qa"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: BeChat-native-gestures
+          path: |
+            ${{ runner.temp }}/native-qa/fixture.log
+            ${{ runner.temp }}/native-qa/summary.json
+            ${{ runner.temp }}/native-qa/attachments/
+            ${{ runner.temp }}/native-qa/final.png
+          if-no-files-found: warn
