@@ -25,9 +25,10 @@ xcrun swiftc ios/verify-launch.swift -o "$out/verify-launch"
 capture_workspace() {
   local screenshot=$1
   local label=${2:-открыть bechat}
+  local view=${3:-workspace}
   for attempt in {1..35}; do
     xcrun simctl io "$simulator" screenshot "$screenshot" >/dev/null 2>&1
-    if "$out/verify-launch" "$screenshot" "$label"; then
+    if "$out/verify-launch" "$screenshot" "$label" "$view"; then
       echo "BeChat workspace screen verified in $(basename "$screenshot")"
       return 0
     fi
@@ -45,3 +46,9 @@ capture_workspace "$out/relaunch.png"
 xcrun simctl terminate "$simulator" ru.onbequick.bechat
 xcrun simctl launch "$simulator" ru.onbequick.bechat -workspace https://bechat.invalid -openedWorkspace YES
 capture_workspace "$out/connection-error.png" "повторить подключение"
+
+# Public entry only. The simulator never grants access or signs in to amoCRM.
+curl -fsS --max-time 12 https://bechat.onbequick.ru/healthz >/dev/null
+xcrun simctl terminate "$simulator" ru.onbequick.bechat
+xcrun simctl launch "$simulator" ru.onbequick.bechat -workspace https://bechat.onbequick.ru -openedWorkspace YES
+capture_workspace "$out/wkwebview-sign-in.png" "войти через amocrm" web
