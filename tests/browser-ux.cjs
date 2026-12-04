@@ -63,6 +63,7 @@ async function fixture(browser, touch, theme = "dark", signedIn = true) {
     });
     if (routePath === "/api/changes") return;
     if (routePath === "/api/accounts") {
+      if (controls.accountsResponse) return controls.accountsResponse(route);
       if (controls.accountsFail) return route.fulfill({ status: 503, json: { error: "Нет связи с сервисом" } });
       const names = controls.emptyAccounts ? [] : ["Telegram", "MAX", "WhatsApp", "ВКонтакте"];
       return route.fulfill({ json: names.map(name => ({ channel: name, ready: name === "Telegram" })) });
@@ -209,6 +210,29 @@ async function recoveryAndFocus(browser) {
     assert.ok(await theme.evaluate(el => el === document.activeElement && el.closest("details").open));
     await page.getByRole("button", { name: "Вернуть предыдущую тему" }).press("Enter");
     assert.equal(await page.locator("html").getAttribute("data-chat-theme"), "dark");
+    await section.selectOption("accounts");
+    await page.locator(".provider-row").first().waitFor();
+    const accountPath = item => new URL(item.url()).pathname === "/api/accounts";
+    const respond = Promise.withResolvers();
+    controls.accountsResponse = async route => route.fulfill({ json: await respond.promise });
+    const requested = page.waitForRequest(accountPath);
+    const profiles = page.locator('[data-setting="profiles"]');
+    await profiles.tap();
+    await requested;
+    await page.locator("#modal [data-act='close']").tap();
+    const response = page.waitForResponse(accountPath);
+    respond.resolve([]);
+    await (await response).finished();
+    // Read the state after the browser has handled the delayed response.
+    await page.waitForFunction(() => busy === 0);
+    assert.equal(await page.locator("#modal").isVisible(), false);
+    delete controls.accountsResponse;
+    await act(page, "settings").tap();
+    await page.locator(".provider-row").first().waitFor();
+    controls.emptyAccounts = true;
+    await profiles.tap();
+    await page.getByText("Доступных аккаунтов пока нет.").waitFor();
+    controls.emptyAccounts = false;
     await page.locator("#modal [data-act='close']").tap();
     await page.locator(".chatrow").first().tap();
     await act(page, "info").tap();

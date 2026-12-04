@@ -139,8 +139,17 @@ function openPersonalAccounts(){return showSettings("accounts");}
 let profileRequest = 0;
 async function openMessengerProfiles(channel = "") {
   const run = ++profileRequest;
-  const rows = await api("accounts");
-  if (run !== profileRequest) return;
+  const origin = $("#modalbody").firstElementChild;
+  const current = () => run === profileRequest && origin?.isConnected && $("#modal").open;
+  $("#modal-status").textContent = "Загружаем профили…";
+  let rows;
+  try {
+    rows = await api("accounts");
+  } catch (error) {
+    if (current()) toast(error.message);
+    return;
+  }
+  if (!current()) return;
   if (!rows.length) {
     return modal("Мой профиль", '<p class="minor">Доступных аккаунтов пока нет.</p>' + settingsNav(), "messenger-profile");
   }

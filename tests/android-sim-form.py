@@ -33,7 +33,7 @@ def matches(node, value, attribute):
 
 
 def bounds(node):
-    return list(map(int, re.findall(r"\\d+", node.get("bounds"))))
+    return list(map(int, re.findall(r"\d+", node.get("bounds"))))
 
 
 def wait_node(value, attribute="text", viewport=False, scroll=False):
@@ -94,7 +94,7 @@ def main():
         # Wait for the new configuration before checking the restored field.
         for _ in range(20):
             window = adb("shell", "dumpsys", "window", "displays")
-            if re.search(r"\\bmRotation=ROTATION_90\\b", window):
+            if re.search(r"\bmRotation=ROTATION_90\b", window):
                 break
             time.sleep(0.5)
         else:
