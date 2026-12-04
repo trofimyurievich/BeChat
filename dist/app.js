@@ -511,10 +511,12 @@ function setChatList(markup) {
   }
   if (focused) list.querySelector(`[data-chat="${CSS.escape(focused)}"]`)?.focus({preventScroll:true});
 }
-function deliveryIcon(status) {
-  const name={sent:"check",delivered:"checks",read:"checks"}[status];
-  if(!name)return "";
-  return `<span class="receipt ${esc(status)}" role="img" aria-label="${esc(deliveryLabel[status])}">${icon(name)}</span>`;
+function deliveryIcon(status, decorative = false) {
+  if (!Object.hasOwn(deliveryLabel, status)) return "";
+  const name = { sent: "check", delivered: "checks", read: "select" }[status];
+  const label = esc(deliveryLabel[status]);
+  const attributes = decorative ? 'aria-hidden="true"' : `role="img" aria-label="${label}" title="${label}"`;
+  return `<span class="receipt" ${attributes}>${icon(name)}</span>`;
 }
 function renderList() {
   const counts = state.chats.filter((x) => folder === "archive" ? x.archived : !x.archived),
@@ -774,7 +776,7 @@ function threadHtml(x) {
         const attachmentClass=hasPictures ? "filebubble picture-bubble"+(files.length===1 && !m.text?" compact-photo":"") : m.file?"filebubble":"";
         const smsStatus = m.status === "queued" && x.smsOnline === false
           ? "Рабочий телефон или SIM недоступны" : BeChatSms.labels[m.status] || m.status;
-        return `${sep}<div class="msg ${esc(m.side)}${before?" continues":""}${after?" grouped":""}" data-mid="${esc(m.id)}">${m.side!=="note"?'<div class="message-portrait">'+(after?"":portrait)+'</div>':""}<div tabindex="0" aria-haspopup="dialog" class="bubble ${attachmentClass} ${m.id===matchId ? "hit" : ""}">${m.side === "note" ? "<small>Внутренняя заметка</small><br>" : ""}${m.quote ? `<div class="replyquote">${m.quoteAuthor ? '<strong>'+esc(m.quoteAuthor)+'</strong>' : ""}${esc(m.quote)}</div>` : ""}${messageContent(m)}${m.reaction ? `<button type="button" class="message-reaction" title="Снять реакцию в BeChat" aria-label="Снять реакцию ${esc(m.reaction)}">${esc(m.reaction)}</button>` : ""}<span class="meta">${x.channel === "SMS" && m.side === "out" ? esc(smsStatus) + " · " : ""}${m.edited ? "изменено · " : ""}${time(m.at)} ${m.side === "out" ? (deliveryLabel[m.status] && x.channel !== "SMS" ? '<span class="delivery-state '+esc(m.status)+'">'+deliveryLabel[m.status]+'</span>' : "") + (deliveryIcon(m.status) || icon(["sending", "queued", "scheduled", "unknown", "demo"].includes(m.status) ? "clock" : ["failed", "cancelled", "expired"].includes(m.status) ? "close" : "clock")) : ""}${x.channel !== "SMS" && ["failed", "unknown", "sending"].includes(m.status) ? { failed: "Ошибка", unknown: "Статус уточняется", sending: "Отправляется" }[m.status] : ""}</span></div></div>`;
+        return `${sep}<div class="msg ${esc(m.side)}${before?" continues":""}${after?" grouped":""}" data-mid="${esc(m.id)}">${m.side!=="note"?'<div class="message-portrait">'+(after?"":portrait)+'</div>':""}<div tabindex="0" aria-haspopup="dialog" class="bubble ${attachmentClass} ${m.id===matchId ? "hit" : ""}">${m.side === "note" ? "<small>Внутренняя заметка</small><br>" : ""}${m.quote ? `<div class="replyquote">${m.quoteAuthor ? '<strong>'+esc(m.quoteAuthor)+'</strong>' : ""}${esc(m.quote)}</div>` : ""}${messageContent(m)}${m.reaction ? `<button type="button" class="message-reaction" title="Снять реакцию в BeChat" aria-label="Снять реакцию ${esc(m.reaction)}">${esc(m.reaction)}</button>` : ""}<span class="meta">${x.channel === "SMS" && m.side === "out" ? esc(smsStatus) + " · " : ""}${m.edited ? "изменено · " : ""}${time(m.at)} ${m.side === "out" ? (deliveryLabel[m.status] && x.channel !== "SMS" ? '<span class="delivery-state '+esc(m.status)+'">'+deliveryLabel[m.status]+'</span>' : "") + (deliveryIcon(m.status, true) || icon(["sending", "queued", "scheduled", "unknown", "demo"].includes(m.status) ? "clock" : ["failed", "cancelled", "expired"].includes(m.status) ? "close" : "clock")) : ""}${x.channel !== "SMS" && ["failed", "unknown", "sending"].includes(m.status) ? { failed: "Ошибка", unknown: "Статус уточняется", sending: "Отправляется" }[m.status] : ""}</span></div></div>`;
       })
       .join("") || '<p class="quickempty">Здесь появятся сообщения диалога</p>'
   ) + (x.hasLater ? '<button class="actionlink history-latest" data-act="latest">К последним сообщениям</button>' : "");

@@ -47,7 +47,8 @@ async function fixture(browser, touch, theme = "dark", signedIn = true, origin =
     archived: index === 43,
     unanswered: index === 1 ? 128 : 0,
     messages: (index === 0 ? text : ["Сообщение " + index]).map((value, i) => ({
-      id: index + "-" + i, text: value, side: i % 2 ? "out" : "in", status: "read", at,
+      id: index + "-" + i, text: value, side: i % 2 || index === 3 || index === 4 ? "out" : "in",
+      status: index === 3 ? "delivered" : "read", at,
     })),
   }));
   await page.addInitScript(({ theme, signedIn }) => {
@@ -157,6 +158,29 @@ async function stableChatSelection(browser, touch) {
     assert.equal(await selected.getAttribute("data-chat"), "1");
     assert.deepEqual(errors, []);
     console.log("Chat selection preserves other rows, focus and selection after search", touch ? "touch" : "keyboard", "OK");
+  } finally { await page.close(); }
+}
+
+async function deliveryReceipts(browser, touch) {
+  const { page, errors } = await fixture(browser, touch);
+  try {
+    if (touch) await page.setViewportSize({ width: 393, height: 852 });
+    await loaded(page);
+    await page.emulateMedia({ forcedColors: "active" });
+    const read = page.locator("#chatlist").getByRole("img", { name: "Прочитано" });
+    const delivered = page.locator("#chatlist").getByRole("img", { name: "Доставлено" });
+    assert.ok(await inside(read));
+    assert.ok(await inside(delivered));
+    const symbol = item => item.locator("use").getAttribute("href");
+    assert.notEqual(await symbol(read), await symbol(delivered), "Delivery and reading have distinct shapes without color");
+    await use(page.locator('#chatlist [data-chat="4"]'), touch);
+    const bubble = page.locator("#thread .bubble").first();
+    assert.ok(await bubble.getByText("Прочитано").isVisible());
+    assert.equal(await bubble.getByRole("img", { name: "Прочитано" }).count(), 0);
+    await bubble.press("Shift+F10");
+    assert.ok(await page.locator("#message-menu").getByRole("img", { name: "Прочитано" }).isVisible());
+    assert.deepEqual(errors, []);
+    console.log("Read and delivered use distinct shapes in forced colors", touch ? "touch layout" : "desktop");
   } finally { await page.close(); }
 }
 
@@ -984,6 +1008,8 @@ async function entry(browser) {
     console.log("browser", channel, browser.version());
     await entry(browser);
     if (!survey) {
+      await deliveryReceipts(browser, false);
+      await deliveryReceipts(browser, true);
       await stableChatSelection(browser, false);
       await stableChatSelection(browser, true);
       await mediaPreview(browser, false);

@@ -88,7 +88,7 @@ window.beChatMessageMenu = (() => {
       `<button type="button" data-reaction="${e}" aria-label="Реакция ${e}" aria-pressed="${m.reaction === e}" ${editable() ? "" : "disabled"}>${e === "❤️‍🔥" ? '<span class="burning-heart" aria-hidden="true">🔥</span>' : e}</button>`;
     const when = dayKey(m.at) === dayKey(Date.now()) ? "сегодня" : date(m.at);
     host.innerHTML = `<div class="reaction-tray" role="group" aria-label="Реакции BeChat">${quick.map(reaction).join("")}<button type="button" class="more-reactions" data-menu="expand" aria-label="Ещё реакции" aria-expanded="${expanded}">${icon("down")}</button>${expanded ? `<div class="reaction-extra">${extra.map(reaction).join("")}</div>` : ""}</div>
-  <div class="message-menu-sheet"><div role="menu" aria-label="Сообщение">${actions.map(([a, i, t, ok]) => `<button type="button" role="menuitem" data-menu="${a}" ${ok ? "" : "disabled"}>${icon(i)}<span>${t}</span></button>`).join("")}</div><div class="message-menu-time">${icon(m.side === "out" && (m.status === "read" || m.status === "delivered") ? "checks" : "clock")}<time datetime="${esc(m.at)}">${when} в ${time(m.at)}</time></div></div>`;
+  <div class="message-menu-sheet"><div role="menu" aria-label="Сообщение">${actions.map(([a, i, t, ok]) => `<button type="button" role="menuitem" data-menu="${a}" ${ok ? "" : "disabled"}>${icon(i)}<span>${t}</span></button>`).join("")}</div><div class="message-menu-time">${(m.side === "out" && deliveryIcon(m.status)) || icon("clock")}<time datetime="${esc(m.at)}">${when} в ${time(m.at)}</time></div></div>`;
     position();
   }
   function show(el, x, y) {
