@@ -1,0 +1,105 @@
+name: Android SMS isolated QA
+on:
+  push:
+    branches: [codex/bechat-170-sms-native-qa]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - name: Prepare Android SDK and KVM
+        shell: bash
+        run: |
+          test -c /dev/kvm
+          sudo chmod a+rw /dev/kvm
+          export ANDROID_HOME="${ANDROID_HOME:-$HOME/android-sdk}"
+          export ANDROID_SDK_ROOT="$ANDROID_HOME"
+          tools="$ANDROID_HOME/cmdline-tools/latest/bin"
+          if [ ! -x "$tools/sdkmanager" ]; then
+            mkdir -p "$ANDROID_HOME/cmdline-tools"
+            staging=$(mktemp -d)
+            curl --fail --silent --show-error --retry 3 https://dl.google.com/android/repository/commandlinetools-linux-17093898_latest.zip -o "$staging/tools.zip"
+            unzip -q "$staging/tools.zip" -d "$staging"
+            mv "$staging/cmdline-tools" "$ANDROID_HOME/cmdline-tools/latest"
+          fi
+          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+          export PATH="$tools:$ANDROID_HOME/platform-tools:$PATH"
+          set +o pipefail
+          yes | sdkmanager --licenses >/dev/null
+          set -o pipefail
+          sdkmanager 'emulator' 'platform-tools' 'platforms;android-36' 'build-tools;36.0.0' 'system-images;android-36;google_apis;x86_64'
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/bechat-avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
+          avdmanager list device > "$RUNNER_TEMP/models"
+          grep -i 'pixel_10\|pixel_9' "$RUNNER_TEMP/models" || true
+          profile=pixel_7
+          if grep -q '"pixel_10a"' "$RUNNER_TEMP/models"; then profile=pixel_10a; fi
+          echo "Testing $profile with Pixel 10a screen size on API 36"
+          printf 'no\n' | avdmanager create avd --force --name bechat-qa --package 'system-images;android-36;google_apis;x86_64' --device "$profile" --path "$ANDROID_AVD_HOME/bechat-qa.avd"
+          sed -i -E 's/^hw.lcd.width=.*/hw.lcd.width=1080/;s/^hw.lcd.height=.*/hw.lcd.height=2424/;s/^hw.lcd.density=.*/hw.lcd.density=420/' "$ANDROID_AVD_HOME/bechat-qa.avd/config.ini"
+          test -f "$ANDROID_AVD_HOME/bechat-qa.ini"
+          "$ANDROID_HOME/emulator/emulator" -list-avds | grep -Fx bechat-qa
+          mkdir -p build/android-qa/screens
+          cp .github/android-qa/{qr-fixture.mjs,WriteQR.java,build-fixture.sh,drive.py} build/android-qa/
+          cp .github/android-qa/zxing-core-3.5.4.jar build/android-qa/zxing-core-3.5.4.jar
+          echo '71de5d89341b5fcf5dd89da7f44e84d825d0e084cdf3ec77c9abe26b0f0ceb13  build/android-qa/zxing-core-3.5.4.jar' | sha256sum --check
+      - name: Scan QR and sync on the emulator
+        shell: bash
+        run: |
+          qa="$PWD/build/android-qa"
+          node "$qa/qr-fixture.mjs" > "$qa/fixture.log" 2>&1 &
+          fixture=$!
+          trap 'kill "$fixture" 2>/dev/null || true' EXIT
+          set -x
+          timeout 40 bash -c 'until [ -s "$1" ]; do sleep 0.2; done' bash "$qa/bechat-qr.png"
+          bash "$qa/build-fixture.sh"
+          curl --fail --silent --show-error -X POST http://127.0.0.1:18792/refresh > /dev/null
+          camera="imagefile:$qa/bechat-qr.png"
+          "$ANDROID_HOME/emulator/emulator" -avd bechat-qa -no-window -no-audio -no-snapshot \
+            -no-boot-anim -no-metrics -gpu swiftshader -feature -Vulkan -memory 3072 -cores 2 \
+            -camera-back "$camera" -camera-front none > "$qa/emulator.log" 2>&1 &
+          emu=$!
+          export ANDROID_SERIAL=emulator-5554
+          deadline=$((SECONDS + 180))
+          while ! [ "$(timeout 8 adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ]; do
+            if ! kill -0 "$emu" 2>/dev/null || [ "$SECONDS" -ge "$deadline" ]; then
+              tail -n 50 "$qa/emulator.log"
+              adb devices
+              exit 1
+            fi
+            sleep 3
+          done
+          python3 "$qa/drive.py"
+      - name: Collect diagnostics
+        if: always()
+        run: |
+          timeout 8 adb -s emulator-5554 logcat -d -t 500 > build/android-qa/logcat.txt || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bechat-sms-isolated-screens
+          path: |
+            build/android-qa/screens/
+            build/android-qa/marks.json
+            build/android-qa/results.json
+            build/android-qa/fixture.log
+            build/android-qa/emulator.log
+            build/android-qa/logcat.txt
+          retention-days: 3
