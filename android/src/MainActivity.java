@@ -170,6 +170,7 @@ public final class MainActivity extends Activity {
         style.applyWindow();
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
+        scroll.setClipToPadding(true);
         scroll.setBackgroundColor(style.background);
         FrameLayout content = new FrameLayout(this);
         layout = new LinearLayout(this);
@@ -191,7 +192,7 @@ public final class MainActivity extends Activity {
                 size.width = Math.min(dp(496), available);
                 layout.setLayoutParams(size);
             }
-            content.setPadding(left, top, right, bottom);
+            scroll.setPadding(left, top, right, bottom);
             return insets;
         });
         layout.setPadding(dp(24), dp(20), dp(24), dp(32));

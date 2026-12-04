@@ -91,6 +91,8 @@ final class GatewayStyle {
         button.setMinHeight(dp(50));
         button.setMinimumHeight(dp(50));
         button.setPadding(dp(18), dp(10), dp(18), dp(10));
+        button.setStateListAnimator(null);
+        button.setElevation(0);
         button.setTextColor(primary ? onAccent : accent);
         GradientDrawable shade = shape(primary ? accent : surface, 26, primary ? Color.TRANSPARENT : divider);
         GradientDrawable mask = shape(Color.WHITE, 26, Color.TRANSPARENT);
