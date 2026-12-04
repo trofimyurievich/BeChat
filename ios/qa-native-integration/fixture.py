@@ -73,6 +73,12 @@ class Fixture(BaseHTTPRequestHandler):
         if target.path.startswith("/api/"):
             self.reply(b'{"items":[],"more":false}', "application/json")
             return
+        if target.path == "/":
+            bootstrap = ("<script>document.addEventListener('DOMContentLoaded',()=>"
+                         "window.beChatNativeSession(" + json.dumps(token) + ")); </script>")
+            page = (dist / "index.html").read_text(encoding="utf-8")
+            self.reply(page.replace("</body>", bootstrap + "</body>").encode("utf-8"), "text/html; charset=utf-8")
+            return
         relative = "index.html" if target.path == "/" else unquote(target.path.removeprefix("/"))
         asset = (dist / relative).resolve()
         if not asset.is_relative_to(dist) or not asset.is_file():

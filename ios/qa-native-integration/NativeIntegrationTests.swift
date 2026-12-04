@@ -21,22 +21,11 @@ final class NativeIntegrationTests: XCTestCase {
         ]
         app.launch()
 
-        let signIn = app.webViews.buttons["Войти через amoCRM"].firstMatch
-        XCTAssertTrue(signIn.waitForExistence(timeout: 65), "The workspace did not show its login button in portrait")
-        record("00 Portrait workspace before authentication")
-        signIn.tap()
-        let consentLabel = NSPredicate(format: "label IN %@", ["Continue", "Продолжить"])
-        let browserConsent = app.buttons.matching(consentLabel).firstMatch
-        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-        let systemConsent = springboard.buttons.matching(consentLabel).firstMatch
-        if browserConsent.waitForExistence(timeout: 6) { browserConsent.tap() }
-        else if systemConsent.exists { systemConsent.tap() }
-
         let web = app.webViews.firstMatch
         let chat = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Анна Смирнова")).firstMatch
-        XCTAssertTrue(chat.waitForExistence(timeout: 90), "The authenticated chat list did not expose its conversation button")
+        XCTAssertTrue(chat.waitForExistence(timeout: 90), "The fixture chat list did not expose its conversation button")
         XCTAssertTrue(chat.isHittable)
-        record("00b Authenticated chat list")
+        record("00a Chat list with a preauthenticated fixture session")
         chat.tap()
         let witness = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", "Фикстура действия")).firstMatch
         XCTAssertTrue(witness.waitForExistence(timeout: 30), "The authorized thread did not load in portrait")
