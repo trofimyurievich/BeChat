@@ -35,7 +35,7 @@ jobs:
           keytool -genkeypair -keystore qa.p12 -alias qa -storepass:env BECHAT_APK_PASSWORD -keyalg RSA -validity 2 -dname 'CN=BeChat CI'
           node "$GITHUB_WORKSPACE/scripts/android-release.mjs" core.jar qa.p12 qa BeChat-QA.apk https://bechat.invalid
           "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging BeChat-QA.apk > apk.txt
-          grep -F "versionName='1.2.2'" apk.txt
+          grep -F "versionName='1.2.3'" apk.txt
       - name: Install, open and relaunch the relay on Android 35
         run: |
           sudo chmod g+rw /dev/kvm
@@ -67,10 +67,11 @@ jobs:
             adb shell dumpsys activity activities | grep -E "mResumedActivity|topResumedActivity" | grep -F "$relay/.MainActivity"
           }
           boot
-          adb install "$RUNNER_TEMP/bechat-android/BeChat-QA.apk"
+          adb install -g "$RUNNER_TEMP/bechat-android/BeChat-QA.apk"
           launch
           adb shell input keyevent KEYCODE_BACK
           launch
           adb reboot
           boot
           launch
+          python3 tests/android-sim-form.py

@@ -12,15 +12,13 @@ function pendingIdentity() {
 function loginProblem(message) {
   if (typeof dealFeedMode!=="undefined" && dealFeedMode) {
     document.body.classList.remove("bechat-auth-pending");
+    finishBrandLoading();
     const panel=document.getElementById("deal-conversations");
     if($("#modal").open) $("#modal").close();
     panel.innerHTML='<p>Ожидаем подтверждение от amoCRM.</p><footer><button type="button" data-feed="open">Открыть BeChat</button></footer>';
     return;
   }
-  if(document.getElementById("bechat-loading")) {
-    finishBrandLoading().then(()=>{if(!token && !widgetAttempt)loginProblem(message);});
-    return;
-  }
+  finishBrandLoading();
   document.body.classList.remove("bechat-auth-pending");
   if (!document.querySelector("#auth-status") || !document.querySelector("#modal")?.open) showAmoLogin(message);
   else authStatus(message);
@@ -119,10 +117,7 @@ function clearIdentity() {
 }
 function showAmoLogin(message = "", retrySession) {
   if (typeof dealFeedMode!=="undefined" && dealFeedMode) return loginProblem(message);
-  if (document.getElementById("bechat-loading")) {
-    finishBrandLoading().then(()=>{if(!token && !widgetAttempt)showAmoLogin(message, retrySession);});
-    return;
-  }
+  finishBrandLoading();
   document.body.classList.remove("bechat-auth-pending");
   modal(
     "Вход в BeChat",
@@ -176,9 +171,8 @@ async function acceptSession(value) {
   render();
   if (phoneMode) await openPhoneChat();
   if(token!==value)return;
-  const opening=finishBrandLoading();
+  finishBrandLoading();
   if (embeddedCRM && !dealFeedMode && ctx.get("open")==="settings") {
-    await opening;
     if(token===value)await handle("settings");
   }
   widgetRetries=0;
@@ -371,20 +365,8 @@ async function bootIdentity() {
   }
   showAmoLogin();
 }
-let brandFinish;
-function finishBrandLoading(){
-  if(brandFinish)return brandFinish;
-  const loader=document.getElementById("bechat-loading");
-  if(!loader) return Promise.resolve();
-  const opening=loader.getAnimations().find(animation=>animation.animationName==="brand-intro-opening");
-  brandFinish=(async()=>{
-    if(opening)await opening.finished.catch(()=>{});
-    loader.classList.add("finish");
-    const fade=loader.getAnimations().find(animation=>animation.animationName==="brand-intro-clear");
-    if(fade)await fade.finished.catch(()=>{});
-    loader.remove();
-  })();
-  return brandFinish;
+function finishBrandLoading() {
+  document.getElementById("bechat-loading")?.remove();
 }
 
 window.addEventListener("message",event=>{

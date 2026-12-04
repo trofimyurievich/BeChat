@@ -7,9 +7,10 @@ import QuickLook
 final class WorkspaceController: UIViewController, WKNavigationDelegate, WKScriptMessageHandler, ASWebAuthenticationPresentationContextProviding, QLPreviewControllerDataSource, QLPreviewControllerDelegate, WKDownloadDelegate {
     private var server = ServerAddress.parse(UserDefaults.standard.string(forKey: "workspace") ?? "") ?? ServerAddress.initial
     private var web: WKWebView!
-    private var welcome: UIStackView!
+    private let welcome = UIScrollView()
     private let detail = UILabel()
     private let openButton = UIButton(type: .system)
+    private let loading = UIActivityIndicatorView(style: .medium)
     private var authentication: ASWebAuthenticationSession?
     private var currentToken: String?
     private var previewFile: URL?
@@ -37,21 +38,87 @@ final class WorkspaceController: UIViewController, WKNavigationDelegate, WKScrip
         web = WKWebView(frame:.zero, configuration:configuration); web.navigationDelegate = self
         web.translatesAutoresizingMaskIntoConstraints = false; view.addSubview(web)
         NSLayoutConstraint.activate([web.leadingAnchor.constraint(equalTo:view.leadingAnchor),web.trailingAnchor.constraint(equalTo:view.trailingAnchor),web.topAnchor.constraint(equalTo:view.safeAreaLayoutGuide.topAnchor),web.bottomAnchor.constraint(equalTo:view.safeAreaLayoutGuide.bottomAnchor)])
-        let heading = UILabel(); heading.text = "BeChat"; heading.textColor = .white
-        heading.font = UIFont.systemFont(ofSize:42,weight:.semibold);heading.adjustsFontForContentSizeCategory = true
-        detail.textColor = accent; detail.font = .preferredFont(forTextStyle:.body); detail.numberOfLines = 0
-        var button = UIButton.Configuration.filled();button.title = "Открыть рабочее пространство";button.baseBackgroundColor = accent;button.baseForegroundColor = night;button.cornerStyle = .medium
-        openButton.configuration = button;openButton.addTarget(self,action:#selector(connect),for:.touchUpInside)
-        welcome = UIStackView(arrangedSubviews:[heading,detail,openButton]);welcome.axis = .vertical;welcome.spacing = 18;welcome.alignment = .leading
-        welcome.translatesAutoresizingMaskIntoConstraints = false;view.addSubview(welcome)
-        NSLayoutConstraint.activate([welcome.leadingAnchor.constraint(equalTo:view.safeAreaLayoutGuide.leadingAnchor,constant:24),welcome.trailingAnchor.constraint(equalTo:view.safeAreaLayoutGuide.trailingAnchor,constant:-24),welcome.centerYAnchor.constraint(equalTo:view.safeAreaLayoutGuide.centerYAnchor)])
+        web.isOpaque = false
+        web.backgroundColor = night
+        web.scrollView.backgroundColor = night
+
+        let heading = UILabel()
+        heading.text = "Рабочее пространство"
+        heading.textColor = .white
+        heading.font = .preferredFont(forTextStyle: .title1)
+        heading.numberOfLines = 0
+        heading.adjustsFontForContentSizeCategory = true
+        heading.accessibilityTraits.insert(.header)
+        detail.textColor = accent
+        detail.font = .preferredFont(forTextStyle: .body)
+        detail.adjustsFontForContentSizeCategory = true
+        detail.numberOfLines = 0
+
+        var button = UIButton.Configuration.filled()
+        button.title = "Открыть BeChat"
+        button.baseBackgroundColor = accent
+        button.baseForegroundColor = night
+        button.cornerStyle = .medium
+        openButton.configuration = button
+        openButton.addTarget(self, action: #selector(connect), for: .touchUpInside)
+
+        let content = UIStackView(arrangedSubviews: [heading, detail, openButton])
+        content.axis = .vertical
+        content.spacing = 12
+        content.alignment = .leading
+        content.translatesAutoresizingMaskIntoConstraints = false
+        welcome.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(welcome)
+        welcome.addSubview(content)
+        let area = view.safeAreaLayoutGuide
+        let scrollContent = welcome.contentLayoutGuide
+        let scrollFrame = welcome.frameLayoutGuide
+        let center = content.centerYAnchor.constraint(equalTo: scrollContent.centerYAnchor)
+        center.priority = .defaultHigh
+        NSLayoutConstraint.activate([
+            welcome.leadingAnchor.constraint(equalTo: area.leadingAnchor),
+            welcome.trailingAnchor.constraint(equalTo: area.trailingAnchor),
+            welcome.topAnchor.constraint(equalTo: area.topAnchor),
+            welcome.bottomAnchor.constraint(equalTo: area.bottomAnchor),
+            scrollContent.widthAnchor.constraint(equalTo: scrollFrame.widthAnchor),
+            scrollContent.heightAnchor.constraint(greaterThanOrEqualTo: scrollFrame.heightAnchor),
+            content.leadingAnchor.constraint(equalTo: scrollContent.leadingAnchor, constant: 24),
+            content.trailingAnchor.constraint(equalTo: scrollContent.trailingAnchor, constant: -24),
+            content.topAnchor.constraint(greaterThanOrEqualTo: scrollContent.topAnchor, constant: 20),
+            content.bottomAnchor.constraint(lessThanOrEqualTo: scrollContent.bottomAnchor, constant: -20),
+            center,
+            openButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 44)
+        ])
+        let verticalFit = scrollContent.heightAnchor.constraint(equalTo: scrollFrame.heightAnchor)
+        verticalFit.priority = .defaultLow
+        verticalFit.isActive = true
+
+        loading.color = accent
+        loading.accessibilityLabel = "Открываем BeChat"
+        loading.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(loading)
+        NSLayoutConstraint.activate([
+            loading.centerXAnchor.constraint(equalTo: area.centerXAnchor),
+            loading.centerYAnchor.constraint(equalTo: area.centerYAnchor)
+        ])
         try? FileManager.default.removeItem(at:scratch)
-        showWelcome("Переписка вашей организации\n"+server.absoluteString)
+        showWelcome(server.host ?? server.absoluteString)
         if UserDefaults.standard.bool(forKey:"openedWorkspace"){connect()}
     }
-    private func showWelcome(_ text:String) {web.isHidden = true; welcome.isHidden = false; detail.text = text}
+    private func showWelcome(_ text: String, retry: Bool = false) {
+        loading.stopAnimating()
+        web.isHidden = true
+        welcome.isHidden = false
+        detail.text = text
+        var button = openButton.configuration
+        button?.title = retry ? "Повторить подключение" : "Открыть BeChat"
+        openButton.configuration = button
+    }
     @objc private func connect() {
-        UserDefaults.standard.set(true,forKey:"openedWorkspace");welcome.isHidden = true;web.isHidden = false
+        UserDefaults.standard.set(true, forKey: "openedWorkspace")
+        welcome.isHidden = true
+        web.isHidden = false
+        loading.startAnimating()
         web.load(URLRequest(url:server,cachePolicy:.reloadIgnoringLocalCacheData,timeoutInterval:25))
     }
     @objc private func changeServer() {
@@ -65,8 +132,22 @@ final class WorkspaceController: UIViewController, WKNavigationDelegate, WKScrip
             self.server = url;UserDefaults.standard.set(url.absoluteString,forKey:"workspace");self.connect()
         });present(alert,animated:true)
     }
-    func webView(_ webView:WKWebView,didFailProvisionalNavigation navigation:WKNavigation!,withError error:Error){
-        if (error as NSError).code != NSURLErrorCancelled {showWelcome("Сервер "+(server.host ?? "")+" недоступен. Проверьте подключение и повторите попытку.")}
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        loading.stopAnimating()
+    }
+
+    private func handleNavigationError(_ error: Error) {
+        if (error as NSError).code != NSURLErrorCancelled {
+            showWelcome("Не удалось подключиться к \(server.host ?? "серверу BeChat"). Проверьте сеть.", retry: true)
+        }
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        handleNavigationError(error)
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        handleNavigationError(error)
     }
     func webViewWebContentProcessDidTerminate(_ webView:WKWebView){connect()}
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy)->Void) {

@@ -68,13 +68,13 @@ function actionRow(name, label, detail, ico = "chat") {
 function settingsNav() {
   return modalBtn("settings", "back", "Назад");
 }
-const settingsSections=[
-  ["accounts","user","Настройки аккаунта","Подключение аккаунтов","Подключите мессенджеры к своему аккаунту."],
-  ["themes","image","Темы оформления","Темы оформления","Внешний вид интерфейса"],
-  ["polls","poll","Мои опросы","Мои опросы","Ответы и результаты за последние три дня"],
-  ["sms","chat","SMS организации","SMS организации","Статус подключения"],
-  ["setup","file","Данные для настройки","Данные для настройки","Идентификаторы amoCRM"],
-  ["exit","lock","Выйти","Выйти из аккаунта?","Для повторного входа потребуется авторизация в amoCRM."],
+const settingsSections = [
+  ["accounts", "user", "Аккаунты", "Подключённые аккаунты"],
+  ["themes", "image", "Оформление", "Оформление"],
+  ["polls", "poll", "Мои опросы", "Мои опросы", "Ответы и результаты за последние три дня"],
+  ["sms", "chat", "SMS организации", "SMS организации"],
+  ["setup", "file", "Данные amoCRM", "Идентификаторы amoCRM"],
+  ["exit", "lock", "Выйти", "Выйти из BeChat?", "Для повторного входа потребуется авторизация в amoCRM."],
 ];
 function smsSummary(sms) {
   if(!sms?.connected)return "Ожидает подключения учредителем";
@@ -82,33 +82,58 @@ function smsSummary(sms) {
   if(sms.sender)numbers.unshift(sms.sender);
   return numbers.join(", ") || "Подключено · нет права отправки";
 }
-async function showSettings(section){
+async function showSettings(section) {
   clearTimeout(pollRefreshTimer);
   ++pairingVersion;
   clearTimeout(pairingTimer);
-  const index=settingsSections.findIndex(row=>row[0]===section);
-  const [,symbol,,title,subtitle]=settingsSections[index];
-  const nav=settingsSections.map(([key,ico,label])=>
-    `<button type="button" data-section="${key}" aria-current="${key===section}">${icon(ico)}${label}</button>`).join("");
-  modal("Настройки",`<nav class="settings-nav" aria-label="Разделы настроек"><small>Разделы</small>${nav}
-    <footer><button type="button" data-setting="profiles" aria-label="Мои профили" title="Мои профили">${profile.avatar?`<img alt="" src="${esc(profile.avatar)}">`:icon("user")}<span>${esc(profile.name)}<small>${esc(profile.role)}</small></span></button></footer></nav>
-    <section class="settings-page" data-page="${index+1}"><h3>${icon(symbol)}${title}</h3><p>${subtitle}</p>
-    <div id="settings-content" aria-live="polite">Загрузка…</div></section>`,"settings");
-  const panel=$("#settings-content");
-  if(section!=="accounts")$("#modal [aria-current=true]").focus({preventScroll:true});
-  if(section==="polls")return showMyPolls(panel);
-  if(section==="themes")panel.innerHTML=themeOptions();
-  if(section==="setup")panel.innerHTML=`<p>ID аккаунта: ${esc(window.BECHAT_CONFIG?.accountId||"—")}</p><p>Мой ID в amoCRM: ${esc(profile.crmUserId)}</p>`;
-  if(section==="sms")panel.innerHTML=`<p class="modalrow">${esc(smsSummary(state.sharedSms))}</p>`+
-    (isFounder()?modalBtn("sms-settings","settings","Управление SMS"):"");
-  if(section==="exit")panel.innerHTML=modalBtn("logout","lock","Выйти из BeChat");
-  if(section!=="accounts")return;
+  const [, , , title, subtitle] = settingsSections.find(([key]) => key === section);
+  const focusInSettings = document.activeElement?.closest(".settings-nav");
+  const nav = settingsSections.map(([key, ico, label]) =>
+    `<button type="button" data-section="${key}" aria-current="${key === section}">${icon(ico)}${label}</button>`).join("");
+  const sections = settingsSections.map(([key, , label]) =>
+    `<option value="${key}"${key === section ? " selected" : ""}>${label}</option>`).join("");
+  modal("Настройки", `<nav class="settings-nav" aria-label="Разделы настроек">${nav}
+    <label><select aria-label="Раздел настроек">${sections}</select></label>
+    <footer><button type="button" data-setting="profiles" aria-label="Мои профили" title="Мои профили">${profile.avatar ? `<img alt="" src="${esc(profile.avatar)}">` : icon("user")}<span>${esc(profile.name)}<small>${esc(profile.role)}</small></span></button></footer></nav>
+    <section class="settings-page" aria-labelledby="settings-title"><h3 id="settings-title">${title}</h3>${subtitle ? `<p>${subtitle}</p>` : ""}
+    <div id="settings-content"></div></section>`, "settings");
+  const panel = $("#settings-content");
+  const picker = $(".settings-nav select");
+  picker.addEventListener("change", () => guarded(() => showSettings(picker.value)));
+  if (focusInSettings) {
+    const current = picker.getClientRects().length ? picker : $(".settings-nav [aria-current=true]");
+    current.focus();
+  }
+  if (section === "polls") return showMyPolls(panel);
+  if (section === "themes") panel.innerHTML = themeOptions();
+  if (section === "setup") panel.innerHTML = `<p>ID аккаунта: ${esc(window.BECHAT_CONFIG?.accountId || "—")}</p><p>Мой ID в amoCRM: ${esc(profile.crmUserId)}</p>`;
+  if (section === "sms") panel.innerHTML = `<p class="modalrow">${esc(smsSummary(state.sharedSms))}</p>` +
+    (isFounder() ? modalBtn("sms-settings", "settings", "Управление SMS") : "");
+  if (section === "exit") panel.innerHTML = modalBtn("logout", "lock", "Выйти из BeChat");
+  if (section !== "accounts") return;
+  await loadSettingsAccounts(panel);
+}
+async function loadSettingsAccounts(panel) {
+  const keepFocus = panel.contains(document.activeElement);
+  panel.innerHTML = '<p class="minor" role="status" tabindex="-1">Загружаем аккаунты…</p>';
+  if (keepFocus) panel.firstElementChild.focus();
+  const current = () => panel.isConnected && activeModal === "settings" && $("#modal").open;
   try {
-    const rows=await api("accounts");
-    if(!panel.isConnected || activeModal!=="settings")return;
-    panel.innerHTML=rows.map(row=>`<button type="button" class="provider-row" data-setting="account:${esc(row.channel)}">
-      ${channelBadge(row.channel)}<b>${esc(row.channel)}</b><span>${icon(row.ready?"check":"external")}${row.ready?"Подключен":row.id?"Настроить":"Подключить"}</span></button>`).join("");
-  } catch(error) {if(panel.isConnected)panel.textContent=error.message;}
+    const rows = await api("accounts");
+    if (!current()) return;
+    const restoreFocus = panel.contains(document.activeElement);
+    panel.innerHTML = rows.map(row => `<button type="button" class="provider-row" data-setting="account:${esc(row.channel)}">
+      ${channelBadge(row.channel)}<b>${esc(row.channel)}</b><span class="provider-status" data-connected="${row.ready === true}">${row.ready ? icon("check") : icon("right")}${row.ready ? "Подключён" : row.id ? "Настроить" : "Подключить"}</span></button>`).join("")
+      || '<p class="minor" tabindex="-1">Доступных аккаунтов пока нет.</p>';
+    if (restoreFocus) panel.firstElementChild.focus();
+  } catch (error) {
+    if (!current()) return;
+    const restoreFocus = panel.contains(document.activeElement);
+    panel.innerHTML = `<p role="alert">${esc(error.message)}</p><button class="secondary" type="button">Повторить загрузку</button>`;
+    const retry = panel.querySelector("button");
+    retry.onclick = () => loadSettingsAccounts(panel);
+    if (restoreFocus) retry.focus();
+  }
 }
 function openPersonalAccounts(){return showSettings("accounts");}
 let profileRequest = 0;
@@ -116,6 +141,9 @@ async function openMessengerProfiles(channel = "") {
   const run = ++profileRequest;
   const rows = await api("accounts");
   if (run !== profileRequest) return;
+  if (!rows.length) {
+    return modal("Мой профиль", '<p class="minor">Доступных аккаунтов пока нет.</p>' + settingsNav(), "messenger-profile");
+  }
   const selected = rows.find(row => row.channel === channel) || rows.find(row => row.ready) || rows[0];
   const controls = '<nav class="profile-channel-nav" aria-label="Мессенджеры">' + rows.map(row =>
     '<button type="button" class="actionlink" data-setting="profile:'+esc(row.channel)+'" aria-pressed="'+(row.channel === selected.channel)+'">'+

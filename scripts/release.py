@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 VERSION = json.loads((ROOT / "package.json").read_text(encoding="utf-8"))["version"]
 TOP = (".env.example", ".dockerignore", "Dockerfile", "compose.yaml", "package.json", "package-lock.json", "README.md", "channel-icon.svg")
 
-SMS_SHA256 = "643f2f4c6f578eee177e7d02415a83954b86172b7e2af07d887d367bacceee3f"
+SMS_SHA256 = "087576c2d96541a26d321ee6f359f0a05f7fdbc2dd0988b39ac33ac3ce7e805b"
 
 def check_versions():
     android = ET.parse(ROOT / "android/AndroidManifest.xml").getroot()

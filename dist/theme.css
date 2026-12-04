@@ -18,12 +18,6 @@ html[data-theme="light"] {
 html[data-theme="dark"] {
   --theme-neutral: #42484d;
 }
-html[data-theme="light"] .brand-stage::before {
-  opacity: 0.2;
-}
-html[data-theme="light"] dialog {
-  box-shadow: 0 14px 55px #09164235;
-}
 .theme-choice {
   border: 0;
   margin: 12px 0;

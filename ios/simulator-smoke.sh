@@ -24,9 +24,10 @@ xcrun simctl status_bar "$simulator" override --time "9:41" --dataNetwork wifi -
 xcrun swiftc ios/verify-launch.swift -o "$out/verify-launch"
 capture_workspace() {
   local screenshot=$1
-  for attempt in {1..20}; do
+  local label=${2:-открыть bechat}
+  for attempt in {1..35}; do
     xcrun simctl io "$simulator" screenshot "$screenshot" >/dev/null 2>&1
-    if "$out/verify-launch" "$screenshot"; then
+    if "$out/verify-launch" "$screenshot" "$label"; then
       echo "BeChat workspace screen verified in $(basename "$screenshot")"
       return 0
     fi
@@ -40,3 +41,7 @@ capture_workspace "$out/launch.png"
 xcrun simctl terminate "$simulator" ru.onbequick.bechat
 xcrun simctl launch "$simulator" ru.onbequick.bechat -workspace https://bechat.invalid -openedWorkspace NO
 capture_workspace "$out/relaunch.png"
+
+xcrun simctl terminate "$simulator" ru.onbequick.bechat
+xcrun simctl launch "$simulator" ru.onbequick.bechat -workspace https://bechat.invalid -openedWorkspace YES
+capture_workspace "$out/connection-error.png" "повторить подключение"

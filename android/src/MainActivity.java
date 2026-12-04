@@ -40,6 +40,7 @@ public final class MainActivity extends Activity {
     private final ExecutorService network = Executors.newSingleThreadExecutor();
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final ArrayList<SimField> simFields = new ArrayList<>();
+    private ArrayList<Bundle> restoredSimDrafts;
     private GatewayStyle style;
     private LinearLayout layout;
     private TextView status;
@@ -75,6 +76,8 @@ public final class MainActivity extends Activity {
             deviceKey = saved.getString("deviceKey", "");
             manualCode = saved.getString("manualCode", "");
             manualOpen = saved.getBoolean("manualOpen");
+            restoredSimDrafts = saved.getParcelableArrayList("simDrafts");
+            pairError = saved.getString("pairError", "");
             cameraDenied = saved.getBoolean("cameraDenied");
         }
         show();
@@ -104,6 +107,8 @@ public final class MainActivity extends Activity {
         bundle.putString("manualCode", manualField == null ? manualCode : manualField.getText().toString());
         bundle.putBoolean("manualOpen", manualOpen);
         bundle.putBoolean("cameraDenied", cameraDenied);
+        bundle.putParcelableArrayList("simDrafts", simDrafts());
+        bundle.putString("pairError", pairError);
         super.onSaveInstanceState(bundle);
     }
 
@@ -157,7 +162,8 @@ public final class MainActivity extends Activity {
         activitySims = null;
         if (manualField != null) manualCode = manualField.getText().toString();
         manualField = null;
-        ArrayList<SimField> drafts = new ArrayList<>(simFields);
+        ArrayList<Bundle> drafts = restoredSimDrafts == null ? simDrafts() : restoredSimDrafts;
+        restoredSimDrafts = null;
         simFields.clear();
         displayedAccess = allowedToRelay();
         style = new GatewayStyle(this);
@@ -220,7 +226,7 @@ public final class MainActivity extends Activity {
         });
         theme.setTextSize(13);
         theme.setContentDescription(style.dark ? "Включить светлую тему" : "Включить тёмную тему");
-        bar.addView(theme, new LinearLayout.LayoutParams(-2, dp(48)));
+        bar.addView(theme, new LinearLayout.LayoutParams(-2, -2));
         spaced(bar, 0);
         rule(17);
     }
@@ -349,7 +355,20 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private void chooseSim(ArrayList<SimField> drafts) {
+    private ArrayList<Bundle> simDrafts() {
+        ArrayList<Bundle> drafts = new ArrayList<>();
+        for (SimField field : simFields) {
+            Bundle draft = new Bundle();
+            draft.putInt("id", field.sim.getSubscriptionId());
+            draft.putBoolean("selected", field.use.isChecked());
+            draft.putString("number", field.number.getText().toString());
+            draft.putString("name", field.name.getText().toString());
+            drafts.add(draft);
+        }
+        return drafts;
+    }
+
+    private void chooseSim(ArrayList<Bundle> drafts) {
         heading("Шаг 3 из 3 · SIM-карта", "Выберите рабочую SIM", "Проверьте номер. Сотрудники увидят его в BeChat при выборе канала для переписки.");
         List<SubscriptionInfo> subscriptions = SmsRelay.subscriptions(this);
         if (subscriptions.isEmpty()) {
@@ -357,8 +376,13 @@ public final class MainActivity extends Activity {
             action("Обновить список", true, this::show);
         } else {
             for (SubscriptionInfo sim : subscriptions) {
-                SimField draft = null;
-                for (SimField field : drafts) if (field.sim.getSubscriptionId() == sim.getSubscriptionId()) draft = field;
+                Bundle draft = null;
+                for (Bundle item : drafts) {
+                    if (item.getInt("id") == sim.getSubscriptionId()) {
+                        draft = item;
+                        break;
+                    }
+                }
                 rule(22);
                 CheckBox use = new CheckBox(this);
                 use.setText("SIM " + (sim.getSimSlotIndex() + 1) + " · " + sim.getDisplayName());
@@ -366,12 +390,12 @@ public final class MainActivity extends Activity {
                 use.setTextSize(17);
                 use.setMinHeight(dp(48));
                 use.setButtonTintList(ColorStateList.valueOf(style.accent));
-                use.setChecked(draft == null ? subscriptions.size() == 1 : draft.use.isChecked());
+                use.setChecked(draft == null ? subscriptions.size() == 1 : draft.getBoolean("selected"));
                 spaced(use, 4);
                 EditText number = field("Номер рабочей SIM", "+7 999 …", InputType.TYPE_CLASS_PHONE);
-                number.setText(draft == null ? SmsRelay.knownNumber(this, sim) : draft.number.getText().toString());
+                number.setText(draft == null ? SmsRelay.knownNumber(this, sim) : draft.getString("number"));
                 EditText name = field("Название канала", "Например, «Отдел продаж»", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
-                if (draft != null) name.setText(draft.name.getText());
+                if (draft != null) name.setText(draft.getString("name"));
                 number.setEnabled(use.isChecked());
                 name.setEnabled(use.isChecked());
                 use.setOnCheckedChangeListener((control, value) -> { number.setEnabled(value); name.setEnabled(value); });
@@ -385,7 +409,7 @@ public final class MainActivity extends Activity {
             action("Подключить телефон", true, () -> pair(new ArrayList<>(simFields), result));
             spaced(result, 10);
         }
-        action("Вернуться к QR-коду", false, () -> {
+        action("Выбрать способ подключения", false, () -> {
             if (pairing) return;
             code = "";
             pairError = "";

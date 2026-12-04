@@ -29,7 +29,7 @@ window.addEventListener("message",event=>{
   contactList=event.data.contacts.slice(0,100);
   publishContactPhotos();
 });
-document.addEventListener("keydown",event=>{
+window.addEventListener("keydown",event=>{
   if (event.key==="Escape" && !event.defaultPrevented && window!==parent && !dealFeedMode &&
       !document.querySelector("dialog[open]") && window.BECHAT_CONFIG?.crmOrigin)
     parent.postMessage({type:"bechat:panel:close"},window.BECHAT_CONFIG.crmOrigin);

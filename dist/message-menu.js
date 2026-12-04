@@ -40,23 +40,26 @@ window.beChatMessageMenu = (() => {
     if (focus && origin?.isConnected) origin.focus({ preventScroll: true });
     origin = null;
     target = null;
+    anchor = null;
+    delete host.dataset.chat;
     expanded = false;
   }
   function position() {
     if (host.hidden || !anchor) return;
-    const viewportWidth = document.documentElement.clientWidth;
-    const viewportHeight = document.documentElement.clientHeight;
-    const margin = 6,
-      w = host.offsetWidth,
-      h = host.offsetHeight;
-    const x = Math.min(
-      Math.max(margin, anchor.x - 20),
-      Math.max(margin, viewportWidth - w - margin),
-    );
-    const y =
-      anchor.y + h + margin <= viewportHeight
-        ? anchor.y
-        : Math.max(margin, anchor.y - h);
+    const viewport = window.visualViewport;
+    const style = getComputedStyle(host);
+    const inset = side => parseFloat(style.getPropertyValue("--safe-" + side)) || 0;
+    const left = (viewport?.offsetLeft || 0) + inset("left") + 6;
+    const top = (viewport?.offsetTop || 0) + inset("top") + 6;
+    const right = (viewport?.offsetLeft || 0) + (viewport?.width || innerWidth) - inset("right") - 6;
+    const bottom = (viewport?.offsetTop || 0) + (viewport?.height || innerHeight) - inset("bottom") - 6;
+    host.style.maxWidth = Math.max(0, right - left) + "px";
+    host.style.maxHeight = Math.max(0, bottom - top) + "px";
+    const width = host.offsetWidth;
+    const height = host.offsetHeight;
+    const preferred = anchor.y + height <= bottom ? anchor.y : anchor.y - height;
+    const x = Math.max(left, Math.min(anchor.x - 20, right - width));
+    const y = Math.max(top, Math.min(preferred, bottom - height));
     host.style.left = x + "px";
     host.style.top = y + "px";
   }
@@ -94,6 +97,7 @@ window.beChatMessageMenu = (() => {
     close();
     origin = el;
     target = mid;
+    host.dataset.chat = active;
     anchor = { x, y };
     host.style.left = "0px";
     host.style.top = "0px";
@@ -113,7 +117,11 @@ window.beChatMessageMenu = (() => {
       .forEach((el) => el.classList.remove("msg-selected"));
   }
   function sync() {
-    if (!host.hidden) close();
+    if (!host.hidden && (host.dataset.chat !== active || !origin.isConnected || !message(target))) {
+      const replacement = host.dataset.chat === active && bubble(target);
+      close();
+      replacement?.focus?.({ preventScroll: true });
+    }
     if (selectedChat !== active) {
       resetSelection();
       return;
@@ -357,8 +365,10 @@ window.beChatMessageMenu = (() => {
   });
   document.addEventListener("keydown", (e) => {
     if (host.hidden) {
-      if (selected.size && e.key === "Escape" && !$("#modal").open)
+      if (selected.size && e.key === "Escape" && !$("#modal").open) {
+        e.preventDefault();
         resetSelection();
+      }
       return;
     }
     if (e.key === "Escape") {
@@ -415,6 +425,8 @@ window.beChatMessageMenu = (() => {
     { passive: true },
   );
   window.addEventListener("resize", position);
+  window.visualViewport?.addEventListener("resize", position);
+  window.visualViewport?.addEventListener("scroll", position);
   window.addEventListener("blur", () => close());
   return { sync };
 })();

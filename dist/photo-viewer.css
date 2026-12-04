@@ -9,7 +9,11 @@
   max-width: none;
   max-height: none;
   margin: 0;
-  padding: clamp(8px, 2vw, 22px);
+  --photo-gap: clamp(8px, 2vw, 22px);
+  padding: max(var(--photo-gap), env(safe-area-inset-top))
+    max(var(--photo-gap), env(safe-area-inset-right))
+    max(var(--photo-gap), env(safe-area-inset-bottom))
+    max(var(--photo-gap), env(safe-area-inset-left));
   overflow: hidden;
   border: 0;
   border-radius: 0;

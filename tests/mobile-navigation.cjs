@@ -377,7 +377,7 @@ async function gestures(browser) {
   assert.equal(await draft.innerText(), "Черновик");
   await p.locator(".mobileback").tap();
   await p.locator('[data-act="settings"]').tap();
-  await p.locator('[data-section="themes"]').tap();
+  await p.getByRole("combobox", { name: "Раздел настроек" }).selectOption("themes");
   await p.locator(".palette summary").first().tap();
   await p.locator('[data-choose-theme="cosmos"]').tap();
   assert.equal(await p.locator("html").getAttribute("data-chat-theme"), "cosmos");

@@ -43,7 +43,7 @@ function palette(t) {
     "--chat-in": t.incoming,
     "--chat-ink": t.ink,
     "--chat-pattern": `url("${pattern}")`,
-    "--chat-pattern-opacity": t.id === "simple" ? ".09" : t.dark ? ".095" : ".17",
+    "--chat-pattern-opacity": t.id === "simple" ? ".035" : t.dark ? ".055" : ".085",
   };
 }
 function reportBeChatTheme() {
@@ -88,7 +88,20 @@ function chooseTheme(id) {
     priorTheme = current;
     setBeChatTheme(id, true);
   }
-  if ($("#settings-content")) $("#settings-content").innerHTML = themeOptions();
+  const panel = $("#settings-content");
+  if (!panel) return;
+  const palettes = [...panel.querySelectorAll(".palette")];
+  const expanded = palettes.map(item => item.open);
+  const focused = panel.contains(document.activeElement);
+  panel.innerHTML = themeOptions();
+  panel.querySelectorAll(".palette").forEach((item, index) => {
+    item.open = expanded[index] || false;
+  });
+  if (focused) {
+    const currentTile = panel.querySelector('[aria-pressed="true"]');
+    const palette = currentTile?.closest("details");
+    (palette?.open ? currentTile : palette?.querySelector("summary"))?.focus();
+  }
 }
 function themeOptions() {
   const selected = document.documentElement.dataset.chatTheme;

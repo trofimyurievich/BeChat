@@ -14,14 +14,14 @@
 
 ## 2. Загрузите релиз
 
-Скачайте архив **BeChat-Server-1.6.8.zip** с GitHub. Передайте его на VPS через файловый менеджер с SFTP или командой `scp BeChat-Server-1.6.8.zip пользователь@адрес-сервера:~/`. Своё имя и IP возьмите из панели Timeweb. [Актуальный релиз](https://github.com/trofimyurievich/BeChat/releases/latest)
+Скачайте архив **BeChat-Server-1.7.0.zip** с GitHub. Передайте его на VPS через файловый менеджер с SFTP или командой `scp BeChat-Server-1.7.0.zip пользователь@адрес-сервера:~/`. Своё имя и IP возьмите из панели Timeweb. [Актуальный релиз](https://github.com/trofimyurievich/BeChat/releases/latest)
 
 Подключитесь по SSH. Следующие команды выполняются **на VPS** в каталоге вашего пользователя.
 
 ```bash
 mkdir -p ~/bechat
 cd ~/bechat
-unzip ~/BeChat-Server-1.6.8.zip
+unzip ~/BeChat-Server-1.7.0.zip
 docker compose version
 ```
 

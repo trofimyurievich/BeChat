@@ -51,7 +51,7 @@ const { chromium } = require("playwright"),
       if (u.host === "crm.test")
         return r.fulfill({
           contentType: "text/html",
-          body: `<style>iframe{position:fixed;inset:0;width:100%;height:100%;border:none}</style><button id="go">start</button><script>onmessage=e=>{if(e.data.ready)window.ms=e.data.ready-start;if(e.data.type==='bechat:theme')window.themeBackground=e.data.background;if(e.data.type==='bechat:sso:ready')e.source.postMessage({type:'bechat:sso:result',ticket:'fixture',nonce:e.data.nonce},e.origin)};go.onclick=()=>{window.start=Date.now();document.body.insertAdjacentHTML('beforeend','<iframe src="https://chat.test/?embed=1&crmUser=1&'+location.search.slice(1)+'"></iframe>')}</script>`,
+          body: `<style>iframe{position:fixed;inset:0;width:100%;height:100%;border:none}</style><button id="go">start</button><script>onmessage=e=>{if(e.data.ready)window.ms=e.data.ready-start;if(e.data.type==='bechat:panel:close')window.panelClose=(window.panelClose||0)+1;if(e.data.type==='bechat:theme')window.themeBackground=e.data.background;if(e.data.type==='bechat:sso:ready')e.source.postMessage({type:'bechat:sso:result',ticket:'fixture',nonce:e.data.nonce},e.origin)};go.onclick=()=>{window.start=Date.now();document.body.insertAdjacentHTML('beforeend','<iframe src="https://chat.test/?embed=1&crmUser=1&'+location.search.slice(1)+'"></iframe>')}</script>`,
         });
       if (f === "config.js")
         return r.fulfill({
@@ -214,6 +214,19 @@ const { chromium } = require("playwright"),
           await fr.locator(".contact-link").getAttribute("href"),
           "https://crm.test/contacts/detail/42",
         );
+        const bubble = fr.locator("#thread .bubble").first();
+        await bubble.press("Shift+F10");
+        await fr.locator("#message-menu").waitFor();
+        await frame.evaluate(() => render(false));
+        assert.ok(await fr.locator("#message-menu").isVisible(), "refresh must preserve the open menu");
+        await p.keyboard.press("Escape");
+        await fr.locator("#message-menu").waitFor({ state: "hidden" });
+        assert.ok(await bubble.evaluate(el => el === document.activeElement));
+        const topButton = fr.locator("[data-act=info]");
+        await topButton.focus();
+        await frame.evaluate(() => render(false));
+        assert.ok(await topButton.evaluate(el => el === document.activeElement));
+        assert.equal(await p.evaluate(() => window.panelClose || 0), 0);
         await fr.locator("[data-act=info]").click();
         await fr.locator("[data-act=media]").click();
         await fr.locator(".visual .picture-open img[src]").first().waitFor();

@@ -8,16 +8,12 @@
   background: var(--surface);
   overflow: hidden;
   border: 1px solid var(--line);
-  border-radius: 17px;
+  border-radius: var(--radius-dialog);
 }
 #file-preview[open] {
   display: flex;
   flex-direction: column;
   animation: viewer-in 0.18s ease-out;
-}
-#file-preview::backdrop {
-  background: #03051c95;
-  backdrop-filter: blur(5px);
 }
 #file-preview > header {
   display: flex;

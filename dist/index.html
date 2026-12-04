@@ -13,7 +13,6 @@
     <link rel="stylesheet" href="message-menu.css" />
     <link rel="stylesheet" href="theme.css" />
     <link rel="stylesheet" href="chat-v160.css" />
-    <link rel="preload" href="/assets/mulish-latin.woff2" as="font" type="font/woff2" crossorigin />
     <link rel="stylesheet" href="brand-intro.css" />
     <link rel="stylesheet" href="preview.css" />
     <link rel="stylesheet" href="photo-viewer.css" />
@@ -23,43 +22,10 @@
     <link rel="apple-touch-icon" href="/assets/bechat-icon.png" />
   </head>
   <body>
-    <div class="brand-intro" role="status" aria-label="Открываем BeChat" id="bechat-loading">
-    <div class="brand-intro-lockup">
-      <svg class="brand-intro-mark" viewBox="12 12 104 104" focusable="false">
-        <g class="brand-intro-guides" fill="none" stroke="currentColor" stroke-width=".7">
-          <path pathLength="1" d="M8 64H122M51 5V121"/>
-          <path pathLength="1" d="M51 25H90Q104 25 104 40V49Q104 64 89 64H51M90 64Q104 64 104 79V89Q104 103 90 103H51"/>
-        </g>
-        <g class="brand-intro-dots" fill="currentColor">
-          <circle cx="51" cy="25" r="4.55" style="--x:-24px;--y:-24px;--delay:156ms"/>
-          <circle cx="64" cy="25" r="4.55" style="--x:-18px;--y:-24px;--delay:199ms"/>
-          <circle cx="77" cy="25" r="4.55" style="--x:-12px;--y:-24px;--delay:242ms"/>
-          <circle cx="90" cy="25" r="4.55" style="--x:-6px;--y:-24px;--delay:285ms"/>
-          <circle cx="38" cy="38" r="4.55" style="--x:-30px;--y:-16px;--delay:135ms"/>
-          <circle cx="51" cy="38" r="4.55" style="--x:-24px;--y:-16px;--delay:178ms"/>
-          <circle cx="103" cy="38" r="4.55" style="--x:0px;--y:-16px;--delay:350ms"/>
-          <circle cx="51" cy="51" r="4.55" style="--x:-24px;--y:-8px;--delay:200ms"/>
-          <circle cx="103" cy="51" r="4.55" style="--x:0px;--y:-8px;--delay:372ms"/>
-          <circle cx="25" cy="64" r="4.55" style="--x:-36px;--y:0px;--delay:136ms"/>
-          <circle cx="38" cy="64" r="4.55" style="--x:-30px;--y:0px;--delay:179ms"/>
-          <circle cx="51" cy="64" r="4.55" style="--x:-24px;--y:0px;--delay:222ms"/>
-          <circle cx="64" cy="64" r="4.55" style="--x:-18px;--y:0px;--delay:265ms"/>
-          <circle cx="77" cy="64" r="4.55" style="--x:-12px;--y:0px;--delay:308ms"/>
-          <circle cx="90" cy="64" r="4.55" style="--x:-6px;--y:0px;--delay:351ms"/>
-          <circle cx="51" cy="77" r="4.55" style="--x:-24px;--y:8px;--delay:244ms"/>
-          <circle cx="103" cy="77" r="4.55" style="--x:0px;--y:8px;--delay:416ms"/>
-          <circle cx="38" cy="90" r="4.55" style="--x:-30px;--y:16px;--delay:223ms"/>
-          <circle cx="51" cy="90" r="4.55" style="--x:-24px;--y:16px;--delay:266ms"/>
-          <circle cx="103" cy="90" r="4.55" style="--x:0px;--y:16px;--delay:438ms"/>
-          <circle cx="51" cy="103" r="4.55" style="--x:-24px;--y:24px;--delay:288ms"/>
-          <circle cx="64" cy="103" r="4.55" style="--x:-18px;--y:24px;--delay:331ms"/>
-          <circle cx="77" cy="103" r="4.55" style="--x:-12px;--y:24px;--delay:374ms"/>
-          <circle cx="90" cy="103" r="4.55" style="--x:-6px;--y:24px;--delay:417ms"/>
-        </g>
-      </svg>
-      <span class="brand-intro-name"><i style="--i:0">B</i><i style="--i:1">e</i><i style="--i:2">C</i><i style="--i:3">h</i><i style="--i:4">a</i><i style="--i:5">t</i></span>
+    <div class="brand-intro" role="status" id="bechat-loading">
+      <span class="brand-intro-mark" aria-hidden="true"></span>
+      <span>Открываем BeChat…</span>
     </div>
-  </div>
     <svg id="symbols" aria-hidden="true"></svg>
     <header class="top">
       <div class="wordmark">
@@ -103,6 +69,7 @@
               ><svg><use href="#i-search" /></svg
               ><input
                 id="query"
+                type="search"
                 aria-label="Найти диалог"
                 placeholder="Найти диалог"
                 autocomplete="off"
