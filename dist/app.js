@@ -219,6 +219,29 @@ function paintThread(element, chatId, html) {
   for(const stale of current.values()){stale.remove();changed=true;}
   return changed;
 }
+document.addEventListener("error", event => {
+  const player = event.target;
+  if (!player.matches?.("video.chat-video")) return;
+  const source = player.dataset.latestSrc;
+  if (source && source !== player.getAttribute("src")) {
+    player.src = source;
+    return;
+  }
+  const action = player.parentElement?.querySelector(".video-fallback");
+  if (!action) return;
+  action.hidden = false;
+  if (document.activeElement === player) action.focus();
+  player.hidden = true;
+}, true);
+document.addEventListener("loadedmetadata", event => {
+  const player = event.target;
+  if (!player.matches?.("video.chat-video")) return;
+  const action = player.parentElement?.querySelector(".video-fallback");
+  if (!action || document.activeElement === action) return;
+  player.hidden = false;
+  action.hidden = true;
+}, true);
+
 const thumbnails=new Map();
 function attachmentPreviewUrl(id) {
   if (!thumbnails.has(id)) {
@@ -584,14 +607,21 @@ function fileIcon(file) {
 }
 function fileHtml(m) {
   const files=messageFiles(m);
-  const isVideo=file=>file.kind==="video" || /^(video\/mp4|video\/webm)$/.test(file.mime||"");
+  const isVideo = file => playableType(file) === "video";
   const pictures=files.filter(file=>isPicture(file)||isVideo(file)||/\.tgs$/i.test(file.name));
   const media=pictures.map(file=>{
     if(/\.tgs$/i.test(file.name))return '<div class="picture-tile"><button type="button" class="picture-open sticker-open" data-file="'+esc(file.id)+'" aria-label="Открыть стикер"><span data-sticker="'+esc(file.id)+'"></span></button>'+saveControl(file)+'</div>';
     if(isVideo(file)){
       const loop=file.kind==="gif"||file.kind==="sticker";
-      const source=file.download?' src="'+esc(file.download+"&inline=1")+'"':"";
-      return '<div class="picture-tile"><video class="chat-video" playsinline preload="'+(loop?"none":"metadata")+'" '+(loop?"muted loop controls":"controls")+source+' aria-label="'+esc(file.name)+'"></video>'+saveControl(file)+'</div>';
+      const source = file.download
+        ? '<video class="chat-video" playsinline preload="'+(loop ? "none" : "metadata")+'" '+
+          (loop ? "muted loop controls" : "controls")+' src="'+esc(file.download+"&inline=1")+
+          '" aria-label="'+esc(file.name)+'"></video>'
+        : "";
+      const open = '<button type="button" class="video-fallback" data-file="'+esc(file.id)+
+        '" aria-label="Открыть видео '+esc(file.name)+'"'+(source ? ' hidden' : '')+'>'+
+        icon("play")+'<span>'+esc(file.name)+'</span></button>';
+      return '<div class="picture-tile">'+source+open+saveControl(file)+'</div>';
     }
     const label=file.kind==="gif"?"Открыть GIF":file.kind==="sticker"?"Открыть стикер":"Открыть фотографию";
     return '<div class="picture-tile"><button type="button" class="picture-open" data-file="'+esc(file.id)+'" aria-label="'+label+'">'+
@@ -599,7 +629,7 @@ function fileHtml(m) {
   }).join("");
   const documents=files.filter(f=>!pictures.includes(f)).map(f=>{
     if(BeChatVoice.isVoice(f)) return BeChatVoice.markup(f,m.side==="in");
-    const kind=["video","audio","music"].includes(f.kind)?f.kind:previewType(f);
+    const kind = playableType(f) ? f.kind : previewType(f);
     const label=({video:"Видео",audio:"Голосовое",music:"Музыка"})[kind] || (kind || f.name.split(".").at(-1)).toUpperCase();
     const details=f.size ? " · "+Math.max(1,Math.round(f.size/1024))+" КБ" : "";
     const content=fileIcon(f)+'<span><b>'+esc(f.name)+'</b><small>'+esc(label+details)+'</small></span>';
@@ -1136,6 +1166,7 @@ function replyFields(draft) {
 // The server may also change the selection when a deal leaves the accessible list.
 function selectDraft(id, internal=false) {
   if (active===id && note===internal) return;
+  if (active !== id) closeFilePreview(false);
   if (active && (attachment || reply)) modeDrafts[draftKey()]={attachment,reply};
   BeChatAttachments.close();
   BeChatMedia.cancel();
@@ -1221,7 +1252,8 @@ async function attachmentBlob(file, signal) {
   }
 }
 async function activateAttachment(id, button, save = false) {
-  const file = c()?.messages.flatMap(messageFiles).find(f=>f.id===id) || galleryFiles.get(id);
+  const galleryItem = button?.closest(".gallery-item") && galleryFiles.get(id);
+  const file = galleryItem || c()?.messages.flatMap(messageFiles).find(f=>f.id===id) || galleryFiles.get(id);
   if (!file) return;
   if (!save && /\.tgs$/i.test(file.name)) {
     modal("Стикер",'<div class="sticker-view" data-sticker="'+esc(file.id)+'"></div>',"sticker-preview");
@@ -1235,18 +1267,7 @@ async function activateAttachment(id, button, save = false) {
       source:img?.complete && img.naturalWidth ? img.src : attachmentPreviewUrl(file.id),
     });
   }
-  if (!save && ["video","audio","music"].includes(file.kind)) {
-    const url=URL.createObjectURL(await attachmentBlob(file));
-    modal(file.name,"","media-preview");
-    const el=document.createElement(file.kind==="video"?"video":"audio");
-    el.style.cssText="display:block;max-width:100%;max-height:72vh;margin:auto";
-    el.controls=true;
-    el.src=url;
-    $("#modalbody").append(el);
-    $("#modal").addEventListener("close",()=>URL.revokeObjectURL(url),{once:true});
-    return;
-  }
-  if (!save && previewType(file)) return openDocument(file, button);
+  if (!save && (playableType(file) || previewType(file))) return openFilePreview(file, button);
   const src=isPicture(file) && await thumbnails.get(file.id);
   const cached=src && await fetch(src).then(res=>res.ok?res.blob():null).catch(()=>null);
   downloadBlob(cached || await attachmentBlob(file), file.name);

@@ -10,11 +10,19 @@ function previewType(file) {
     }[file.mime || file.type] || ""
   );
 }
+function playableType(file) {
+  if (file.kind === "video" || /^video\/(mp4|webm)$/.test(file.mime || "")) return "video";
+  if (file.kind === "audio" || file.kind === "music") return "audio";
+  return "";
+}
+
 const reader = document.querySelector("#file-preview"),
   scrollPane = document.querySelector("#viewer-scroll"),
   paperTray = document.querySelector("#viewer-content"),
   notice = document.querySelector("#viewer-status"),
-  pageInput = document.querySelector("#viewer-page");
+  pageInput = document.querySelector("#viewer-page"),
+  viewerClose = document.querySelector("#viewer-close"),
+  viewerRetry = document.querySelector("#viewer-retry");
 const bookControls=document.querySelector("#workbook-controls"),
   sheetPicker=document.querySelector("#workbook-sheet"), sheetSearch=document.querySelector("#workbook-search");
 let opened = null;
@@ -58,17 +66,20 @@ function readerState(s, page, count, zoom) {
     reader.querySelector('[data-view="' + action + '"]').disabled = disabled;
   notice.hidden = true;
 }
-function readerNotice(message, ask = false) {
+function readerNotice(message, { askPassword = false, retry } = {}) {
   notice.hidden = false;
   notice.querySelector("p").textContent = message;
   const form = document.querySelector("#viewer-password");
-  form.hidden = !ask;
-  if (ask) {
+  form.hidden = !askPassword;
+  if (!retry && document.activeElement === viewerRetry) viewerClose.focus();
+  viewerRetry.hidden = !retry;
+  viewerRetry.onclick = retry || null;
+  if (askPassword) {
     form.elements.password.value = "";
     form.elements.password.focus();
   }
 }
-function disposePreview() {
+function disposePreview(restoreFocus = true) {
   const s = opened;
   opened = null;
   if (!s) return;
@@ -82,7 +93,16 @@ function disposePreview() {
   sheetSearch.reset();
   sheetSearch.querySelector("output").textContent="";
   document.querySelector("#viewer-password").reset();
-  s.opener?.focus({ preventScroll: true });
+  viewerRetry.onclick = null;
+  if (restoreFocus) s.opener?.focus({ preventScroll: true });
+}
+function closeFilePreview(restoreFocus = true) {
+  if (reader.open) reader.close();
+  disposePreview(restoreFocus);
+}
+function currentFileLink(file) {
+  const fresh = c()?.messages.flatMap(messageFiles).find(item => item.id === file.id);
+  return fresh?.download || file.download;
 }
 function downloadFile(url, name) {
   const link = document.createElement("a");
@@ -95,35 +115,42 @@ function downloadBlob(blob, name) {
   downloadFile(url, name);
   setTimeout(() => URL.revokeObjectURL(url), 30000);
 }
-async function openDocument(file, opener) {
-  if (window.webkit?.messageHandlers?.bechatIdentity && file.id && /\.(pdf|docx)$/i.test(file.name)) {
+async function openFilePreview(file, opener) {
+  const media = playableType(file);
+  if (!media && window.webkit?.messageHandlers?.bechatIdentity && file.id && /\.(pdf|docx)$/i.test(file.name)) {
     window.webkit.messageHandlers.bechatIdentity.postMessage({type:"document",id:file.id,name:file.name});
     return;
   }
-  const kind = previewType(file);
+  const kind = media || previewType(file);
   if (!kind) return;
   const workbook = /^(xls[xmb]?|xlt[xm]?|ods|csv)$/.test(kind);
-  if (opened) disposePreview();
+  if (opened) disposePreview(false);
   const s = {
     file,
     opener,
+    media,
     page: 1,
     count: 0,
     zoom: 1,
     abort: new AbortController(),
   };
   opened = s;
-  scrollPane.setAttribute("aria-label", workbook ? "Листы таблицы" : "Страницы документа");
+  if (media) reader.dataset.media = media;
+  else delete reader.dataset.media;
+  reader.querySelector("footer").hidden = Boolean(media);
+  const mediaLabel = { audio: "Аудио", video: "Видео" }[media];
+  scrollPane.setAttribute("aria-label", mediaLabel || (workbook ? "Листы таблицы" : "Страницы документа"));
   document.querySelector("#viewer-title").textContent = file.name;
-  document.querySelector(".viewer-type").textContent = kind.toUpperCase();
+  document.querySelector(".viewer-type").textContent = (mediaLabel || kind).toUpperCase();
   pageInput.value = "";
   pageInput.disabled = true;
   document.querySelector("#viewer-total").textContent = "/ —";
   document.querySelector("#viewer-scale").textContent = "";
   reader.querySelectorAll("[data-view]").forEach((b) => (b.disabled = true));
-  readerNotice("Открываем документ…");
-  reader.showModal();
-  document.querySelector("#viewer-close").focus();
+  if (!media) readerNotice("Открываем документ…");
+  if (!reader.open) reader.showModal();
+  viewerClose.focus();
+  if (media) return loadMediaPreview(s);
   try {
     if(workbook) {
       const response=await fetch(scopedPath("/api/workbook/"+encodeURIComponent(file.id)),{
@@ -152,6 +179,60 @@ async function openDocument(file, opener) {
     }
   }
 }
+async function loadMediaPreview(s, useTicket = true) {
+  if (!currentPreview(s)) return;
+  const { media, file } = s;
+  paperTray.className = "viewer-media";
+  readerNotice(media === "video" ? "Загружаем видео…" : "Загружаем аудио…");
+  try {
+    const link = useTicket && currentFileLink(file);
+    let source, objectUrl;
+    if (link) {
+      const url = new URL(link, document.baseURI);
+      url.searchParams.set("inline", "1");
+      source = url.href;
+    } else {
+      const blob = await attachmentBlob(file, s.abort.signal);
+      if (!currentPreview(s)) return;
+      s.blob = blob;
+      source = objectUrl = URL.createObjectURL(blob);
+    }
+
+    const player = document.createElement(media);
+    player.controls = true;
+    player.preload = "metadata";
+    player.setAttribute("aria-label", file.name);
+    if (media === "video") player.playsInline = true;
+    s.cleanup = () => {
+      player.pause();
+      player.removeAttribute("src");
+      player.load();
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+    player.addEventListener("loadedmetadata", () => {
+      if (currentPreview(s)) notice.hidden = true;
+    }, { once: true });
+    player.addEventListener("error", () => {
+      if (!currentPreview(s)) return;
+      if (link) {
+        s.cleanup();
+        s.cleanup = null;
+        player.remove();
+        void loadMediaPreview(s, false);
+        return;
+      }
+      player.hidden = true;
+      readerNotice("Не удалось воспроизвести файл. Его можно скачать.");
+    }, { once: true });
+    paperTray.replaceChildren(player);
+    player.src = source;
+  } catch (error) {
+    if (currentPreview(s)) {
+      readerNotice(error.message || "Не удалось загрузить файл", { retry: () => loadMediaPreview(s) });
+    }
+  }
+}
+
 function openDocx(s, bytes) {
   const frame = document.createElement("iframe");
   frame.className = "viewer-docx";
@@ -205,7 +286,7 @@ async function openPdf(s, bytes) {
         reason === 2
           ? "Пароль не подошёл. Попробуйте ещё раз."
           : "Для просмотра PDF введите пароль.",
-        true,
+        { askPassword: true },
       );
     }
   };
@@ -505,13 +586,13 @@ sheetSearch.addEventListener("submit",event=>{
   event.preventDefault();
   guarded(()=>opened?.find?.(sheetSearch.elements.query.value.trim().toLocaleLowerCase("ru")));
 });
-reader.addEventListener("close", disposePreview);
-document.querySelector("#viewer-close").onclick = () => reader.close();
+reader.addEventListener("close", () => { if (!reader.open) disposePreview(); });
+viewerClose.onclick = () => closeFilePreview();
 document.querySelector("#viewer-download").onclick = () => guarded(async () => {
   const s = opened;
   if (!s) return;
-  const fresh = c()?.messages.flatMap(messageFiles).find(file => file.id === s.file.id);
-  const url = fresh?.download || s.file.download;
+  const url = currentFileLink(s.file);
+  if (s.media && s.blob) return downloadBlob(s.blob, s.file.name);
   if (url) return downloadFile(url, s.file.name);
   const blob = s.blob || await attachmentBlob(s.file, s.abort.signal);
   if (currentPreview(s)) downloadBlob(blob, s.file.name);
@@ -564,7 +645,7 @@ pageInput.onkeydown = (e) => {
   }
 };
 reader.addEventListener("keydown", (e) => {
-  if (e.key === "Escape" || e.key === "Tab") return;
+  if (reader.dataset.media || e.key === "Escape" || e.key === "Tab") return;
   if (e.target.matches("input, select")) return;
   const action = {
     ArrowRight: "next",

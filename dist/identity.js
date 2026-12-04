@@ -111,7 +111,7 @@ function clearIdentity() {
   formatDrafts.clear();
   attachment = null;
   reply = null;
-  document.querySelector("#file-preview")?.close();
+  closeFilePreview(false);
   BeChatPhotoViewer.close();
   render();
 }

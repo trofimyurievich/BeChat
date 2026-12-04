@@ -56,7 +56,7 @@ async function fixture(browser, touch, theme = "dark", signedIn = true, origin =
     const url = new URL(route.request().url());
     const routePath = url.pathname;
     if (url.origin !== origin) return route.abort();
-    if (["/test-workbook", "/api/files/test-workbook"].includes(routePath)) return route.continue();
+    if (["/test-workbook", "/api/files/test-workbook"].includes(routePath) || routePath.startsWith("/test-media/")) return route.continue();
     if (routePath === "/api/state") return route.fulfill({
       json: {
         selected: url.searchParams.get("active") || "0", revision: "ux-fixture",
@@ -65,6 +65,9 @@ async function fixture(browser, touch, theme = "dark", signedIn = true, origin =
       },
     });
     if (routePath === "/api/changes") return;
+    if (routePath.startsWith("/api/files/") && controls.attachmentResponse) {
+      return controls.attachmentResponse(route, url);
+    }
     if (routePath === "/api/workbook/test-workbook") return route.fulfill({
       path: path.join(__dirname, "fixtures/workbook-preview.pdf"),
       headers: {
@@ -80,7 +83,7 @@ async function fixture(browser, touch, theme = "dark", signedIn = true, origin =
     }
     if (routePath.endsWith("/media")) {
       if (controls.galleryFails) return route.fulfill({ status: 503, json: { error: "Не удалось загрузить вложения" } });
-      return route.fulfill({ json: { items: [], more: false } });
+      return route.fulfill({ json: { items: controls.galleryItems ?? [], more: false } });
     }
     if (routePath.startsWith("/api/")) return route.fulfill({ json: { items: [] } });
     const asset = path.join(dist, routePath.slice(1) || "index.html");
@@ -403,6 +406,152 @@ async function documentPreview(browser, touch) {
   }
 }
 
+function testAudio() {
+  const size = 16000, bytes = Buffer.alloc(44 + size);
+  bytes.write("RIFF");
+  bytes.writeUInt32LE(36 + size, 4);
+  bytes.write("WAVEfmt ", 8);
+  bytes.writeUInt32LE(16, 16);
+  bytes.writeUInt16LE(1, 20);
+  bytes.writeUInt16LE(1, 22);
+  bytes.writeUInt32LE(8000, 24);
+  bytes.writeUInt32LE(16000, 28);
+  bytes.writeUInt16LE(2, 32);
+  bytes.writeUInt16LE(16, 34);
+  bytes.write("data", 36);
+  bytes.writeUInt32LE(size, 40);
+  return bytes;
+}
+
+async function mediaPreview(browser, touch) {
+  let musicOnline = false, mediaRequests = 0;
+  const bytes = testAudio();
+  const server = createServer((request, response) => {
+    const url = new URL(request.url, "http://localhost");
+    if (url.pathname !== "/test-media/test-music" || !musicOnline || url.searchParams.get("inline") !== "1") {
+      return response.writeHead(503).end();
+    }
+    mediaRequests++;
+    const [, first, last] = (request.headers.range || "").match(/^bytes=(\d+)-(\d*)$/) || [];
+    const start = first ? Number(first) : 0;
+    const end = last ? Math.min(Number(last), bytes.length - 1) : bytes.length - 1;
+    response.writeHead(first ? 206 : 200, {
+      "Content-Type": "audio/wav",
+      "Content-Length": end - start + 1,
+      "Accept-Ranges": "bytes",
+      ...(first ? { "Content-Range": `bytes ${start}-${end}/${bytes.length}` } : {}),
+    }).end(bytes.subarray(start, end + 1));
+  });
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  const origin = "http://127.0.0.1:" + server.address().port;
+  const { page, errors, controls, chats } = await fixture(browser, touch, touch ? "ocean" : "dark", true, origin);
+  try {
+    if (touch) await page.setViewportSize({ width: 320, height: 568 });
+    const music = { id: "test-music", name: "Пробное аудио.wav", kind: "music", mime: "audio/wav" };
+    const video = { id: "test-video", name: "Пробное видео.mp4", kind: "video", mime: "video/mp4" };
+    const message = chats[0].messages.at(-1);
+    const broken = {
+      ...video, id: "test-broken-video", name: "Видео с недоступной ссылкой.mp4",
+      download: "/test-media/expired?download=fixture",
+    };
+    message.files = [music, video, broken];
+    controls.galleryItems = [{ ...music, message: message.id, at, download: "/test-media/test-music?download=fixture" }];
+    await loaded(page, origin);
+    if (touch) await page.locator('[data-chat="0"]').tap();
+    const card = page.locator('[data-file="test-music"]');
+    const musicPath = request => new URL(request.url()).pathname === "/api/files/test-music";
+    const pending = Promise.withResolvers();
+    controls.attachmentResponse = async (route, url) => {
+      if (url.pathname !== "/api/files/test-music") return route.abort();
+      await pending.promise;
+      await route.fulfill({ contentType: "audio/wav", body: bytes }).catch(() => {});
+    };
+    const requested = page.waitForRequest(musicPath);
+    await use(card, touch);
+    await requested;
+    const player = page.getByRole("dialog", { name: music.name });
+    await player.getByText("Загружаем аудио…", { exact: true }).waitFor();
+    assert.equal(await player.locator("footer").isVisible(), false);
+    if (touch) assert.ok((await player.boundingBox()).height < 568 / 2);
+    await shot(page, touch ? "audio-loading-320" : "audio-loading-desktop");
+    const cancelled = page.waitForEvent("requestfailed", musicPath);
+    await page.keyboard.press("Escape");
+    await player.waitFor({ state: "hidden" });
+    pending.resolve();
+    await cancelled;
+    if (touch) await use(act(page, "back"), true);
+    await use(page.locator('[data-chat="1"]'), touch);
+    await page.locator("#thread").getByText("Сообщение 1", { exact: true }).waitFor();
+    assert.equal(await player.isVisible(), false);
+    if (touch) await use(act(page, "back"), true);
+    await use(page.locator('[data-chat="0"]'), touch);
+    await use(act(page, "info"), touch);
+    await use(act(page, "media"), touch);
+    const gallery = page.getByRole("dialog", { name: "Файлы и медиа" });
+    const audio = gallery.getByRole("button", { name: "Аудио", exact: true });
+    await use(audio, touch);
+    let attempts = 0;
+    controls.attachmentResponse = async (route, url) => {
+      if (url.pathname === "/api/files/test-video") return route.fulfill({
+        path: path.join(__dirname, "fixtures/video-preview.mp4"),
+        contentType: "video/mp4",
+      });
+      attempts++;
+      return route.fulfill({ status: 503, json: { error: "Не удалось получить аудио" } });
+    };
+    const galleryCard = gallery.locator('[data-file="test-music"]');
+    await use(galleryCard, touch);
+    const retry = player.getByRole("button", { name: "Повторить загрузку" });
+    await player.getByText("Не удалось получить аудио", { exact: true }).waitFor();
+    assert.ok(await inside(retry));
+    await shot(page, touch ? "audio-retry-320" : "audio-retry-desktop");
+    musicOnline = true;
+    await use(retry, touch);
+    const track = player.locator("audio");
+    await track.waitFor();
+    await page.waitForFunction(() => document.querySelector("#file-preview audio")?.readyState >= 1);
+    assert.equal(await track.evaluate(el => el.duration), 1);
+    if (touch) assert.ok((await player.boundingBox()).height < 568 / 2);
+    assert.equal(attempts, 1);
+    assert.ok(mediaRequests > 0);
+    await shot(page, touch ? "audio-ready-320" : "audio-ready-desktop");
+    await page.keyboard.press("Escape");
+    await player.waitFor({ state: "hidden" });
+    await page.locator("#file-preview audio").waitFor({ state: "detached" });
+    assert.equal(await gallery.isVisible(), true);
+    assert.equal(await audio.getAttribute("aria-pressed"), "true");
+    await page.waitForFunction(() => document.activeElement?.dataset.file === "test-music" &&
+      document.activeElement.closest("#gallery-content") !== null);
+    await page.keyboard.press("Escape");
+    await gallery.waitFor({ state: "hidden" });
+    await use(act(page, "detailsclose"), touch);
+    await page.locator('[data-file="test-broken-video"]').waitFor({ state: "visible" });
+    await page.locator('video[aria-label="Видео с недоступной ссылкой.mp4"]').waitFor({ state: "hidden" });
+
+    const videoButton = page.locator('[data-file="test-video"]');
+    await use(videoButton, touch);
+    const videoDialog = page.getByRole("dialog", { name: video.name });
+    const videoPlayer = page.locator("#file-preview video[playsinline]");
+    await videoPlayer.waitFor({ state: "attached" });
+    await page.waitForFunction(allowError => {
+      const current = document.querySelector("#file-preview video");
+      return (current?.readyState >= 1 && current.videoWidth > 0) || (allowError && current?.error);
+    }, channel === "webkit");
+    if (await videoPlayer.evaluate(element => Boolean(element.error))) {
+      await videoDialog.getByText("Не удалось воспроизвести файл. Его можно скачать.").waitFor();
+      assert.equal(await videoDialog.getByRole("button", { name: "Скачать файл" }).isEnabled(), true);
+    }
+    await shot(page, touch ? "video-ready-320" : "video-ready-desktop");
+    await page.keyboard.press("Escape");
+    await videoDialog.waitFor({ state: "hidden" });
+    await videoPlayer.waitFor({ state: "detached" });
+    assert.deepEqual(errors, []);
+    console.log("media preview", touch ? "touch" : "mouse", "cancel, retry, gallery return and video fallback OK");
+  } finally {
+    try { await page.close(); } finally { await new Promise(resolve => server.close(resolve)); }
+  }
+}
+
 async function entry(browser) {
   const elapsed = [];
   for (let i = 0; i < (survey ? 7 : 2); i++) {
@@ -430,6 +579,8 @@ async function entry(browser) {
     console.log("browser", channel, browser.version());
     await entry(browser);
     if (!survey) {
+      await mediaPreview(browser, false);
+      await mediaPreview(browser, true);
       await documentPreview(browser, false);
       await documentPreview(browser, true);
       await recoveryAndFocus(browser);
