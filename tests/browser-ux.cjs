@@ -552,6 +552,29 @@ async function mediaPreview(browser, touch) {
   }
 }
 
+async function voiceKeyboard(browser) {
+  const { page, errors } = await fixture(browser, false);
+  try {
+    await loaded(page);
+    const mic = page.getByRole("button", { name: "Записать голосовое сообщение" });
+    await mic.press("Enter");
+    await page.getByText("Запись закреплена", { exact: true }).waitFor();
+    await page.clock.setFixedTime(new Date("2026-12-03T10:00:01Z"));
+    await page.locator(".voice-strip time").getByText("0:01", { exact: true }).waitFor();
+    await page.getByRole("button", { name: "Остановить и прослушать" }).press("Enter");
+    const preview = page.locator(".voice-strip audio");
+    await preview.waitFor();
+    await page.waitForFunction(() => document.activeElement?.matches(".voice-strip audio"));
+    const size = await preview.evaluate(async element => (await (await fetch(element.src)).blob()).size);
+    assert.ok(size > 0);
+    await page.getByRole("button", { name: "Отменить запись" }).press("Enter");
+    await page.locator(".voice-strip").waitFor({ state: "detached" });
+    assert.ok(await mic.evaluate(element => element === document.activeElement));
+    assert.deepEqual(errors, []);
+    console.log("Voice recording keyboard focus returns to preview and microphone");
+  } finally { await page.close(); }
+}
+
 async function entry(browser) {
   const elapsed = [];
   for (let i = 0; i < (survey ? 7 : 2); i++) {
@@ -574,7 +597,8 @@ async function entry(browser) {
 }
 
 (async () => {
-  const browser = channel === "webkit" ? await webkit.launch() : await chromium.launch({ channel });
+  const args = channel === "chrome" ? ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"] : [];
+  const browser = channel === "webkit" ? await webkit.launch() : await chromium.launch({ channel, args });
   try {
     console.log("browser", channel, browser.version());
     await entry(browser);
@@ -584,6 +608,7 @@ async function entry(browser) {
       await documentPreview(browser, false);
       await documentPreview(browser, true);
       await recoveryAndFocus(browser);
+      if (channel === "chrome") await voiceKeyboard(browser);
     }
     await viewports(browser, false);
     await viewports(browser, true);

@@ -4,13 +4,14 @@ const BeChatMedia = (() => {
   const elapsed=ms=>Math.floor(ms/60000)+":"+String(Math.floor(ms/1000)%60).padStart(2,"0");
   function closePicker() {panel?.remove();panel=null;pickerChat="";document.querySelector("#dialog")?.classList.remove("media-docked");}
   function stopTracks(r) {r.stream?.getTracks().forEach(t=>t.stop());clearInterval(r.timer);}
-  function discard() {
+  function discard(restoreFocus = false) {
     const r=rec;
     if(!r) return;
     rec=null;
     if(r.recorder && r.recorder.state!=="inactive") r.recorder.stop();
     stopTracks(r); r.bar.remove(); if(r.url) URL.revokeObjectURL(r.url);
     $("#composer")?.classList.remove("recording");
+    if (restoreFocus && r.opener.isConnected) r.opener.focus({ preventScroll: true });
   }
   function cancel() {discard();closePicker();}
   function allowed() {return !!c() && editable() && !note && c().channel!=="SMS";}
@@ -44,6 +45,8 @@ const BeChatMedia = (() => {
     } catch(e) {if(rec===r) renderBar(r);toast(e.message);}
   }
   function renderBar(r) {
+    const activeElement = document.activeElement;
+    const focusedAction = r.bar.contains(activeElement) ? activeElement.dataset.voiceAction : "";
     r.bar.replaceChildren();
     const time=document.createElement("time"), label=document.createElement("span");
     time.textContent=elapsed(r.started ? (r.ended||Date.now())-r.started : 0);
@@ -51,17 +54,23 @@ const BeChatMedia = (() => {
     label.textContent=r.message?"Голосовое":!r.started?"Разрешите доступ к микрофону":r.locked?"Запись закреплена":"← Отмена · ↑ Закрепить";
     if(r.message) {
       const audio=document.createElement("audio");
-      audio.controls=true; audio.src=r.url;audio.setAttribute("aria-label","Прослушать запись");
+      audio.controls=true; audio.src=r.url;audio.tabIndex=0;
+      audio.setAttribute("aria-label","Прослушать запись");
       label.replaceWith(audio);
     }
-    function button(title,iconName,action) {
+    function button(id,title,iconName,action) {
       const el=document.createElement("button");
       el.className="icon";el.type="button";el.title=title;el.setAttribute("aria-label",title);el.innerHTML=icon(iconName);
+      el.dataset.voiceAction = id;
       el.onclick=action;r.bar.append(el);
     }
-    button("Отменить запись","trash",discard);
-    if(r.locked && r.started && !r.ended) button("Остановить и прослушать","select",()=>finish(r,false));
-    if(r.message || (r.locked && r.started && !r.ended)) button("Отправить голосовое","send",()=>r.message?submitRecording(r):finish(r,true));
+    button("cancel","Отменить запись","trash",()=>discard(true));
+    if(r.locked && r.started && !r.ended) button("stop","Остановить и прослушать","select",()=>finish(r,false));
+    if(r.message || (r.locked && r.started && !r.ended)) button("send","Отправить голосовое","send",()=>r.message?submitRecording(r):finish(r,true));
+    if (focusedAction) {
+      const current = r.bar.querySelector('[data-voice-action="'+focusedAction+'"]');
+      (current || r.bar.querySelector("audio, button"))?.focus({ preventScroll: true });
+    }
   }
   function finish(r,sendNow) {
     if(r!==rec || !r.recorder || r.recorder.state!=="recording") return;
@@ -71,7 +80,7 @@ const BeChatMedia = (() => {
     if(rec || sending || sendingMedia || !allowed()) return;
     if(!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) {toast("Запись с микрофона недоступна в этом браузере");return;}
     closePicker();
-    const r=rec={chat:active,quote:reply,bar:document.createElement("div"),locked:!event,x:event?.clientX,y:event?.clientY,pointer:event?.pointerId};
+    const r=rec={chat:active,quote:reply,opener:button,bar:document.createElement("div"),locked:!event,x:event?.clientX,y:event?.clientY,pointer:event?.pointerId};
     r.bar.className="voice-strip";button.parentElement.append(r.bar);$("#composer").classList.add("recording");renderBar(r);
     if(event) button.setPointerCapture(event.pointerId);
     try {
@@ -178,7 +187,11 @@ const BeChatMedia = (() => {
     more.onclick=()=>list(true);select("gif");
   }
   document.addEventListener("pointerdown",e=>{if(panel&&!panel.contains(e.target)&&!e.target.closest('[data-act="emoji"]'))closePicker();});
-  document.addEventListener("keydown",e=>{if(e.key==="Escape"){if(rec)discard();if(panel)closePicker();}});
+  document.addEventListener("keydown", e => {
+    if (e.key !== "Escape") return;
+    if (rec) discard(rec.bar.contains(document.activeElement));
+    if (panel) closePicker();
+  });
   window.addEventListener("pagehide",cancel);
   document.addEventListener("visibilitychange",()=>{if(document.hidden && rec && !rec.ended)discard();});
   return {mount,sync,cancel,picker,preserve:(id,isNote)=>!isNote&&((rec && rec.chat===id)||(panel && pickerChat===id))};
