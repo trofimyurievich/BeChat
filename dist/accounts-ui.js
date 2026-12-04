@@ -68,6 +68,7 @@ function actionRow(name, label, detail, ico = "chat") {
 function settingsNav() {
   return modalBtn("settings", "back", "Назад");
 }
+let pollRefreshTimer;
 const settingsSections = [
   ["accounts", "user", "Аккаунты", "Личные мессенджеры"],
   ["themes", "image", "Оформление", "Оформление"],
@@ -134,6 +135,53 @@ async function loadSettingsAccounts(panel) {
     retry.onclick = () => loadSettingsAccounts(panel);
     if (restoreFocus) retry.focus();
   }
+}
+async function showMyPolls(panel) {
+  const current = () => panel.isConnected && activeModal === "settings" && $("#modal").open;
+  const date = new Intl.DateTimeFormat("ru-RU", { dateStyle: "short", timeStyle: "short" });
+  panel.innerHTML = '<div></div><div tabindex="-1"></div>';
+  const [status, results] = panel.children;
+  let loading = false;
+
+  async function update(showLoading = false) {
+    if (loading || !current()) return;
+    clearTimeout(pollRefreshTimer);
+    loading = true;
+    if (showLoading) {
+      const restoreFocus = status.contains(document.activeElement);
+      status.innerHTML = '<p class="minor" role="status" tabindex="-1">Загружаем результаты опросов…</p>';
+      if (restoreFocus) status.firstElementChild.focus();
+    }
+
+    try {
+      const { polls } = await api("my-polls");
+      if (!current()) return;
+      const restoreFocus = status.contains(document.activeElement);
+      results.innerHTML = polls.map(poll =>
+        `<article class="poll-result"><h3>${esc(poll.title)}</h3><small>Голосов: ${poll.total} · до ${esc(date.format(poll.until))}</small>` +
+        poll.items.map(item => {
+          const percent = poll.total ? Math.round(100 * item.count / poll.total) : 0;
+          const label = esc(item.label);
+          return `<div class="poll-option"><div><span>${label}</span><b>${item.count} · ${percent}%</b></div><progress aria-label="Доля голосов: ${label}" value="${percent}" max="100"></progress></div>`;
+        }).join("") + "</article>"
+      ).join("") || '<p class="formhint">Пока нет активных опросов. Чтобы создать опрос, нажмите скрепку в переписке и выберите «Опрос».</p>';
+      status.replaceChildren();
+      if (restoreFocus) results.focus();
+    } catch {
+      if (!current() || status.querySelector("button")) return;
+      const restoreFocus = status.contains(document.activeElement);
+      const stale = results.hasChildNodes() ? " Показаны последние полученные данные." : "";
+      status.innerHTML = `<p role="alert">Не удалось загрузить результаты опросов.${stale}</p><button class="secondary" type="button">Повторить загрузку</button>`;
+      const retry = status.querySelector("button");
+      retry.addEventListener("click", () => update(true));
+      if (restoreFocus) retry.focus();
+    } finally {
+      loading = false;
+      if (current()) pollRefreshTimer = setTimeout(update, 15000);
+    }
+  }
+
+  await update(true);
 }
 function openPersonalAccounts(){return showSettings("accounts");}
 let profileRequest = 0;

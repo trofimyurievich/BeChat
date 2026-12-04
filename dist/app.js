@@ -343,7 +343,7 @@ async function api(path, method = "GET", data, chat) {
   const res = await fetch(scopedPath("/api/" + path,chat), {
     method,
     ...(method==="POST" && path.endsWith("/messages") ? {signal:AbortSignal.timeout(120000)} :
-      path==="feedback" || path.startsWith("broadcasts") || path.startsWith("state?") || path==="deal-channels" || path==="deal-open"
+      path==="feedback" || path==="my-polls" || path.startsWith("broadcasts") || path.startsWith("state?") || path==="deal-channels" || path==="deal-open"
         ? {signal:AbortSignal.timeout(30000)} : {}),
     headers: {
       "Content-Type": "application/json",
@@ -2092,7 +2092,7 @@ mainDialog.addEventListener("click", event => {
 });
 mainDialog.addEventListener("close",()=>{
   backdropPress = false;
-  if(!$("#modal").open){activeModal="";++pairingVersion;clearTimeout(pairingTimer);}
+  if(!$("#modal").open){activeModal="";++pairingVersion;clearTimeout(pairingTimer);clearTimeout(pollRefreshTimer);}
 });
 $("#modal").addEventListener("cancel", (e) => {
   if (activeModal === "login") e.preventDefault();
@@ -2133,20 +2133,3 @@ window.addEventListener("message",event=>{
       event.data?.type!=="bechat:panel:settings" || !token || !profile.crmUserId) return;
   guarded(()=>handle("settings"));
 });
-
-let pollRefreshTimer;
-async function showMyPolls(panel){
-  async function update(){
-    try{
-      const {polls}=await api("my-polls");
-      if(!panel.isConnected || activeModal!=="settings")return;
-      const date=new Intl.DateTimeFormat("ru-RU",{dateStyle:"short",timeStyle:"short"});
-      panel.innerHTML=polls.map(p=>'<article class="poll-result"><h3>'+esc(p.title)+'</h3><small>Голосов: '+p.total+' · до '+esc(date.format(p.until))+'</small>'+
-        p.items.map(i=>{const percent=p.total?Math.round(100*i.count/p.total):0;
-          return '<div class="poll-option"><div><span>'+esc(i.label)+'</span><b>'+i.count+' · '+percent+'%</b></div><progress value="'+percent+'" max="100"></progress></div>';}).join("")+'</article>').join("") ||
-        '<p class="formhint">Пока нет активных опросов. Чтобы создать опрос, нажмите скрепку в переписке и выберите «Опрос».</p>';
-    }catch(e){if(panel.isConnected)panel.textContent=e.message;}
-    if(panel.isConnected && activeModal==="settings")pollRefreshTimer=setTimeout(update,15000);
-  }
-  await update();
-}

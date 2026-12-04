@@ -23,7 +23,7 @@ const text = ["Добрый день! Вы получили новую спец�
   "Принято.\nПожалуйста, пришлите документ итоговой версии.", "Проверка ссылки https://example.test/long"];
 
 const testOrigin = "https://bechat.test";
-async function fixture(browser, touch, theme = "dark", signedIn = true, origin = testOrigin) {
+async function fixture(browser, touch, theme = "dark", signedIn = true, origin = testOrigin, runTimers = false) {
   const page = await browser.newPage({
     viewport: { width: 1440, height: 900 },
     isMobile: touch,
@@ -34,7 +34,9 @@ async function fixture(browser, touch, theme = "dark", signedIn = true, origin =
     timezoneId: "Europe/Moscow",
   });
   page.setDefaultTimeout(4500);
-  await page.clock.setFixedTime(new Date("2026-12-03T10:00:00Z"));
+  const now = new Date("2026-12-03T10:00:00Z");
+  if (runTimers) await page.clock.install({ time: now });
+  else await page.clock.setFixedTime(now);
   const errors = [];
   page.on("pageerror", error => errors.push(error.message));
   const controls = { galleryFails: false, accountsFail: false, emptyAccounts: false };
@@ -75,6 +77,7 @@ async function fixture(browser, touch, theme = "dark", signedIn = true, origin =
         "X-Workbook-Sheets": Buffer.from(JSON.stringify(["Сводная таблица по клиентам и договорам", "Поступления"])).toString("base64url"),
       },
     });
+    if (routePath === "/api/my-polls" && controls.pollResponse) return controls.pollResponse(route);
     if (routePath === "/api/accounts") {
       if (controls.accountsResponse) return controls.accountsResponse(route);
       if (controls.accountsFail) return route.fulfill({ status: 503, json: { error: "Нет связи с сервисом" } });
@@ -575,6 +578,74 @@ async function voiceKeyboard(browser) {
   } finally { await page.close(); }
 }
 
+async function pollSettings(browser, touch) {
+  const { page, errors, controls } = await fixture(browser, touch, "dark", true, testOrigin, true);
+  let releaseFirst;
+  const firstResult = new Promise(resolve => { releaseFirst = resolve; });
+  let requests = 0;
+  controls.pollResponse = async route => {
+    if (++requests === 1) {
+      await firstResult;
+      return route.fulfill({ status: 503, json: { error: "Нет связи с сервисом" } });
+    }
+    if (requests === 3) {
+      return route.fulfill({ status: 503, json: { error: "Нет связи с сервисом" } });
+    }
+    return route.fulfill({ json: { polls: [{
+      title: "Тестовый опрос", until: Date.parse("2026-12-05T10:00:00Z"), total: 3,
+      items: [{ label: "Первый ответ", count: 2 }],
+    }] } });
+  };
+  try {
+    await page.setViewportSize(touch ? { width: 320, height: 568 } : { width: 1440, height: 900 });
+    await loaded(page);
+    await use(act(page, "settings"), touch);
+    if (touch) await page.getByRole("combobox", { name: "Раздел настроек" }).selectOption("polls");
+    else {
+      const polls = page.getByRole("button", { name: "Мои опросы" });
+      await polls.focus();
+      await polls.press("Enter");
+    }
+    const panel = page.locator("#settings-content");
+    await panel.getByRole("status").getByText("Загружаем результаты опросов…").waitFor();
+    await shot(page, `polls-loading-${touch ? "320" : "desktop"}`);
+    releaseFirst();
+    await panel.getByRole("alert").getByText("Не удалось загрузить результаты опросов.").waitFor();
+    const retry = panel.getByRole("button", { name: "Повторить загрузку" });
+    assert.ok(await inside(retry));
+    await shot(page, `polls-error-${touch ? "320" : "desktop"}`);
+    if (touch) await retry.tap();
+    else {
+      await retry.focus();
+      await retry.press("Enter");
+    }
+    await panel.getByText("Тестовый опрос", { exact: true }).waitFor();
+    const progress = panel.getByRole("progressbar", { name: "Доля голосов: Первый ответ" });
+    assert.equal(await progress.getAttribute("value"), "67");
+    assert.equal(await panel.getByRole("alert").count(), 0);
+    if (!touch) assert.ok(await panel.evaluate(el => el.contains(document.activeElement)));
+    assert.equal(requests, 2);
+    await shot(page, `polls-ready-${touch ? "320" : "desktop"}`);
+    await page.clock.fastForward(15000);
+    await panel.getByRole("alert").getByText("Показаны последние полученные данные.", { exact: false }).waitFor();
+    assert.equal(await progress.getAttribute("value"), "67");
+    await shot(page, `polls-stale-${touch ? "320" : "desktop"}`);
+    await page.clock.fastForward(15000);
+    await panel.getByRole("alert").waitFor({ state: "detached" });
+    assert.equal(requests, 4);
+    await use(page.locator('#modal [data-act="close"]'), touch);
+    await page.locator("#modal").waitFor({ state: "hidden" });
+    await page.clock.fastForward(30000);
+    await page.evaluate(() => fetch("/api/test-barrier"));
+    assert.equal(requests, 4);
+    assert.deepEqual(errors, []);
+    console.log("Poll settings loading, failure, manual retry, last known results, recovery and cleanup", touch ? "touch" : "keyboard", "OK");
+  } finally {
+    releaseFirst();
+    await page.close();
+  }
+}
+
 async function entry(browser) {
   const elapsed = [];
   for (let i = 0; i < (survey ? 7 : 2); i++) {
@@ -608,6 +679,8 @@ async function entry(browser) {
       await documentPreview(browser, false);
       await documentPreview(browser, true);
       await recoveryAndFocus(browser);
+      await pollSettings(browser, false);
+      await pollSettings(browser, true);
       if (channel === "chrome") await voiceKeyboard(browser);
     }
     await viewports(browser, false);
