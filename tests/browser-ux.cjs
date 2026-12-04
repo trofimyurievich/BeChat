@@ -218,6 +218,50 @@ async function messageActionsKeyboard(browser) {
   } finally { await page.close(); }
 }
 
+async function messageActionsTouch(browser) {
+  const { page, errors } = await fixture(browser, true);
+  try {
+    await page.setViewportSize({ width: 844, height: 390 });
+    await loaded(page);
+    if (await act(page, "back").isVisible()) await act(page, "back").tap();
+    await page.locator('#chatlist [data-chat="0"]').tap();
+    const bubble = page.locator("#thread .bubble").last();
+    await bubble.scrollIntoViewIfNeeded();
+    const bounds = await bubble.boundingBox();
+    const point = { x: Math.round(bounds.x + bounds.width / 2), y: Math.round(bounds.y + 14) };
+    const cdp = await page.context().newCDPSession(page);
+    const panel = page.getByRole("dialog", { name: "Действия с сообщением" });
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [point] });
+    try { await panel.waitFor(); }
+    finally { await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] }); }
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(resolve)));
+    assert.ok(await panel.isVisible(), "Releasing a long press must leave message actions open");
+    assert.equal(await page.locator("#composer .attached").count(), 0);
+    await panel.getByRole("button", { name: "Ответить", exact: true }).tap();
+    await panel.waitFor({ state: "hidden" });
+    await page.locator("#composer .attached").waitFor();
+    assert.deepEqual(errors, []);
+    console.log("Touch release leaves message actions open until the user taps an action");
+  } finally { await page.close(); }
+}
+
+async function readOnlyMessageActions(browser, observer) {
+  const { page, controls, chats, errors } = await fixture(browser, false);
+  try {
+    if (observer) controls.profile = { role: "Наблюдатель" };
+    else chats[0].readOnly = true;
+    await loaded(page);
+    await page.locator("#thread .bubble").first().press("Enter");
+    const panel = page.getByRole("dialog", { name: "Действия с сообщением" });
+    assert.ok(await panel.isVisible());
+    assert.equal(await panel.getByRole("button", { name: "Ещё реакции" }).count(), 0);
+    assert.ok(await panel.getByRole("button", { name: "Копировать текст" }).isEnabled());
+    assert.ok(await panel.getByRole("button", { name: "Выделить", exact: true }).isEnabled());
+    assert.deepEqual(errors, []);
+    console.log("Read-only message actions retain copying and selection", observer ? "observer" : "read-only thread");
+  } finally { await page.close(); }
+}
+
 async function viewports(browser, touch) {
   const { page, errors } = await fixture(browser, touch);
   try {
@@ -1045,6 +1089,9 @@ async function entry(browser) {
     await entry(browser);
     if (!survey) {
       await messageActionsKeyboard(browser);
+      if (channel === "chrome") await messageActionsTouch(browser);
+      await readOnlyMessageActions(browser, true);
+      await readOnlyMessageActions(browser, false);
       await deliveryReceipts(browser, false);
       await deliveryReceipts(browser, true);
       await stableChatSelection(browser, false);

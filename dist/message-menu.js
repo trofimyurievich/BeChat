@@ -27,7 +27,8 @@ window.beChatMessageMenu = (() => {
     expanded = false,
     selectedChat = "",
     touchTimer = null,
-    touchPoint = null;
+    touchPoint = null,
+    ignoreTouchClick = false;
   const selected = new Set();
   const message = (mid) => c()?.messages.find((m) => m.id === mid);
   const bubble = (mid) =>
@@ -70,31 +71,34 @@ window.beChatMessageMenu = (() => {
       return;
     }
     const pinned = c().pinMessage === m.id;
+    const writable = editable();
     const actions = [
-      ["reply", "reply", "Ответить", editable() && m.side !== "note"],
-      ["edit", "edit", "Изменить", editable()],
+      ["reply", "reply", "Ответить", writable && m.side !== "note"],
+      ["edit", "edit", "Изменить", writable],
       [
         "pin",
         "pin",
         pinned ? "Открепить" : "Закрепить",
-        editable() && m.side !== "note",
+        writable && m.side !== "note",
       ],
       ["copy", "copy", "Копировать текст", !!m.text],
-      ["forward", "forward", "Переслать", editable() && m.side !== "note"],
-      ["delete", "trash", "Удалить", editable()],
+      ["forward", "forward", "Переслать", writable && m.side !== "note"],
+      ["delete", "trash", "Удалить", writable],
       ["select", "select", "Выделить", true],
     ];
     const reaction = (e) =>
-      `<button type="button" data-reaction="${e}" aria-label="Реакция ${e}" aria-pressed="${m.reaction === e}" ${editable() ? "" : "disabled"}>${e === "❤️‍🔥" ? '<span class="burning-heart" aria-hidden="true">🔥</span>' : e}</button>`;
+      `<button type="button" data-reaction="${e}" aria-label="Реакция ${e}" aria-pressed="${m.reaction === e}">${e === "❤️‍🔥" ? '<span class="burning-heart" aria-hidden="true">🔥</span>' : e}</button>`;
     const when = dayKey(m.at) === dayKey(Date.now()) ? "сегодня" : date(m.at);
-    host.innerHTML = `<div class="reaction-tray" role="group" aria-label="Реакции BeChat">${quick.map(reaction).join("")}<button type="button" class="more-reactions" data-menu="expand" aria-label="Ещё реакции" aria-expanded="${expanded}">${icon("down")}</button>${expanded ? `<div class="reaction-extra">${extra.map(reaction).join("")}</div>` : ""}</div>
+    const reactions = writable ? `<div class="reaction-tray" role="group" aria-label="Реакции BeChat">${quick.map(reaction).join("")}<button type="button" class="more-reactions" data-menu="expand" aria-label="Ещё реакции" aria-expanded="${expanded}">${icon("down")}</button>${expanded ? `<div class="reaction-extra">${extra.map(reaction).join("")}</div>` : ""}</div>` : "";
+    host.innerHTML = `${reactions}
   <div class="message-menu-sheet">${actions.map(([a, i, t, ok]) => `<button type="button" data-menu="${a}" ${ok ? "" : "disabled"}>${icon(i)}<span>${t}</span></button>`).join("")}<div class="message-menu-time">${(m.side === "out" && deliveryIcon(m.status)) || icon("clock")}<time datetime="${esc(m.at)}">${when} в ${time(m.at)}</time></div></div>`;
     position();
   }
-  function show(el, x, y) {
+  function show(el, x, y, fromTouch = false) {
     const mid = el.closest("[data-mid]")?.dataset.mid;
     if (!message(mid)) return;
     close();
+    if (fromTouch) ignoreTouchClick = true;
     origin = el;
     target = mid;
     host.dataset.chat = active;
@@ -309,7 +313,7 @@ window.beChatMessageMenu = (() => {
     if (el) {
       e.preventDefault();
       clearTimeout(touchTimer);
-      show(el, e.clientX, e.clientY);
+      show(el, e.clientX, e.clientY, e.pointerType === "touch" || touchPoint !== null);
     }
   });
   thread.addEventListener("keydown", (e) => {
@@ -333,7 +337,7 @@ window.beChatMessageMenu = (() => {
     const el = e.target.closest(".bubble");
     if (!el) return;
     touchPoint = { x: e.clientX, y: e.clientY };
-    touchTimer = setTimeout(() => show(el, e.clientX, e.clientY), 520);
+    touchTimer = setTimeout(() => show(el, e.clientX, e.clientY, true), 520);
   });
   thread.addEventListener("pointermove", (e) => {
     if (
@@ -363,8 +367,16 @@ window.beChatMessageMenu = (() => {
     true,
   );
   document.addEventListener("pointerdown", (e) => {
+    ignoreTouchClick = false;
     if (!host.hidden && !host.contains(e.target)) close();
-  });
+  }, true);
+  // The press that opens the menu can release over one of its new buttons.
+  document.addEventListener("click", (e) => {
+    if (!ignoreTouchClick || (e.detail === 0 && e.pointerType !== "touch")) return;
+    ignoreTouchClick = false;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+  }, true);
   document.addEventListener("keydown", (e) => {
     if (host.hidden) {
       if (selected.size && e.key === "Escape" && !$("#modal").open) {
