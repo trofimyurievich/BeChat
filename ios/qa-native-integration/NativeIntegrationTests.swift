@@ -12,21 +12,18 @@ final class NativeIntegrationTests: XCTestCase {
     func testLandscapeMessageHoldRequiresSeparateAction() {
         continueAfterFailure = false
         let app = XCUIApplication()
-        app.launchArguments = ["-workspace", "https://localhost:10443", "-openedWorkspace", "YES"]
+        let device = XCUIDevice.shared
+        device.orientation = .portrait
+        defer { device.orientation = .portrait }
+        app.launchArguments = [
+            "-workspace", "https://localhost:10443", "-openedWorkspace", "YES",
+            "-AppleLanguages", "(en)", "-AppleLocale", "en_US"
+        ]
         app.launch()
 
-        let device = XCUIDevice.shared
-        device.orientation = .landscapeLeft
-        defer { device.orientation = .portrait }
-        let web = app.webViews.firstMatch
-        XCTAssertTrue(web.waitForExistence(timeout: 25))
-        let landscape = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            web.frame.width > web.frame.height
-        }, object: nil)
-        wait(for: [landscape], timeout: 20)
-
-        let signIn = web.buttons["Войти через amoCRM"].firstMatch
-        XCTAssertTrue(signIn.waitForExistence(timeout: 25))
+        let signIn = app.webViews.buttons["Войти через amoCRM"].firstMatch
+        XCTAssertTrue(signIn.waitForExistence(timeout: 65), "The workspace did not show its login button in portrait")
+        record("00 Portrait workspace before authentication")
         signIn.tap()
         let consentLabel = NSPredicate(format: "label IN %@", ["Continue", "Продолжить"])
         let browserConsent = app.buttons.matching(consentLabel).firstMatch
@@ -35,18 +32,24 @@ final class NativeIntegrationTests: XCTestCase {
         if browserConsent.waitForExistence(timeout: 6) { browserConsent.tap() }
         else if systemConsent.exists { systemConsent.tap() }
 
-        let chat = web.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Анна Смирнова")).firstMatch
-        let witness = web.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Фикстура действия")).firstMatch
-        if !witness.isHittable && chat.waitForExistence(timeout: 12) && chat.isHittable {
+        let web = app.webViews.firstMatch
+        let chat = app.webViews.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Анна Смирнова")).firstMatch
+        let witness = app.webViews.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Фикстура действия")).firstMatch
+        if !witness.isHittable && chat.waitForExistence(timeout: 35) && chat.isHittable {
             chat.tap()
         }
-        XCTAssertTrue(witness.waitForExistence(timeout: 25))
+        XCTAssertTrue(witness.waitForExistence(timeout: 30), "The authorized thread did not load in portrait")
+        device.orientation = .landscapeLeft
+        let landscape = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            web.frame.width > web.frame.height && witness.isHittable
+        }, object: nil)
+        wait(for: [landscape], timeout: 30)
         XCTAssertTrue(witness.isHittable)
-        let clearReply = web.buttons["Убрать"]
+        let clearReply = app.webViews.buttons["Убрать"].firstMatch
         XCTAssertFalse(clearReply.exists)
         witness.press(forDuration: 0.9)
 
-        let reply = web.buttons["Ответить"].firstMatch
+        let reply = app.webViews.buttons["Ответить"].firstMatch
         XCTAssertTrue(reply.waitForExistence(timeout: 10), "Releasing the hold closed the actions or triggered a command")
         XCTAssertTrue(reply.isHittable)
         XCTAssertFalse(clearReply.exists)

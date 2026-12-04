@@ -39,6 +39,8 @@ class Fixture(BaseHTTPRequestHandler):
 
     def do_GET(self):
         target = urlsplit(self.path)
+        if target.path in ("/", "/config.js", "/app.js", "/auth/start", "/api/state"):
+            print(f"Workspace request: {target.path}", flush=True)
         if target.path == "/config.js":
             self.reply(b'window.BECHAT_CONFIG = {crmOrigin: "https://bechat-fixture.invalid", accountId: "501"};', "text/javascript")
             return
