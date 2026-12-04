@@ -30,7 +30,10 @@ jobs:
           test -r "$ANDROID_HOME/platforms/android-36/android.jar"
           mkdir -p "$RUNNER_TEMP/bechat-android"
           cd "$RUNNER_TEMP/bechat-android"
-          curl -fsSLo core.jar https://repo.maven.apache.org/maven2/com/google/zxing/core/3.5.4/core-3.5.4.jar
+          artifact=com/google/zxing/core/3.5.4/core-3.5.4.jar
+          curl --retry 2 --max-time 20 -fsSLo core.jar "https://repo.maven.apache.org/maven2/$artifact" ||
+            curl --retry 2 --max-time 20 -fsSLo core.jar "https://maven-central.storage-download.googleapis.com/maven2/$artifact"
+          echo '71de5d89341b5fcf5dd89da7f44e84d825d0e084cdf3ec77c9abe26b0f0ceb13  core.jar' | sha256sum --check
           export BECHAT_APK_PASSWORD="$(openssl rand -hex 24)"
           keytool -genkeypair -keystore qa.p12 -alias qa -storepass:env BECHAT_APK_PASSWORD -keyalg RSA -validity 2 -dname 'CN=BeChat CI'
           node "$GITHUB_WORKSPACE/scripts/android-release.mjs" core.jar qa.p12 qa BeChat-QA.apk https://bechat.invalid
