@@ -65,15 +65,28 @@ def tap(value, attribute="text", scroll=False):
     adb("shell", "input", "touchscreen", "tap", str((left + right) // 2), str((top + bottom) // 2))
 
 
+def keyboard_visible():
+    state = adb("shell", "dumpsys", "input_method")
+    shown = re.search(r"(?m)^\s*mInputShown=(true|false)\s*$", state)
+    if not shown:
+        raise AssertionError("Android did not report keyboard visibility")
+    return shown[1] == "true"
+
+
 def enter(text, labels):
     remaining = text
     for attempt in range(5):
         for start in range(0, len(remaining), 8):
             adb("shell", "input", "text", remaining[start:start + 8])
-        adb("shell", "input", "keyevent", "KEYCODE_BACK")
         field = wait_node(labels, None)
         value = field.get("text", "")
         if value == text:
+            shown = keyboard_visible()
+            if shown:
+                adb("shell", "input", "keyevent", "KEYCODE_BACK")
+                if wait_node(labels, None).get("text") != text:
+                    raise AssertionError("Closing the Android keyboard changed the field value")
+            print(f"Android text entry retained its value (soft keyboard visible: {shown})")
             return
         if value in labels:
             value = ""
