@@ -10,7 +10,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 'a874bfe8c41a4c9095e902e0cb3374f44047b43f'
+          ref: 'b5df412c35e947b7f4ebdba4b394298b39f1e726'
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -42,7 +42,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 'a874bfe8c41a4c9095e902e0cb3374f44047b43f'
+          ref: 'b5df412c35e947b7f4ebdba4b394298b39f1e726'
       - run: python3 scripts/release.py
       - name: Run and restore the packaged Compose stack
         run: |
