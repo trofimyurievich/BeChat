@@ -68,12 +68,15 @@ function disposePreview() {
   document.querySelector("#viewer-password").reset();
   s.opener?.focus({ preventScroll: true });
 }
+function downloadFile(url, name) {
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = name;
+  link.click();
+}
 function downloadBlob(blob, name) {
-  const url = URL.createObjectURL(blob),
-    a = document.createElement("a");
-  a.href = url;
-  a.download = name;
-  a.click();
+  const url = URL.createObjectURL(blob);
+  downloadFile(url, name);
   setTimeout(() => URL.revokeObjectURL(url), 30000);
 }
 async function openDocument(file, opener) {
@@ -93,8 +96,6 @@ async function openDocument(file, opener) {
     abort: new AbortController(),
   };
   opened = s;
-  const download=document.querySelector("#viewer-download"); download.download=file.name;
-  if(file.download) download.href=file.download; else download.removeAttribute("href");
   document.querySelector("#viewer-title").textContent = file.name;
   document.querySelector(".viewer-type").textContent = kind.toUpperCase();
   pageInput.value = "";
@@ -383,22 +384,38 @@ async function openWorkbook(s,doc,pdfjs) {
   }
   const count=doc.numPages, result=sheetSearch.querySelector("output");
   let serial=0,task=null,mode="fit",page,view,zoom=1,match=0,found=[],lastQuery="",index;
+  let requestedPage = 1, usableWidth = 0;
+  const resize = new ResizeObserver(() => {
+    if (mode === "fit" && Math.abs(usableWidth - scrollPane.clientWidth) > 1) {
+      void draw(requestedPage, true);
+    }
+  });
   const dispose=s.cleanup;
-  s.cleanup=()=>{task?.cancel();dispose();};
-  async function draw(n, keepSearch=false) {
-    const generation=++serial;
+  s.cleanup = () => {
+    resize.disconnect();
     task?.cancel();
-    task=null;
+    dispose();
+  };
+  async function draw(n, keepSearch = false) {
+    requestedPage = n;
+    const generation = ++serial;
+    task?.cancel();
+    task = null;
+    if (!keepSearch) {
+      index = null;
+      found = [];
+      match = 0;
+      lastQuery = "";
+      highlight.hidden = true;
+      result.textContent = "";
+    }
     try {
       const current=await doc.getPage(n);
       if(!currentPreview(s) || generation!==serial)return;
       page=current;
-      if(!keepSearch) {
-        index=null;found=[];match=0;lastQuery="";
-        highlight.hidden=true;result.textContent="";
-      }
       const base=page.getViewport({scale:96/72});
-      zoom=mode==="fit"?Math.min(1.35,Math.max(.14,(scrollPane.clientWidth-24)/base.width)):mode;
+      usableWidth = scrollPane.clientWidth;
+      zoom=mode==="fit"?Math.min(1.35,Math.max(.14,(usableWidth-24)/base.width)):mode;
       view=page.getViewport({scale:zoom*96/72});
       const density=Math.min(devicePixelRatio||1,2,8192/Math.max(view.width,view.height),
         Math.sqrt(8500000/(view.width*view.height)));
@@ -426,9 +443,12 @@ async function openWorkbook(s,doc,pdfjs) {
     result.textContent=(match+1)+" из "+found.length;
   }
   s.goto=n=>draw(n);
-  s.setZoom=value=>{mode=value;void draw(s.page,true);};
+  s.setZoom = value => {
+    mode = value;
+    void draw(requestedPage, true);
+  };
   s.find=async function(query){
-    if(!page)return;
+    if (page?.pageNumber !== requestedPage) return;
     const generation=serial;
     if(query===lastQuery && found.length) {
       match=(match+1)%found.length;
@@ -444,6 +464,7 @@ async function openWorkbook(s,doc,pdfjs) {
     else {highlight.hidden=true;result.textContent=query?"Совпадений нет":"";}
   };
   await draw(1);
+  if (currentPreview(s)) resize.observe(scrollPane);
 }
 sheetPicker.addEventListener("change",()=>opened?.goto?.(Number(sheetPicker.value)));
 sheetSearch.addEventListener("submit",event=>{
@@ -452,20 +473,15 @@ sheetSearch.addEventListener("submit",event=>{
 });
 reader.addEventListener("close", disposePreview);
 document.querySelector("#viewer-close").onclick = () => reader.close();
-document.querySelector("#viewer-download").onclick = (e) => {
-  const id=opened?.file?.id;
-  const fresh=id && c()?.messages.flatMap(m=>m.files || (m.file?[m.file]:[])).find(f=>f.id===id);
-  if(fresh?.download) {e.currentTarget.href=fresh.download;return;}
-  if(e.currentTarget.hasAttribute("href")) return;
-  e.preventDefault();
-  guarded(async () => {
-    const s = opened;
-    if (s) {
-      const blob = s.blob || (await attachmentBlob(s.file, s.abort.signal));
-      if (currentPreview(s)) downloadBlob(blob, s.file.name);
-    }
-  });
-};
+document.querySelector("#viewer-download").onclick = () => guarded(async () => {
+  const s = opened;
+  if (!s) return;
+  const fresh = c()?.messages.flatMap(messageFiles).find(file => file.id === s.file.id);
+  const url = fresh?.download || s.file.download;
+  if (url) return downloadFile(url, s.file.name);
+  const blob = s.blob || await attachmentBlob(s.file, s.abort.signal);
+  if (currentPreview(s)) downloadBlob(blob, s.file.name);
+});
 document.querySelector("#viewer-password").onsubmit = (e) => {
   e.preventDefault();
   if (opened?.unlock) {
@@ -515,7 +531,7 @@ pageInput.onkeydown = (e) => {
 };
 reader.addEventListener("keydown", (e) => {
   if (e.key === "Escape" || e.key === "Tab") return;
-  if (e.target.tagName === "INPUT") return;
+  if (e.target.matches("input, select")) return;
   const action = {
     ArrowRight: "next",
     ArrowLeft: "prev",

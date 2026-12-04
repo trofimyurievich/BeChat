@@ -43,15 +43,56 @@
 }
 #viewer-download {
   display: flex;
+  flex: none;
+  justify-content: center;
+  min-width: var(--control-size);
+  min-height: var(--control-size);
   gap: 6px;
   align-items: center;
   color: var(--accent);
-  border-radius: 6px;
-  padding: 6px;
+  border-radius: var(--radius-control);
+  padding: 6px 9px;
+}
+#viewer-download:hover {
+  background: var(--shade);
 }
 #viewer-download svg {
   width: 17px;
   height: 17px;
+}
+#workbook-controls {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  align-items: start;
+  gap: 8px 12px;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--line);
+}
+#workbook-controls select,
+#workbook-controls input {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  min-height: var(--control-size);
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  background: var(--surface);
+  color: var(--ink);
+}
+#workbook-search {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 8em);
+  align-items: center;
+  column-gap: 8px;
+}
+#workbook-search button {
+  min-height: var(--control-size);
+}
+#workbook-search output {
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.25;
 }
 .viewer-body {
   flex: 1;
@@ -129,12 +170,21 @@
 }
 #file-preview footer {
   display: flex;
+  flex-wrap: wrap;
   justify-content: center;
   align-items: center;
-  gap: 6px;
+  gap: 4px 12px;
   min-height: 52px;
   padding: 6px 10px;
   border-top: 1px solid var(--line);
+}
+.viewer-pagination,
+.viewer-zoom {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  white-space: nowrap;
 }
 #file-preview footer .icon[disabled] {
   opacity: 0.4;
@@ -156,17 +206,15 @@
 #viewer-page::-webkit-inner-spin-button {
   appearance: none;
 }
-.viewer-division {
-  height: 21px;
-  width: 1px;
-  background: var(--line);
-  margin: 0 7px;
-}
 #viewer-fit {
+  min-height: var(--control-size);
   color: var(--accent);
   padding: 5px 8px;
-  border-radius: 6px;
+  border-radius: var(--radius-control);
   font-size: 13px;
+}
+#viewer-fit:hover:enabled {
+  background: var(--shade);
 }
 #viewer-total,
 #viewer-scale {
@@ -192,26 +240,42 @@
     transform: none;
   }
 }
-@media (max-width: 640px) {
+@media (max-width: 640px), (max-height: 480px) and (pointer: coarse) {
   #file-preview {
-    width: 100vw;
+    width: 100%;
     height: 100dvh;
+    box-sizing: border-box;
     border: 0;
     border-radius: 0;
   }
   #file-preview > header {
-    padding: 10px 12px;
+    padding: max(10px, env(safe-area-inset-top))
+      max(12px, env(safe-area-inset-right)) 10px max(12px, env(safe-area-inset-left));
     gap: 8px;
+  }
+  #workbook-controls {
+    padding-inline: max(12px, env(safe-area-inset-left)) max(12px, env(safe-area-inset-right));
   }
   #viewer-download span {
     display: none;
   }
   #file-preview footer {
-    gap: 2px;
-    padding-bottom: max(7px, env(safe-area-inset-bottom));
+    padding: 6px max(10px, env(safe-area-inset-right))
+      max(7px, env(safe-area-inset-bottom)) max(10px, env(safe-area-inset-left));
   }
-  .viewer-division {
-    margin: 0 3px;
+}
+@media (max-width: 640px) {
+  #workbook-controls {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  #workbook-search {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  #workbook-search output {
+    grid-column: 1 / -1;
+  }
+  #workbook-search output:not(:empty) {
+    margin-top: 4px;
   }
 }
 @media (prefers-reduced-motion: reduce) {

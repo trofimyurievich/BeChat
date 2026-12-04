@@ -2,6 +2,7 @@
 
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
+const { createServer } = require("node:http");
 const path = require("node:path");
 const { chromium, webkit } = require("playwright");
 
@@ -21,7 +22,8 @@ const longMessage = "Комплект № 28. Мы приняли обновлё
 const text = ["Добрый день! Вы получили новую спецификацию?", longMessage, "Да", "👍", "Ж".repeat(220),
   "Принято.\nПожалуйста, пришлите документ итоговой версии.", "Проверка ссылки https://example.test/long"];
 
-async function fixture(browser, touch, theme = "dark", signedIn = true) {
+const testOrigin = "https://bechat.test";
+async function fixture(browser, touch, theme = "dark", signedIn = true, origin = testOrigin) {
   const page = await browser.newPage({
     viewport: { width: 1440, height: 900 },
     isMobile: touch,
@@ -53,7 +55,8 @@ async function fixture(browser, touch, theme = "dark", signedIn = true) {
   await page.route("**/*", route => {
     const url = new URL(route.request().url());
     const routePath = url.pathname;
-    if (url.host !== "bechat.test") return route.abort();
+    if (url.origin !== origin) return route.abort();
+    if (routePath === "/test-workbook") return route.continue();
     if (routePath === "/api/state") return route.fulfill({
       json: {
         selected: url.searchParams.get("active") || "0", revision: "ux-fixture",
@@ -62,6 +65,16 @@ async function fixture(browser, touch, theme = "dark", signedIn = true) {
       },
     });
     if (routePath === "/api/changes") return;
+    if (routePath === "/api/workbook/test-workbook") return route.fulfill({
+      path: path.join(__dirname, "fixtures/workbook-preview.pdf"),
+      headers: {
+        "Content-Type": "application/pdf",
+        "X-Workbook-Sheets": Buffer.from(JSON.stringify(["Сводная таблица по клиентам и договорам", "Поступления"])).toString("base64url"),
+      },
+    });
+    if (routePath === "/api/files/test-workbook") return route.fulfill({
+      path: path.join(__dirname, "fixtures/workbook-qa.xlsx"),
+    });
     if (routePath === "/api/accounts") {
       if (controls.accountsResponse) return controls.accountsResponse(route);
       if (controls.accountsFail) return route.fulfill({ status: 503, json: { error: "Нет связи с сервисом" } });
@@ -77,7 +90,7 @@ async function fixture(browser, touch, theme = "dark", signedIn = true) {
     if (fs.existsSync(asset)) return route.fulfill({ path: asset });
     return route.fulfill({ status: 404, body: "" });
   });
-  return { page, errors, controls };
+  return { page, errors, controls, chats };
 }
 
 async function shot(page, name) {
@@ -86,8 +99,8 @@ async function shot(page, name) {
   await page.screenshot({ path: path.join(shots, name + ".png"), animations: "disabled" });
 }
 
-async function loaded(page) {
-  await page.goto("https://bechat.test/");
+async function loaded(page, origin = testOrigin) {
+  await page.goto(origin + "/");
   await page.locator("#bechat-loading").waitFor({ state: "detached" });
   await page.locator(".chatrow").first().waitFor();
 }
@@ -257,6 +270,127 @@ async function recoveryAndFocus(browser) {
   } finally { await page.close(); }
 }
 
+async function documentPreview(browser, touch) {
+  const file = { id: "test-workbook", name: "Поступления за декабрь и сверка по договорам.xlsx" };
+  const original = fs.readFileSync(path.join(__dirname, "fixtures/workbook-qa.xlsx"));
+  const server = createServer((request, response) => {
+    if (request.url !== "/test-workbook") return response.writeHead(404).end();
+    response.writeHead(200, {
+      "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      "Content-Disposition": "attachment; filename*=UTF-8''" + encodeURIComponent(file.name),
+    }).end(original);
+  });
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  const origin = "http://127.0.0.1:" + server.address().port;
+  const { page, errors, chats } = await fixture(browser, touch, touch ? "ocean" : "dark", true, origin);
+  try {
+    if (touch) await page.setViewportSize({ width: 320, height: 568 });
+    chats[0].messages.at(-1).files = [file];
+    await loaded(page, origin);
+    if (touch) await page.locator(".chatrow").first().tap();
+    const attachment = page.locator('[data-file="test-workbook"]');
+    await use(attachment, touch);
+    const header = page.locator("#file-preview header");
+    const viewer = page.getByRole("dialog", { name: /Поступления за декабрь/ });
+    const picker = viewer.getByRole("combobox", { name: "Лист книги" });
+    const query = viewer.getByRole("searchbox", { name: "Поиск по листу" });
+    const search = viewer.getByRole("button", { name: "Найти" });
+    const result = viewer.locator("output");
+    const canvas = viewer.locator(".workbook-page canvas");
+    await canvas.waitFor();
+    await page.waitForFunction(() => document.querySelector("#viewer-total").textContent === "/ 2");
+    await query.fill("Invoice");
+    await use(search, touch);
+    await result.getByText("1 из 2").waitFor();
+    await shot(page, touch ? "workbook-search-320x568" : "workbook-search-1440x900");
+    if (touch) {
+      const room = await query.evaluate(input => {
+        const styles = getComputedStyle(input);
+        const context = document.createElement("canvas").getContext("2d");
+        context.font = styles.font;
+        const available = input.clientWidth - parseFloat(styles.paddingLeft) - parseFloat(styles.paddingRight);
+        return { available, needed: Math.ceil(context.measureText(input.placeholder).width) };
+      });
+      console.log("Workbook search width", room);
+      assert.ok(room.available >= room.needed, "The search prompt is clipped at 320 CSS pixels");
+      for (const control of [picker, query, search, viewer.getByRole("button", { name: "По ширине" })]) {
+        assert.ok(await inside(control));
+      }
+      await use(search, touch);
+      await result.getByText("2 из 2").waitFor();
+      await picker.selectOption("2");
+      await page.waitForFunction(() => document.querySelector("#viewer-page").value === "2");
+      await query.fill("Invoice");
+      await use(search, touch);
+      await result.getByText("Совпадений нет").waitFor();
+      await query.fill("Receipt");
+      await use(search, touch);
+      await result.getByText("1 из 1").waitFor();
+      const portraitZoom = await viewer.locator("#viewer-scale").textContent();
+      await page.setViewportSize({ width: 844, height: 390 });
+      await page.waitForFunction(
+        zoom => parseInt(document.querySelector("#viewer-scale").textContent) > parseInt(zoom),
+        portraitZoom,
+      );
+      await result.getByText("1 из 1").waitFor();
+      assert.equal(await picker.inputValue(), "2");
+      console.log("Workbook fit after rotation:", portraitZoom, "to", await viewer.locator("#viewer-scale").textContent());
+      const cdp = channel === "webkit" ? null : await page.context().newCDPSession(page);
+      if (cdp) {
+        await cdp.send("Emulation.setSafeAreaInsetsOverride", { insets: { left: 44, right: 44, bottom: 21, top: 8 } });
+        const close = header.getByRole("button", { name: "Закрыть предпросмотр" });
+        const rect = await close.boundingBox();
+        assert.ok(rect.x + rect.width <= 844 - 44 && rect.y >= 8);
+        const fit = await viewer.getByRole("button", { name: "По ширине" }).boundingBox();
+        assert.ok(fit.y + fit.height <= 390 - 21);
+      }
+      await shot(page, "workbook-landscape-844x390");
+      await use(header.getByRole("button", { name: "Закрыть предпросмотр" }), touch);
+    } else {
+      await viewer.evaluate(dialog => {
+        dialog.addEventListener("keydown", event => {
+          dialog.dataset.viewerKeyConsumed = String(event.defaultPrevented);
+        }, { once: true });
+      });
+      await picker.press("0");
+      assert.equal(await viewer.getAttribute("data-viewer-key-consumed"), "false",
+        "Preview shortcuts must leave the native sheet selector keyboard input intact");
+      await page.keyboard.press("Escape");
+      await viewer.waitFor({ state: "hidden" });
+      await page.waitForFunction(() => document.activeElement?.dataset.file === "test-workbook");
+      await page.keyboard.press("Enter");
+      await viewer.waitFor();
+      const close = header.getByRole("button", { name: "Закрыть предпросмотр" });
+      assert.ok(await close.evaluate(el => el === document.activeElement));
+      await page.keyboard.press("Shift+Tab");
+      const action = await page.evaluate(() => document.activeElement?.getAttribute("aria-label"));
+      console.log("Workbook first backward tab:", action);
+      assert.equal(action, "Скачать файл", "Download action is missing from keyboard navigation");
+      const [download] = await Promise.all([page.waitForEvent("download"), page.keyboard.press("Enter")]);
+      assert.equal(download.suggestedFilename(), file.name);
+      assert.deepEqual(fs.readFileSync(await download.path()), original);
+      await page.keyboard.press("Escape");
+      await viewer.waitFor({ state: "hidden" });
+      file.download = "/test-workbook";
+      await loaded(page, origin);
+      await attachment.click();
+      const [direct] = await Promise.all([
+        page.waitForEvent("download"),
+        header.getByRole("button", { name: "Скачать файл" }).click(),
+      ]);
+      assert.equal(direct.url(), origin + file.download);
+      assert.equal(direct.suggestedFilename(), file.name);
+      assert.deepEqual(fs.readFileSync(await direct.path()), original);
+      await page.keyboard.press("Escape");
+    }
+    await viewer.waitFor({ state: "hidden" });
+    assert.deepEqual(errors, []);
+    console.log("workbook", touch ? "touch layout, search and sheet selection" : "keyboard focus and download", "OK");
+  } finally {
+    try { await page.close(); } finally { await new Promise(resolve => server.close(resolve)); }
+  }
+}
+
 async function entry(browser) {
   const elapsed = [];
   for (let i = 0; i < (survey ? 7 : 2); i++) {
@@ -283,7 +417,11 @@ async function entry(browser) {
   try {
     console.log("browser", channel, browser.version());
     await entry(browser);
-    if (!survey) await recoveryAndFocus(browser);
+    if (!survey) {
+      await documentPreview(browser, false);
+      await documentPreview(browser, true);
+      await recoveryAndFocus(browser);
+    }
     await viewports(browser, false);
     await viewports(browser, true);
     await coverageOfThemes(browser);

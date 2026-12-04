@@ -25,7 +25,7 @@
 @media(prefers-reduced-motion:reduce){.voice-strip time::before{animation:none}}
 @media(max-width:440px){.voice-hint{font-size:10px}.voice-strip{gap:3px}}
 
-a.filecard,a.file-download,#viewer-download {color:inherit;text-decoration:none;cursor:pointer}
+a.filecard,a.file-download {color:inherit;text-decoration:none;cursor:pointer}
 
 .dialog.media-docked {padding-inline-end:280px}
 .dialog.media-docked > .animation-picker {inset:0 0 0 auto;width:280px;display:flex;flex-direction:column;border-radius:0;border-width:0 0 0 1px;box-shadow:none}
