@@ -80,6 +80,9 @@ def shot(name):
 def main():
     wait_node("Подключите телефон")
     shot("setup")
+    tap("Тёмная")
+    wait_node("Светлая")
+    shot("setup-dark")
     tap("Ввести код вручную", scroll=True)
     tap("android.widget.EditText", "class", scroll=True)
     enter("a" * 43)
@@ -89,6 +92,8 @@ def main():
     enter("TestSIM")
     wait_node("TestSIM", scroll=True)
     shot("sim-portrait")
+    scale = adb("shell", "settings", "get", "system", "font_scale").strip()
+    adb("shell", "settings", "put", "system", "font_scale", "1.5")
     adb("shell", "wm", "user-rotation", "lock", "1")
     try:
         # Wait for the new configuration before checking the restored field.
@@ -104,6 +109,10 @@ def main():
         print("SIM form draft survived Android activity recreation")
     finally:
         adb("shell", "wm", "user-rotation", "free")
+        if scale == "null":
+            adb("shell", "settings", "delete", "system", "font_scale")
+        else:
+            adb("shell", "settings", "put", "system", "font_scale", scale)
 
 
 if __name__ == "__main__":
