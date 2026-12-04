@@ -39,6 +39,9 @@ class Fixture(BaseHTTPRequestHandler):
 
     def do_GET(self):
         target = urlsplit(self.path)
+        if target.path == "/config.js":
+            self.reply(b'window.BECHAT_CONFIG = {crmOrigin: "https://bechat-fixture.invalid", accountId: "501"};', "text/javascript")
+            return
         if target.path == "/auth/start":
             fields = parse_qs(target.query)
             challenge = fields.get("challenge", [""])[0]
