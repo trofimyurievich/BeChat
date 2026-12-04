@@ -94,7 +94,7 @@ async function showSettings(section) {
     `<option value="${key}"${key === section ? " selected" : ""}>${label}</option>`).join("");
   modal("Настройки", `<nav class="settings-nav" aria-label="Разделы настроек">${nav}
     <label><select aria-label="Раздел настроек">${sections}</select></label>
-    <footer><button type="button" data-setting="profiles" aria-label="${esc(profile.name)} ${esc(profile.role)}. Мои профили" title="Мои профили">${profile.avatar ? `<img alt="" src="${esc(profile.avatar)}">` : icon("user")}<span>${esc(profile.name)}<small>${esc(profile.role)}</small></span></button></footer></nav>
+    <footer><button type="button" data-setting="profiles" aria-label="${esc(profile.name)} ${esc(profile.role)}. Мои профили" title="Мои профили">${profile.avatar ? `<img alt="" src="${esc(profile.avatar)}">` : icon("user")}<span>${esc(profile.name)} <small>${esc(profile.role)}</small></span></button></footer></nav>
     <section class="settings-page" aria-labelledby="settings-title"><h3 id="settings-title">${title}</h3>${subtitle ? `<p>${subtitle}</p>` : ""}
     <div id="settings-content"></div></section>`, "settings");
   const panel = $("#settings-content");
