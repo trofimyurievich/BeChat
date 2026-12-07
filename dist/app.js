@@ -280,8 +280,15 @@ const thumbnailObserver=new IntersectionObserver(entries=>{
     thumbnailObserver.unobserve(img);
     attachmentPreviewUrl(fid).then(src=>{
       if(!img.isConnected)return;
-      if(src){img.onerror=()=>img.parentElement?.classList.add("unavailable");img.src=src;}
-      else img.parentElement?.classList.add("unavailable");
+      if(src){
+        img.addEventListener("load",()=>img.parentElement?.removeAttribute("aria-busy"),{once:true});
+        img.addEventListener("error",()=>{
+          img.parentElement?.removeAttribute("aria-busy");
+          img.parentElement?.classList.add("unavailable");
+        },{once:true});
+        img.src=src;
+      }
+      else {img.parentElement?.removeAttribute("aria-busy");img.parentElement?.classList.add("unavailable");}
     });
     if(thumbnails.size>100){
       const displayed=new Set([...document.querySelectorAll("img[data-photo][src]")].map(node=>node.dataset.photo));
@@ -676,7 +683,7 @@ function fileHtml(m) {
       return '<div class="picture-tile">'+source+open+saveControl(file)+'</div>';
     }
     const label=file.kind==="gif"?"Открыть GIF":file.kind==="sticker"?"Открыть стикер":"Открыть фотографию";
-    return '<div class="picture-tile"><button type="button" class="picture-open" data-file="'+esc(file.id)+'" aria-label="'+label+'">'+
+    return '<div class="picture-tile"><button type="button" class="picture-open" aria-busy="true" data-file="'+esc(file.id)+'" aria-label="'+label+'">'+
       '<img class="bechat-photo" data-photo="'+esc(file.id)+'" alt="'+esc(file.name)+'"><span class="picture-fallback">'+icon("file")+label+'</span></button>'+saveControl(file)+'</div>';
   }).join("");
   const documents=files.filter(f=>!pictures.includes(f)).map(f=>{
@@ -890,7 +897,7 @@ async function showGallery(kind="visual",page=0) {
     tab.classList.toggle("sel", selected);
     tab.setAttribute("aria-pressed", selected);
   }
-  panel.innerHTML = '<p class="minor" role="status">Загружаем вложения…</p>';
+  panel.innerHTML = '<p class="minor loading-label" role="status">Загружаем вложения…</p>';
   const current = () => chat === active && generation === gallerySequence &&
     activeModal === "gallery" && $("#modal").open;
   let result;
@@ -1270,7 +1277,7 @@ document.addEventListener("visibilitychange",()=>readVisibleChat());
 
 function emptyPhoneChat() {
   const { loading, error, options, contact, emptyReason } = phonePanel;
-  if (loading || !token || !error && !options) return '<p class="quickempty" role="status">Открываем чат…</p>';
+  if (loading || !token || !error && !options) return '<p class="quickempty loading-label" role="status">Открываем чат…</p>';
   const retry = '<button class="primary" type="button" data-act="phone-retry">Повторить</button>';
   if (error) return '<section class="phone-choice"><h2>Не удалось открыть переписку</h2><p role="alert">'+esc(error)+'</p>'+retry+
     (phonePanel.account ? '<button class="secondary" type="button" data-act="phone-choose">Выбрать другой аккаунт</button>' : '')+'</section>';
@@ -1532,7 +1539,7 @@ async function showFeedback(kind="") {
   $("#chathead").innerHTML=btn("feedback-back","back","Вернуться к переписке","icon feedback-back")+
     '<span class="idbutton"><span class="avatar feedback-avatar"><img src="/bechat-mark.svg" alt=""></span><span><strong>Обратная связь BeChat</strong><span class="chantext">Бот</span></span></span>';
   const el=$("#thread");
-  paintThread(el,"feedback",'<p class="quickempty">Загружаем историю…</p>');
+  paintThread(el,"feedback",'<p class="quickempty loading-label" role="status">Загружаем историю…</p>');
   $("#composer").innerHTML="";
   let overview;
   try {

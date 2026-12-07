@@ -94,6 +94,33 @@ asyncio.run(test())
             {"type":"history", "min_id":8},
         ])
 
+    def test_whatsapp_download_targets_document_in_mixed_message(self):
+        events=self.run_worker_code("""
+import sys, asyncio
+from types import SimpleNamespace as N
+sys.modules["attachments"] = N(MAX_DOMAINS=(), MAX_SIZE=8*1024*1024, read_document=None)
+from clients import WhatsApp
+from worker import emit
+class Item:
+    caption, mimetype, fileName, fileLength = "Комментарий","application/pdf","document.pdf",1024
+    def CopyFrom(self,other):
+        self.copied=True
+class Message:
+    def __init__(self):
+        self.documentMessage=Item()
+    def HasField(self,key):
+        return key=="documentMessage"
+class Client:
+    async def download_any(self,media):
+        assert media.documentMessage.copied
+        return b"%PDF-"
+async def test():
+    _,file,name,_,_=await WhatsApp.media(Client(),Message())
+    emit("file",valid=file["mime"]=="application/pdf" and file["name"]==name)
+asyncio.run(test())
+""")
+        self.assertEqual(events,[{"type":"file","valid":True}])
+
     def test_presence_preserves_exact_time_and_respects_hidden_time(self):
         events = self.run_worker_code("""
 import sys

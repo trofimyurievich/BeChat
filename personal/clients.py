@@ -1,6 +1,7 @@
 import asyncio
 import base64
 import io
+import json
 import os
 import re
 import time
@@ -302,15 +303,51 @@ class WhatsApp(Runtime):
                 kind = "gif"
             if field == "audioMessage" and not getattr(item,"PTT",False):
                 kind = "music"
-            size = getattr(item,"fileLength",0)
-            if size > MAX_SIZE:
-                return caption or filename,None
+            if getattr(item,"fileLength",0) > MAX_SIZE:
+                return caption,None,filename,"Файл превышает лимит BeChat",None
+            media_msg = type(msg)()
             try:
-                data = await client.download_any(msg)
+                # A nested document can coexist with a preview image. Download the actual media field.
+                getattr(media_msg,field).CopyFrom(item)
+                data = await asyncio.wait_for(client.download_any(media_msg),12)
             except Exception:
-                return caption or filename,None
-            return caption,payload(filename,data,kind,mime)
-        return "",None
+                data = None
+            if data and len(data)>MAX_SIZE:
+                return caption,None,filename,"Файл превышает лимит BeChat",None
+            attachment=payload(filename,data,kind,mime)
+            return caption,attachment,filename,"Не удалось загрузить файл WhatsApp",media_msg if not attachment else None
+        return "",None,None,None,None
+
+    async def recover_media(self, peer, ids):
+        from neonize.utils.jid import build_jid
+        from neonize.proto.waE2E.WAWebProtobufsE2E_pb2 import Message
+        number, _, domain = peer.partition("@")
+        if not number.isdigit() or domain not in ("","lid"):
+            return
+        jid=build_jid(number,domain or "s.whatsapp.net")
+        for remote in ids[:4]:
+            cached=self.checkpoints.execute("SELECT payload,meta FROM wa_pending_media WHERE peer=? AND remote=?",(peer,remote)).fetchone()
+            if cached:
+                raw,meta=cached
+                value=json.loads(meta)
+                msg=Message.FromString(raw)
+            else:
+                try:
+                    msg=await asyncio.wait_for(self.client.get_message_for_retry(jid,jid,remote),4)
+                except Exception:
+                    continue
+                value=None
+            if not msg:
+                continue
+            caption,attachment,_,_,_=await self.media(self.client,msg)
+            if not attachment:
+                continue
+            if value:
+                name,outgoing,at=value
+                message(peer,remote,name,caption,outgoing,at,True,attachment)
+            else:
+                message(peer,remote,"",caption,False,None,True,attachment)
+            self.checkpoints.execute("DELETE FROM wa_pending_media WHERE peer=? AND remote=?",(peer,remote))
 
     async def contact(self, jid, name, refresh=False):
         peer = jid.User + ("@lid" if jid.Server == "lid" else "")
@@ -348,11 +385,15 @@ class WhatsApp(Runtime):
 
     async def process_message(self, client, peer, remote, name, original, outgoing, when, historical):
         msg,cards=whatsapp_content(original)
-        caption,attachment=await self.media(client,msg)
+        caption,attachment,filename,problem,descriptor=await self.media(client,msg)
         text=msg.conversation or msg.extendedTextMessage.text
-        if attachment is None and caption and not text and not cards:
-            cards.append(card("unavailable",caption,"Мессенджер не передал файл"))
-            caption=""
+        if attachment is None and filename:
+            cards.append(card("unavailable",filename,problem,code="wa-file"))
+            if descriptor is not None:
+                self.checkpoints.execute("INSERT OR REPLACE INTO wa_pending_media VALUES(?,?,?,?,?)",
+                    (peer,remote,descriptor.SerializeToString(),json.dumps([name,outgoing,when.timestamp() if hasattr(when,"timestamp") else int(when)]),int(time.time())))
+        elif attachment:
+            self.checkpoints.execute("DELETE FROM wa_pending_media WHERE peer=? AND remote=?",(peer,remote))
         reply=None
         for field,item in msg.ListFields():
             if hasattr(item,"contextInfo") and item.contextInfo.stanzaID:
@@ -364,6 +405,8 @@ class WhatsApp(Runtime):
     async def start(self):
         from neonize.aioze.client import NewAClient
         from neonize.aioze.events import ConnectedEv, MessageEv, LoggedOutEv, HistorySyncEv, ReceiptEv, PresenceEv
+        self.checkpoints.execute("CREATE TABLE IF NOT EXISTS wa_pending_media(peer TEXT,remote TEXT,payload BLOB,meta TEXT,at INTEGER,PRIMARY KEY(peer,remote))")
+        self.checkpoints.execute("DELETE FROM wa_pending_media WHERE at<?",(int(time.time())-30*86400,))
         c = self.client = NewAClient(str(self.dir/"whatsapp.db"))
         @c.qr
         async def show(client, code):

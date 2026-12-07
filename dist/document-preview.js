@@ -66,8 +66,9 @@ function readerState(s, page, count, zoom) {
     reader.querySelector('[data-view="' + action + '"]').disabled = disabled;
   notice.hidden = true;
 }
-function readerNotice(message, { askPassword = false, retry } = {}) {
+function readerNotice(message, { askPassword = false, retry, loading = false } = {}) {
   notice.hidden = false;
+  notice.classList.toggle("loading-label",loading);
   notice.querySelector("p").textContent = message;
   const form = document.querySelector("#viewer-password");
   form.hidden = !askPassword;
@@ -147,7 +148,7 @@ async function openFilePreview(file, opener) {
   document.querySelector("#viewer-total").textContent = "/ —";
   document.querySelector("#viewer-scale").textContent = "";
   reader.querySelectorAll("[data-view]").forEach((b) => (b.disabled = true));
-  if (!media) readerNotice("Открываем документ…");
+  if (!media) readerNotice("Открываем документ…",{loading:true});
   if (!reader.open) reader.showModal();
   viewerClose.focus();
   if (media) return loadMediaPreview(s);
@@ -183,7 +184,7 @@ async function loadMediaPreview(s, useTicket = true) {
   if (!currentPreview(s)) return;
   const { media, file } = s;
   paperTray.className = "viewer-media";
-  readerNotice(media === "video" ? "Загружаем видео…" : "Загружаем аудио…");
+  readerNotice(media === "video" ? "Загружаем видео…" : "Загружаем аудио…",{loading:true});
   try {
     const link = useTicket && currentFileLink(file);
     let source, objectUrl;
@@ -605,7 +606,7 @@ document.querySelector("#viewer-password").onsubmit = (e) => {
   e.preventDefault();
   if (opened?.unlock) {
     const pw = e.target.elements.password.value;
-    readerNotice("Открываем документ…");
+    readerNotice("Открываем документ…",{loading:true});
     opened.unlock(pw);
   }
 };

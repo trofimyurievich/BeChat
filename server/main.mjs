@@ -532,18 +532,21 @@ function syncTelegramDeal(u,deal,rows) {
 }
 
 function recoverProviderHistory(row) {
-  if(!row || !["Telegram","MAX"].includes(row.channel))return;
+  if(!row || !["Telegram","MAX","WhatsApp"].includes(row.channel))return;
   const meta=JSON.parse(row.meta),now=Date.now();
   if(!meta.accountId || !meta.remotePeer || (mediaRecoveryRequested.get(row.id)||0)>now)return;
   mediaRecoveryRequested.set(row.id,now+3600000);
   const ids=many(`SELECT remote FROM messages
     WHERE chat=? AND remote IS NOT NULL AND (
       json_extract(body,'$.text') IN ('[Вложение]','[Событие MAX]','[Вложение MAX]') OR
+      EXISTS (SELECT 1 FROM json_each(body,'$.content')
+        WHERE json_extract(value,'$.kind')='unavailable' AND (
+          json_extract(value,'$.code')='wa-file' OR json_extract(value,'$.detail')='Мессенджер не передал файл')) OR
       (?='MAX' AND EXISTS (SELECT 1 FROM json_each(body,'$.content')
         WHERE json_extract(value,'$.kind')='call' AND json_extract(value,'$.duration')=86400
           AND json_extract(value,'$.durationUnit') IS NULL))
     ) ORDER BY rowid DESC LIMIT 20`,row.id,row.channel)
-    .map(record=>record.remote).filter(value=>/^-?\d{1,20}$/.test(value));
+    .map(record=>record.remote).filter(value=>row.channel==="WhatsApp" ? /^[\w-]{6,120}$/.test(value) : /^-?\d{1,20}$/.test(value));
   if(ids.length)void accounts.recoverHistory(meta.accountId,meta.remotePeer,ids).catch(()=>mediaRecoveryRequested.set(row.id,Date.now()+60000));
 }
 function normalizedCallContent(channel,items) {
@@ -695,6 +698,8 @@ function ingest(v) {
     }
     if(attachments.length && (JSON.stringify(original.files)!==JSON.stringify(attachments) || original.text==="[Вложение MAX]")) {
       original.files=attachments;original.file=attachments[0];
+      if (original.content) original.content=original.content.filter(item=>item.kind!=="unavailable" ||
+        (item.code!=="wa-file" && item.detail!=="Мессенджер не передал файл"));
       if(["[Вложение MAX]","[Вложение]"].includes(original.text))original.text=v.text==="[Вложение]"?"":v.text||"";
       changed = true;
     }

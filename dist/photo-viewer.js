@@ -5,6 +5,7 @@ const BeChatPhotoViewer = (() => {
   const surface = document.getElementById("photo-surface");
   const image = surface.querySelector("img");
   const status = dialog.querySelector(".photo-status");
+  const rotate = document.getElementById("photo-rotate");
   const smaller = document.getElementById("photo-smaller");
   const larger = document.getElementById("photo-larger");
   const save = document.getElementById("photo-save");
@@ -13,12 +14,13 @@ const BeChatPhotoViewer = (() => {
   const maxZoom = 6;
 
   function draw() {
-    const horizontal = Math.max(0, (view.width * view.zoom - surface.clientWidth) / 2);
-    const vertical = Math.max(0, (view.height * view.zoom - surface.clientHeight) / 2);
+    const horizontal = Math.max(0, ((view.angle%180 ? view.height : view.width) * view.zoom - surface.clientWidth) / 2);
+    const vertical = Math.max(0, ((view.angle%180 ? view.width : view.height) * view.zoom - surface.clientHeight) / 2);
     view.x = Math.min(horizontal, Math.max(-horizontal, view.x));
     view.y = Math.min(vertical, Math.max(-vertical, view.y));
-    image.style.transform = "translate3d(" + view.x + "px," + view.y + "px,0) scale(" + view.zoom + ")";
+    image.style.transform = "translate3d(" + view.x + "px," + view.y + "px,0) rotate(" + view.angle + "deg) scale(" + view.zoom + ")";
     surface.classList.toggle("zoomed", view.zoom > 1);
+    rotate.disabled = image.hidden;
     smaller.disabled = image.hidden || view.zoom <= 1;
     larger.disabled = image.hidden || view.zoom >= maxZoom;
   }
@@ -26,8 +28,10 @@ const BeChatPhotoViewer = (() => {
   function fit() {
     if (!view?.naturalWidth || !surface.clientWidth || !surface.clientHeight) return;
     const { naturalWidth, naturalHeight } = view;
-    const target = view.profile ? Math.max(1, (view.thumbnail ? 280 : 580) / Math.max(naturalWidth, naturalHeight)) : 1;
-    const scale = Math.min(target, surface.clientWidth / naturalWidth, surface.clientHeight / naturalHeight);
+    const target = view.profile && !view.thumbnail ? Math.max(1, 580 / Math.max(naturalWidth, naturalHeight)) : 1;
+    const turned=view.angle%180!==0;
+    const scale = Math.min(target, surface.clientWidth / (turned?naturalHeight:naturalWidth),
+      surface.clientHeight / (turned?naturalWidth:naturalHeight));
     view.width = naturalWidth * scale;
     view.height = naturalHeight * scale;
     image.style.width = view.width + "px";
@@ -60,6 +64,7 @@ const BeChatPhotoViewer = (() => {
     save.hidden = true;
     save.removeAttribute("href");
     surface.classList.remove("zoomed", "dragging");
+    surface.removeAttribute("aria-busy");
   }
 
   function close() {
@@ -82,34 +87,34 @@ const BeChatPhotoViewer = (() => {
 
   async function open({ name, filename, source, full }) {
     cleanup();
-    const current = view = { abort: new AbortController(), profile: Boolean(full), zoom: 1, x: 0, y: 0 };
+    const current = view = { abort: new AbortController(), profile: Boolean(full), angle: 0, zoom: 1, x: 0, y: 0 };
     title.textContent = name;
     title.title = name;
     image.alt = name;
     save.download = filename;
     status.textContent = "Загружаем фото…";
-    smaller.disabled = larger.disabled = true;
+    surface.setAttribute("aria-busy","true");
+    rotate.disabled = smaller.disabled = larger.disabled = true;
     if (!dialog.open) dialog.showModal();
-    const large = full ? full(current.abort.signal).catch(() => null) : null;
+
     let src;
-    try { src = await display(current, await source, Boolean(full)); }
-    catch {}
-    if (view !== current) return;
-    if (large) {
-      const result = await large;
+    if (full) {
+      const result = await full(current.abort.signal).catch(() => null);
       if (view !== current) return;
-      if (result?.blob && (result.large || !src)) {
+      if (result?.blob) {
         const candidate = URL.createObjectURL(result.blob);
         try {
-          const shown = await display(current, candidate, !result.large);
-          if (shown) {
-            src = shown;
-            current.objectUrl = candidate;
-          } else URL.revokeObjectURL(candidate);
-        } catch { URL.revokeObjectURL(candidate); }
+          src = await display(current,candidate,!result.large);
+          if (src) current.objectUrl=candidate;
+        } catch {}
+        if (!src) URL.revokeObjectURL(candidate);
       }
     }
+    if (!src && view===current) {
+      try { src=await display(current,await source,Boolean(full)); } catch {}
+    }
     if (view !== current) return;
+    surface.removeAttribute("aria-busy");
     status.textContent = src ? (current.thumbnail ? "Сохранённая копия фото" : "") : "Фото недоступно";
     if (src) {
       save.href = src;
@@ -119,6 +124,13 @@ const BeChatPhotoViewer = (() => {
 
   dialog.addEventListener("close", () => { if (!dialog.open) cleanup(); });
   document.getElementById("photo-close").addEventListener("click", close);
+  function rotatePhoto() {
+    if (!view || image.hidden) return;
+    view.angle=(view.angle+90)%360;
+    view.x=view.y=0;
+    fit();
+  }
+  rotate.addEventListener("click",rotatePhoto);
   smaller.addEventListener("click", () => zoomTo(view.zoom / 1.4));
   larger.addEventListener("click", () => zoomTo(view.zoom * 1.4));
   surface.addEventListener("click", event => { if (event.target === surface) close(); });
@@ -131,6 +143,7 @@ const BeChatPhotoViewer = (() => {
   dialog.addEventListener("keydown", event => {
     if (event.key === "+" || event.key === "=") zoomTo(view.zoom * 1.4);
     else if (event.key === "-") zoomTo(view.zoom / 1.4);
+    else if (!event.ctrlKey && !event.metaKey && ["r","к"].includes(event.key.toLowerCase())) rotatePhoto();
     else if (event.key === "0") zoomTo(1);
     else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s" && !save.hidden) save.click();
     else return;

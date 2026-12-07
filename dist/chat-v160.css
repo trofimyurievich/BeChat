@@ -440,3 +440,50 @@ button:is([aria-label^="Закрыть"],[data-act="close"],[data-act="clearatta
   from { opacity:0; transform:translateY(7px) scale(.985); }
   to { opacity:1; transform:none; }
 }
+
+/* A caption sets the width of the block. The photo fits inside it without cropping. */
+.thread > .msg .captioned-photo {
+  inline-size: min(390px, 84%);
+}
+.thread .captioned-photo .picture-open {
+  min-block-size: 116px;
+}
+.thread .captioned-photo .picture-grid:not(.album) img {
+  block-size: auto;
+  aspect-ratio: auto;
+  max-block-size: min(54dvh, 430px);
+}
+.thread .captioned-photo .picture-open[aria-busy="true"] img {
+  block-size: clamp(120px, 28dvh, 210px);
+}
+.thread .captioned-photo .picture-open {
+  background: color-mix(in srgb,var(--ink) 16%,var(--surface));
+}
+.picture-open[aria-busy="true"] { position:relative; min-block-size:82px; }
+.picture-open[aria-busy="true"] .picture-fallback { visibility:hidden; }
+#photo-surface[aria-busy="true"]::after,
+.picture-open[aria-busy="true"]::after,
+.loading-label::before {
+  content:"";
+  display:inline-block;
+  inline-size: 22px;
+  block-size: 22px;
+  border-radius: 50%;
+  border: 2px solid color-mix(in srgb,currentColor 30%,transparent);
+  border-inline-end-color: currentColor;
+  animation: bechat-load-spin .75s linear infinite;
+}
+#photo-surface[aria-busy="true"]::after,.picture-open[aria-busy="true"]::after {
+  position:absolute;
+  inset:0;
+  margin:auto;
+  pointer-events:none;
+}
+#photo-surface[aria-busy="true"]::after { inline-size:34px; block-size:34px; }
+.loading-label::before { margin-inline-end:9px; vertical-align:middle; }
+@keyframes bechat-load-spin { to { transform:rotate(1turn); } }
+@media (prefers-reduced-motion: reduce) {
+  #photo-surface[aria-busy="true"]::after,.picture-open[aria-busy="true"]::after,.loading-label::before { animation:none; }
+}
+.no-motion :is(.picture-open,.loading-label,#photo-surface)::before,
+.no-motion :is(.picture-open,#photo-surface)::after { animation:none!important; }
