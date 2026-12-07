@@ -1,37 +1,27 @@
 "use strict";
 const themes = [
-  ["dark", "Тёмная BeChat", "#03051c", "#1b3275"],
-  ["cosmos", "Космос", "#e5edf6", "#ccddf1"],
-  ["cozy", "Уютная", "#e3eeeb", "#cce4dc"],
-  ["pink", "Изящная", "#f0e7eb", "#ead4df"],
-  ["summer", "Летний лес", "#e6ede1", "#d4e4cc"],
-  ["neon", "Неон", "#ebe7f2", "#dbd1ec"],
-  ["moscow", "Москва", "#e8ecf1", "#efdce0"],
-  ["peach", "Студия Лебедева", "#f1e9e2", "#ebd9cb"],
-  ["simple", "Простая", "#eff0f2", "#dde5ed"],
-  ["jade", "Нефрит", "#111d19", "#2a4d3e"],
-  ["iris", "Ирис", "#1b1827", "#443954"],
-  ["berry", "Ягода", "#221820", "#56374a"],
-  ["lime", "Лайм", "#1a2118", "#3b4e31"],
-  ["ocean", "Океан", "#101e29", "#2e4c64"],
-  ["amber", "Янтарь", "#241d16", "#55432e"],
-  ["graphite", "Графит", "#1b1c20", "#3d3f47"],
-  ["teal", "Бирюза", "#122023", "#2c4c50"],
-  ["coral", "Коралл", "#241a18", "#563c35"],
-].map(([id, label, base, out], index) => {
-  const dark = index === 0 || index >= 9;
-  return {
-    id,
-    label,
-    dark,
-    base,
-    out,
-    incoming: !index ? "#081334" : dark
-      ? `color-mix(in srgb,${base} 80%,#737980)`
-      : `color-mix(in srgb,${base} 16%,white)`,
-    ink: dark ? "#eef3ff" : "#15283a",
-    group: index < 2 ? 0 : index < 9 ? 1 : 2,
-  };
+  ["dark", "Тёмная BeChat", "#080e25", "#005f9e", "#4331c5", "#9ebaff"],
+  ["cosmos", "Космос", "#e7f0fa", "#075cba", "#007389", "#0757a8"],
+  ["cozy", "Уютная", "#e7f1ed", "#176d4f", "#08716e", "#0c654e"],
+  ["pink", "Изящная", "#f7eaf0", "#aa2958", "#813eaa", "#9c2451"],
+  ["summer", "Летний лес", "#eaf1e2", "#406717", "#087557", "#355c16"],
+  ["neon", "Неон", "#efe9fa", "#662cba", "#a5277f", "#6428aa"],
+  ["moscow", "Москва", "#e9eef6", "#9b324d", "#5547a9", "#902a44"],
+  ["peach", "Студия Лебедева", "#faeee4", "#a24523", "#91355f", "#913c20"],
+  ["simple", "Простая", "#f0f3f7", "#315e9e", "#454c79", "#2c5591"],
+  ["jade", "Нефрит", "#10201b", "#0d7053", "#12616c", "#80e3bb"],
+  ["iris", "Ирис", "#21192d", "#6936ba", "#a52b79", "#dbb9ff"],
+  ["berry", "Ягода", "#281621", "#ac2d55", "#792b9c", "#ffaccd"],
+  ["lime", "Лайм", "#1a2516", "#52701a", "#19704c", "#c5e886"],
+  ["ocean", "Океан", "#101f32", "#065db5", "#006e85", "#91d2ff"],
+  ["amber", "Янтарь", "#2a1e15", "#a0481b", "#98406c", "#ffd29d"],
+  ["graphite", "Графит", "#1c2028", "#415c8c", "#565189", "#b3c9f8"],
+  ["teal", "Бирюза", "#13262a", "#08716f", "#2952a8", "#93ece6"],
+  ["coral", "Коралл", "#291b1c", "#a93e35", "#933567", "#ffb9ab"],
+].map(([id,label,base,from,to,accent], index) => {
+  const dark = index===0 || index>=9;
+  return {id,label,base,from,to,accent,dark,ink:dark ? "#f5f7ff" : "#182435",
+    group:index<2 ? 0 : dark ? 2 : 1};
 });
 let priorTheme;
 function palette(t) {
@@ -39,8 +29,13 @@ function palette(t) {
   const pattern = `/assets/wallpaper/${t.id}.webp` + (build ? `?build=${encodeURIComponent(build)}` : "");
   return {
     "--chat-bg": t.base,
-    "--chat-out": t.out,
-    "--chat-in": t.incoming,
+    "--theme-color": t.from,
+    "--theme-accent": t.accent,
+    "--chat-out": `linear-gradient(112deg in srgb, ${t.from}, ${t.to})`,
+    "--chat-out-ink": "#ffffff",
+    "--chat-out-muted": "#eef5ff",
+    "--chat-in": t.dark ? `color-mix(in srgb,${t.base} 86%,#858ca5)` :
+      `color-mix(in srgb,${t.base} 78%,#fff)`,
     "--chat-ink": t.ink,
     "--chat-pattern": `url("${pattern}")`,
     "--chat-pattern-opacity": t.id === "simple" ? ".035" : t.dark ? ".055" : ".085",

@@ -1,6 +1,6 @@
 body.deal-feed { display:block; height:auto; min-height:0; overflow:auto; background:transparent; color:var(--text,#e2e9ff); }
 body.deal-feed > :not(#deal-conversations,#modal,#toast) { display:none!important; }
-#deal-conversations { box-sizing:border-box; width:100%; padding:8px 12px; font:13px/1.45 system-ui,sans-serif; color:#e3ebff; background:#0c1834; border:1px solid #364967; border-radius:6px; }
+#deal-conversations { box-sizing:border-box; width:100%; padding:8px 12px; font:14px/1.45 system-ui,sans-serif; color:#e3ebff; background:#0c1834; border:1px solid #364967; border-radius:6px; }
 #deal-conversations header { text-align:center; color:#b3c6ed; font-weight:600; }
 #deal-conversations article + article { margin-top:12px; border-top:1px solid #364967; padding-top:10px; }
 #deal-conversations p { margin:3px 0; white-space:pre-wrap; overflow-wrap:anywhere; }
@@ -14,11 +14,12 @@ body.deal-feed > :not(#deal-conversations,#modal,#toast) { display:none!importan
 
 body.bechat-auth-pending > :not(#bechat-loading) {visibility:hidden}
 
-html[data-chat-theme]:not([data-chat-theme="dark"]) #deal-conversations {
+html[data-chat-theme] #deal-conversations {
   color:var(--ink);background:var(--surface);border-color:var(--line);
 }
-html[data-chat-theme]:not([data-chat-theme="dark"]) #deal-conversations :is(header,small) {color:var(--muted)}
-html[data-chat-theme]:not([data-chat-theme="dark"]) #deal-conversations article + article {border-color:var(--line)}
-html[data-chat-theme]:not([data-chat-theme="dark"]) #deal-conversations .feed-line > div {background:var(--chat-in)}
-html[data-chat-theme]:not([data-chat-theme="dark"]) #deal-conversations .feed-line.out > div {background:var(--chat-out)}
-html[data-chat-theme]:not([data-chat-theme="dark"]) #deal-conversations button {color:var(--ink);background:var(--shade);border-color:var(--line)}
+html[data-chat-theme] #deal-conversations :is(header,small) {color:var(--muted)}
+html[data-chat-theme] #deal-conversations article + article {border-color:var(--line)}
+html[data-chat-theme] #deal-conversations .feed-line > div {background:var(--chat-in)}
+html[data-chat-theme] #deal-conversations .feed-line.out > div {background:var(--chat-out);color:var(--chat-out-ink)}
+html[data-chat-theme] #deal-conversations .feed-line.out small {color:var(--chat-out-muted)}
+html[data-chat-theme] #deal-conversations button {color:var(--ink);background:var(--shade);border-color:var(--line)}
