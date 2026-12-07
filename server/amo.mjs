@@ -55,7 +55,7 @@ async function readEntity(type, id, userId, withRelations) {
   if (res.status === 204) throw Object.assign(Error("Карточка недоступна в amoCRM"), {http:404});
   return res.json();
 }
-async function readCollection(type, userId, filter, values, relations = "") {
+async function readCollection(type, userId, filter, values, relations = "", extraFilters = {}) {
   if (!env.AMO_TOKEN || !crmOrigin) throw Object.assign(Error("Попросите администратора подключить amoCRM к BeChat."), {http:503});
   const items = [];
   for (let page = 1; page <= 1000; page++) {
@@ -63,6 +63,7 @@ async function readCollection(type, userId, filter, values, relations = "") {
     url.searchParams.set("limit","250");
     url.searchParams.set("page",String(page));
     if (relations) url.searchParams.set("with",relations);
+    for (const [key,value] of Object.entries(extraFilters)) url.searchParams.set("filter["+key+"]",value);
     for (const id of values) url.searchParams.append("filter["+filter+"][]",String(id));
     const response = await fetch(url,{
       headers:{Authorization:"Bearer "+env.AMO_TOKEN,"X-Context-User-ID":String(userId),Accept:"application/json"},

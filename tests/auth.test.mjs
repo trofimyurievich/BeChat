@@ -65,10 +65,21 @@ test("real HTTP server authenticates CRM employees in widget, web and iOS and is
     stub,
     `globalThis.fetch=async(url,o={})=>{const u=new URL(url);if(u.origin!=="https://lcns.amocrm.ru")throw Error("Unexpected external destination");if(u.pathname==="/oauth2/access_token"){const v=JSON.parse(o.body);if(v.code!=="crm-code"||v.grant_type!=="authorization_code"||v.redirect_uri!=="https://bechat.onbequick.ru/auth/callback"||v.client_secret!==process.env.AMO_CLIENT_SECRET)return new Response(null,{status:403});return Response.json({access_token:"test-employee",refresh_token:"private-test"})}if(o.headers.Authorization==="Bearer crm-test"){
       const lead={id:999,responsible_user_id:33,_embedded:{contacts:[{id:321}]}};
-      const contact={id:321,custom_fields_values:[{field_code:"PHONE",values:[{value:"+79990000001"}]}]};
+      const related={...lead,id:998,name:"Связанная сделка"};
+      const contact={id:321,_embedded:{leads:[{id:999},{id:998}]},custom_fields_values:[{field_code:"PHONE",values:[{value:"+79990000001"}]}]};
       const users=[31,32,33,34].map(id=>({id,rights:{is_active:true,group_id:1}}));
       const route=u.pathname.slice(8);
-      const data={leads:{_embedded:{leads:[lead]}},contacts:{_embedded:{contacts:[contact]}},users:{_embedded:{users}},
+      if(route==="tasks"){
+        if(u.searchParams.get("filter[entity_type]")!=="leads" || u.searchParams.get("filter[is_completed]")!=="0")
+          throw Error("task filters missing");
+        const now=Math.floor(Date.now()/1000);
+        const item=(id,entity_id,complete_till,extra={})=>({id,entity_id,complete_till,entity_type:"leads",
+          is_completed:false,text:"Проверка задачи",...extra});
+        const tasks=[item(1,999,now-200),item(1,999,now-200),item(2,998,now-150),item(3,998,now+200),
+          item(4,999,now-200,{is_completed:true}),item(5,999,now-200,{entity_type:"contacts"}),item(6,888,now-200)];
+        return Response.json({_embedded:{tasks}});
+      }
+      const data={leads:{_embedded:{leads:[lead,related]}},contacts:{_embedded:{contacts:[contact]}},users:{_embedded:{users}},
         "contacts/321":contact,"leads/999":lead,"leads/456":{id:456,responsible_user_id:33},
         "leads/457":{id:457},"leads/987":{id:987,responsible_user_id:33}};
       return data[route]?Response.json(data[route]):new Response(null,{status:404});
@@ -311,6 +322,19 @@ test("real HTTP server authenticates CRM employees in widget, web and iOS and is
   await ok("/api/contact-photos","POST",{lead:"999",contacts:[{id:"321",phones:["8 (999) 000-00-01"]}]},auth(accounts[33]));
   assert.equal((await ok("/api/state?entity=leads&entityId=999","GET",undefined,auth(accounts[33]))).chats[0].id,privateChat);
   assert.equal((await ok("/api/state?entity=leads&entityId=999","GET",undefined,auth(accounts[31]))).chats.some(c=>c.id===privateChat),false);
+  const taskState="/api/state?lead=999&view=inbox&active="+privateChat;
+  let taskChat;
+  for(let tries=0; tries<10; tries++){
+    const response=await ok(taskState,"GET",undefined,auth(accounts[33]));
+    taskChat=response.chats.find(chat=>chat.id===privateChat);
+    if(!taskChat.tasksPending)break;
+    await new Promise(resolve=>setTimeout(resolve,30));
+  }
+  assert.equal(taskChat.overdueCount,2);
+  assert.deepEqual(taskChat.overdueByDeal,{"998":1,"999":1});
+  assert.deepEqual(taskChat.crmTasks.map(task=>[task.id,task.overdue]),[["1",true],["2",true],["3",false]]);
+  assert.equal(taskChat.linkedLeadNames["998"],"Связанная сделка");
+  assert.ok(!(await ok(taskState,"GET",undefined,auth(accounts[31]))).chats.some(chat=>chat.id===privateChat));
   const avatars="/api/state?entity=leads&entityId=999&avatars="+privateChat;
   assert.deepEqual((await ok(avatars,"GET",undefined,auth(accounts[33]))).avatars,[{id:privateChat,digest:"photo-v1",jpeg:"cGhvdG8="}]);
   assert.deepEqual((await ok(avatars,"GET",undefined,auth(accounts[31]))).avatars,[]);

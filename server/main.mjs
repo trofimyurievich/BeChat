@@ -1,9 +1,10 @@
+import { openDealTasks } from "./open-deal-tasks.mjs";
 import { companyPeerReader } from "./peer-access.mjs";
 import release from "../package.json" with { type: "json" };
 import { chatKeys, crmLinks, telegramName } from "./crm-links.mjs";
 import { organizationSms } from "./organization-sms.mjs";
 import { createBroadcasts } from "./broadcasts.mjs";
-import { crmId, dealReader, workspaceReader, matchesDeal, phoneNumber, recipientChoices } from "./deal-access.mjs";
+import { crmId, dealReader, workspaceReader, relatedDealReader, matchesDeal, phoneNumber, recipientChoices } from "./deal-access.mjs";
 import { restoreMaxChats } from "./max-reconnect.mjs";
 import { makeCard, cardPages, cardAnnouncement } from "./cards.mjs";
 import { searchGifs, getAnimation, normalizeVoice, voiceText } from "./media.mjs";
@@ -209,6 +210,13 @@ const personalAllowed = u => u.role !== "observer" && (leadership.has(String(u.u
 const personalRestriction = "Руководитель может разрешить подключение личных аккаунтов в настройках BeQuick.";
 const loadDeal = dealReader(readEntity);
 const loadWorkspace = workspaceReader(readCollection);
+const loadRelatedDeals = relatedDealReader(readCollection);
+const getOpenDealTasks = openDealTasks(readCollection, uid=>{
+  const login=one("SELECT login FROM amo_staff WHERE uid=?",uid)?.login;
+  if (!login) return;
+  revisions.set(login,++sequence);
+  for (const notify of listeners) notify();
+});
 const canReviewTeam = u => Boolean(one("SELECT 1 FROM corporate_channel_grants WHERE uid=? AND mode='observe' LIMIT 1",String(u.uid)));
 const staffName = (uid,staff) => staff?.find(person=>person.uid===uid)?.name ||
   (uid ? one("SELECT name FROM amo_staff WHERE uid=?",uid)?.name : "") || "";
@@ -1546,10 +1554,10 @@ async function route(req, res) {
           if (workspace ? !contextDeal : !canSee(u,r,deal)) return [];
           const sim = r.channel === "SMS" && m.smsRoute && smsService.devices.route(m.smsRoute);
           const identity = contextDeal && keys.find(key => contextDeal.keys.has(key));
-          const contacts = new Set(keys.filter(key=>contextDeal?.keys.has(key) && contextDeal.contactByKey?.has(key))
+          const contacts = new Set(keys.filter(key=>contextDeal.keys.has(key) && contextDeal.contactByKey.has(key))
             .map(key=>contextDeal.contactByKey.get(key)));
           const contactId = contacts.size===1 ? [...contacts][0] : null;
-          return [{ r, contextDeal, matching, m: { ...m,
+          return [{ r, contextDeal, matching:workspace ? matching : [contextDeal], m: { ...m,
             ...(contextDeal ? {contactId} : {}),
             ...(identity ? { name:contextDeal.keys.get(identity) || m.name } : {}),
             ...(sim ? { simId:sim.id, smsSender:sim.sender, smsOnline:smsService.devices.online(sim) } : {}),
@@ -1579,6 +1587,24 @@ async function route(req, res) {
         updatePeerStates([selected]);
         recoverProviderHistory(selected);
       }
+      if (deal && !feedOnly) {
+        const relatedByContact=new Map();
+        await Promise.all(rows.map(async row=>{
+          const contact=deal.contacts?.find(item=>String(item.id)===row.m.contactId);
+          if (!contact) return;
+          if (!relatedByContact.has(contact.id)) {
+            relatedByContact.set(contact.id,loadRelatedDeals(String(u.uid),contact).catch(()=>[]));
+          }
+          const related=await relatedByContact.get(contact.id);
+          row.matching.push(...related.filter(card=>card.id!==deal.id && canSee(u,row.r,card)));
+        }));
+      }
+      const dealIds=[...new Set(rows.flatMap(row=>row.matching.map(card=>card.id)))];
+      const openTasks=feedOnly ? new Map() : getOpenDealTasks(String(u.uid),dealIds);
+      const nowSeconds=Math.floor(Date.now()/1000);
+      const overdueByLead=new Map([...openTasks].map(([id,tasks])=>[
+        id,tasks.filter(task=>task.deadline<nowSeconds).length,
+      ]));
       const size = Math.max(100,Math.min(2000,Number.parseInt(url.searchParams.get("limit")) || 100));
       const senderNames=new Map(many("SELECT id,label FROM direct_accounts WHERE status!='removed'").map(a=>[a.id,a.label]));
       const messageTime="json_extract(m.body,'$.at')";
@@ -1599,8 +1625,19 @@ async function route(req, res) {
         return {
         ...m,
         accountLabel: senderNames.get(m.accountId),
-        linkedLeads:workspace ? matching.map(card=>card.id) : [contextDeal.id],
-        ...(workspace ? {linkedLeadNames:Object.fromEntries(matching.map(card=>[card.id,card.name]))} : {}),
+        linkedLeads:matching.map(card=>card.id),
+        linkedLeadNames:Object.fromEntries(matching.map(card=>[card.id,card.name])),
+        ...(feedOnly ? {} : {
+          overdueCount:matching.reduce((n,card)=>n+(overdueByLead.get(card.id)||0),0),
+          overdueByDeal:Object.fromEntries(matching.filter(card=>overdueByLead.get(card.id)>0)
+            .map(card=>[card.id,overdueByLead.get(card.id)])),
+          ...(activeId===m.id ? {
+            crmTasks:matching.flatMap(card=>(openTasks.get(card.id)||[]).map(task=>({
+              ...task,overdue:task.deadline<nowSeconds,
+            }))).sort((a,b)=>a.deadline-b.deadline),
+            tasksPending:matching.some(card=>!openTasks.has(card.id)),
+          } : {}),
+        }),
         ...(typingUntil.get(m.id)>Date.now()?{typingMs:typingUntil.get(m.id)-Date.now()}:{}),
         ...(presenceByChat.has(m.id)
           ? {presence:presenceByChat.get(m.id)} : {}),

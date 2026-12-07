@@ -293,3 +293,56 @@ button:is([aria-label^="Закрыть"],[data-act="close"],[data-act="clearatta
     font-size: max(16px, 1em);
   }
 }
+
+.chatrow[data-chat], .dealbox { position: relative; }
+.overdue-badge {
+  position: absolute;
+  z-index: 2;
+  min-inline-size: 19px;
+  block-size: 19px;
+  padding-inline: 5px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  background: #d92e26;
+  color: #fff;
+  font: 650 11px/1 system-ui, sans-serif;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0;
+  white-space: nowrap;
+}
+.chatrow > .overdue-badge {
+  inset-block-start: 2px;
+  inset-inline-start: 4px;
+  pointer-events: none;
+  box-shadow: 0 0 0 1.5px var(--nav);
+}
+.dealbox > .overdue-badge {
+  inset-block-start: 3px;
+  inset-inline-end: 4px;
+}
+.dealbox:has(> .overdue-badge) strong { padding-inline-end: 28px; }
+.crm-task-group h3 {
+  margin: 11px 0 4px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.crm-task-group.overdue h3, .crm-task-group.overdue time {
+  color: light-dark(#af2721,#ff8a84);
+}
+.crm-task-group ul { list-style: none; margin: 0; padding: 0; }
+.crm-task-group li + li { border-top: 1px solid var(--line); }
+.crm-task {
+  color: var(--ink);
+  text-decoration: none;
+  display: block;
+  padding-block: 7px;
+  overflow-wrap: anywhere;
+}
+.crm-task:hover strong { text-decoration: underline; }
+.crm-task strong { font-size: 12px; font-weight: 600; white-space: pre-line; }
+.crm-task-meta { display: flex; flex-wrap: wrap; gap: 2px 8px; color: var(--muted); font-size: 11px; }
+.crm-task-meta time { flex: none; }
+.crm-task-deal { display: block; min-width: 0; }
+.crm-task-empty { margin: 7px 0 0; color: var(--muted); font-size: 12px; }

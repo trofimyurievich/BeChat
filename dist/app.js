@@ -589,7 +589,7 @@ function renderList() {
               const description = !m && dealMode
                 ? [x.phone || x.smsNumber || (x.username ? "@"+x.username : ""),x.channel].filter(Boolean).join(" · ")
                 : (x.simId ? x.smsSender + " · " : "") + (m?.side === "out" ? (x.readOnly ? "" : "Вы: ") : m?.side === "note" ? "Заметка: " : "") + (m?.text || m?.file?.name || m?.content?.[0]?.title || "Нет сообщений");
-              return `<button class="chatrow" data-chat="${esc(x.id)}" title="${esc([x.currentDealName,x.phone||x.smsNumber,x.channel].filter(Boolean).join(" · "))}">${avatar(x,true)}<span class="rowtext"><span class="rowhead"><b>${esc(x.name)}</b><time>${m?.side==="out"?deliveryIcon(m.status):""}${m ? (dayKey(m.at) === dayKey(Date.now()) ? time(m.at) : date(m.at)) : ""}</time></span><span class="rowdesc"><span class="snip">${esc(description)}</span>${manualUnread.has(x.id)?'<span class="unread-dot" aria-label="Непрочитано"></span>':""}${x.unanswered ? `<span class="count">${Number(x.unanswered)}</span>` : ""}</span></span></button>`;
+              return `<button class="chatrow" data-chat="${esc(x.id)}" title="${esc([x.currentDealName,x.phone||x.smsNumber,x.channel].filter(Boolean).join(" · "))}">${avatar(x,true)}${overdueBadge(x.overdueCount)}<span class="rowtext"><span class="rowhead"><b>${esc(x.name)}</b><time>${m?.side==="out"?deliveryIcon(m.status):""}${m ? (dayKey(m.at) === dayKey(Date.now()) ? time(m.at) : date(m.at)) : ""}</time></span><span class="rowdesc"><span class="snip">${esc(description)}</span>${manualUnread.has(x.id)?'<span class="unread-dot" aria-label="Непрочитано"></span>':""}${x.unanswered ? `<span class="count">${Number(x.unanswered)}</span>` : ""}</span></span></button>`;
             })
             .join("")
       : "";
@@ -1121,9 +1121,38 @@ window.addEventListener("message",event=>{
     if(requestedDealTitles.has(id) && typeof name==="string" && name.trim())knownDealTitles.set(id,name.slice(0,240));
   if(detailsOpen && !feedbackOpen)renderDetails();
 });
+function overdueBadge(count) {
+  if (!Number.isSafeInteger(count) || count<=0) return "";
+  const label="Просроченные задачи: "+count;
+  return '<span class="overdue-badge" title="'+label+'" aria-label="'+label+'">'+count+'</span>';
+}
+
+const taskDeadline = new Intl.DateTimeFormat("ru",{day:"numeric",month:"short",hour:"2-digit",minute:"2-digit"});
+
+function crmTaskList(chat) {
+  const tasks=chat.crmTasks||[];
+  if (!tasks.length) {
+    return '<p class="crm-task-empty">'+(chat.tasksPending ? "Сверяем задачи с amoCRM…" : "Нет открытых задач")+'</p>';
+  }
+  return [[true,"Просроченные"],[false,"Активные"]].map(([overdue,label])=>{
+    const group=tasks.filter(task=>task.overdue===overdue);
+    if (!group.length) return "";
+    const items=group.map(task=>{
+      const title=chat.linkedLeadNames?.[task.lead] || "Сделка №"+task.lead;
+      const href=esc(crmOrigin)+"/leads/detail/"+esc(task.lead);
+      const deadline=taskDeadline.format(task.deadline*1000);
+      return '<li><a class="crm-task" href="'+href+'" target="_blank" rel="noopener noreferrer">'+
+        '<strong>'+esc(task.title||"Задача без описания")+'</strong><span class="crm-task-meta">'+
+        '<time datetime="'+new Date(task.deadline*1000).toISOString()+'">'+esc(deadline)+'</time>'+
+        '<span class="crm-task-deal">'+esc(title)+'</span></span></a></li>';
+    });
+    return '<div class="crm-task-group'+(overdue?' overdue':'')+'"><h3>'+label+'</h3><ul>'+items.join("")+'</ul></div>';
+  }).join("")+(chat.tasksPending ? '<p class="crm-task-empty">Обновляем список задач…</p>' : "");
+}
+
 function dealCards(chat) {
   const current = chat.currentDeal || (ctx.get("entity")==="leads"?ctx.get("entityId"):"");
-  const ids=[...new Set([current,...(chat.linkedLeads||[]),chat.leadId].filter(id=>/^[1-9]\d{0,15}$/.test(String(id))).map(String))];
+  const ids=[...new Set([current,...(chat.linkedLeads||[])].filter(id=>/^[1-9]\d{0,15}$/.test(String(id))).map(String))];
   if(!ids.length) return '<small class="deal-empty">По данным контакта пока нет совпадения в amoCRM.</small>';
   ids.sort((a,b)=>Number(b===current)-Number(a===current));
   const unresolved=ids.filter(id=>!requestedDealTitles.has(id) && !chat.linkedLeadNames?.[id]).slice(0,30);
@@ -1134,7 +1163,8 @@ function dealCards(chat) {
   const cards=ids.map(id=>{
     const title=(id===current && chat.currentDealName)||knownDealTitles.get(id)||chat.linkedLeadNames?.[id]||
       (String(chat.leadId)===id && chat.deal ? chat.deal : "Сделка №"+id);
-    return crmOrigin ? '<a class="dealbox" href="'+esc(crmOrigin)+'/leads/detail/'+id+'" target="_blank" rel="noopener"><strong>'+esc(title)+'</strong><span class="dealfoot">Открыть в amoCRM '+icon("external")+'</span></a>' : '<div class="dealbox"><strong>'+esc(title)+'</strong></div>';
+    const badge=overdueBadge(chat.overdueByDeal?.[id]);
+    return crmOrigin ? '<a class="dealbox" href="'+esc(crmOrigin)+'/leads/detail/'+id+'" target="_blank" rel="noopener"><strong>'+esc(title)+'</strong>'+badge+'<span class="dealfoot">Открыть в amoCRM '+icon("external")+'</span></a>' : '<div class="dealbox"><strong>'+esc(title)+'</strong>'+badge+'</div>';
   });
   return cards[0]+(cards.length>1 ? '<details class="detail-extra"><summary>Другие сделки · '+(cards.length-1)+'</summary>'+cards.slice(1).join("")+'</details>' : "");
 }
@@ -1158,7 +1188,7 @@ function renderDetails() {
     )
     .join(
       "",
-    )}${editable() && x.channel !== "SMS" && (x.phone || (x.channel === "WhatsApp" && x.peer)) && chatChannels().includes("SMS") ? modalBtn("contact-sms", "mail", "Написать SMS") : ""}</section><details class="detailsection"><summary>Теги</summary>${editable() ? btn("tags", "plus", "Изменить теги") : ""}<div class="pillset">${(x.tags || []).map((t) => `<span class="chip">${esc(t)}</span>`).join("") || "<small>Нет тегов</small>"}</div></details><details class="detailsection"><summary>Задачи</summary>${editable() ? btn("task", "plus", "Добавить задачу") : ""}${(x.tasks || []).map((t) => `<label class="taskitem"><input type="checkbox" data-task="${esc(t.id)}" ${t.done ? "checked" : ""} ${!editable() ? "disabled" : ""}>${esc(t.text)}</label>`).join("") || "<small>Нет задач</small>"}</details>`;
+    )}${editable() && x.channel !== "SMS" && (x.phone || (x.channel === "WhatsApp" && x.peer)) && chatChannels().includes("SMS") ? modalBtn("contact-sms", "mail", "Написать SMS") : ""}</section><details class="detailsection"><summary>Теги</summary>${editable() ? btn("tags", "plus", "Изменить теги") : ""}<div class="pillset">${(x.tags || []).map((t) => `<span class="chip">${esc(t)}</span>`).join("") || "<small>Нет тегов</small>"}</div></details><details class="detailsection"><summary>Задачи</summary>${crmTaskList(x)}</details>`;
   for(const item of d.querySelectorAll("details")) item.open=sections.has(item.querySelector("summary")?.textContent);
 }
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");

@@ -56,7 +56,7 @@ function cardFrom(type, record, contacts, uid) {
   for (const group of groups) for (const [key,name] of group) keys.set(key,name);
   const responsibleId = crmId(record.responsible_user_id) ? String(record.responsible_user_id) : "";
   return { type,id:String(record.id),keys,groups,contactByKey,name:record.name,price:record.price,
-    responsibleId,assigned:type==="leads" && responsibleId === uid };
+    contacts, responsibleId,assigned:type==="leads" && responsibleId === uid };
 }
 
 export function dealReader(readEntity) {
@@ -69,7 +69,7 @@ export function dealReader(readEntity) {
       const ids = contactIds(record);
       if (ids.length > 100) fail(422, "В сделке слишком много связанных контактов.");
       for (let i = 0; i < ids.length; i += 5) {
-        const group = await Promise.all(ids.slice(i, i + 5).map(cid => readEntity("contacts", cid, uid).catch(error => {
+        const group = await Promise.all(ids.slice(i, i + 5).map(cid => readEntity("contacts", cid, uid, "leads").catch(error => {
           if (error.http === 403 || error.http === 404) return null;
           throw error;
         })));
@@ -157,4 +157,34 @@ export function recipientChoices(card, channel) {
   const visible = keys.filter(([key]) => key.startsWith("+") || (channel === "Telegram" && key.startsWith("tg:")));
   return visible.map(([key, name]) => ({ key, name, address: key.startsWith("tg:") ? "@" + key.slice(3) : key,
     ...(card.contactByKey?.get(key) ? { contactId:card.contactByKey.get(key) } : {}) }));
+}
+
+export function relatedDealReader(readCollection) {
+  const cache = new Map();
+  return (uid, contact) => {
+    const ids = [...new Set((contact._embedded?.leads || []).map(lead=>String(lead.id)).filter(crmId))];
+    if (!ids.length) return Promise.resolve([]);
+    const key = uid + ":" + contact.id;
+    const signature = ids.sort().join(",");
+    const now = Date.now();
+    const previous = cache.get(key);
+    if (previous?.signature === signature && previous.expires > now) return previous.result;
+    if (cache.size >= 300) cache.delete(cache.keys().next().value);
+    const allowed = new Set(ids);
+    const result = (async () => {
+      const cards = new Map();
+      for (let offset=0; offset<ids.length; offset+=80) {
+        const records = await readCollection("leads",uid,"id",ids.slice(offset,offset+80),"contacts");
+        for (const record of records) {
+          if (allowed.has(String(record.id)) && contactIds(record).includes(String(contact.id))) {
+            cards.set(String(record.id),cardFrom("leads",record,[contact],String(uid)));
+          }
+        }
+      }
+      return [...cards.values()];
+    })();
+    const entry = {signature,expires:now+30000,result};
+    cache.set(key,entry);
+    return result;
+  };
 }
