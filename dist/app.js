@@ -25,7 +25,7 @@ const esc = (s) =>
   );
 const ctx = new URLSearchParams(location.search);
 const dealMode = ["leads","contacts"].includes(ctx.get("entity")) && /^[1-9]\d{0,15}$/.test(ctx.get("entityId") || "");
-const workspaceMode = !dealMode && window.parent!==window && ctx.get("workspace")==="1";
+const workspaceMode = !dealMode;
 let workspaceScope = "mine";
 const requestedChannel = dealMode && ["Telegram","WhatsApp","MAX","ВКонтакте","SMS"].includes(ctx.get("channel")) ? ctx.get("channel") : "";
 const phoneMode = dealMode && ctx.get("mode") === "phone" && /^\+[1-9]\d{6,14}$/.test(ctx.get("phone") || "");
@@ -394,7 +394,20 @@ async function refresh() {
   if (active && aroundMessage) params.set("around",aroundMessage);
   if (dealFeedMode && feedParams.get("timeline")==="1") params.set("timeline","1");
   if (query.trim()) params.set("q",query.trim());
-  const s = await api("state?"+params);
+  let s;
+  try {
+    s = await api("state?"+params);
+  } catch (error) {
+    if (generation===refreshGeneration && token===session && [403,404,503].includes(error.http)) {
+      recentThreads.clear();
+      state={...state,chats:[],options:[]};
+      if (active) selectDraft("");
+      if ($("#modal")?.open && !["settings","login"].includes(activeModal)) closeModal();
+      BeChatVoice.stop();
+      render();
+    }
+    throw error;
+  }
   if (generation !== refreshGeneration || token!==session) return;
   for(const chat of s.chats)if(chat.typingMs>0)chat.typingUntil=Date.now()+chat.typingMs;
   const loadedBuild=document.documentElement.dataset.build;

@@ -194,17 +194,17 @@ const canReviewTeam = u => Boolean(one("SELECT 1 FROM corporate_channel_grants W
 const staffName = (uid,staff) => staff?.find(person=>person.uid===uid)?.name ||
   (uid ? one("SELECT name FROM amo_staff WHERE uid=?",uid)?.name : "") || "";
 async function loadCardFor(u, type, id, phone = "") {
-  if (env.AMO_TOKEN) return loadDeal(u, type, id, phone);
-  // The widget supplies identifiers for this employee's own conversations.
-  // Only an authoritative CRM read can grant access to a shared account.
-  if (!["leads","contacts"].includes(type) || !crmId(id)) bad(400,"Карточка недоступна");
-  const keys = new Map(automaticLinks.cardKeys(u.login, id).map(key => [key, ""]));
-  if (phone) {
-    const number = phoneNumber(phone);
-    if (!keys.has(number)) return { type, id, keys: new Map(), assigned: false };
-    return { type, id, keys: new Map([[number, ""]]), assigned: false };
+  if (type === "leads") return loadDeal(u,type,id,phone);
+  if (type !== "contacts" || !crmId(id)) bad(400,"Откройте сделку в amoCRM.");
+  // A standalone contact is never authority. Intersect its identities with a
+  // linked deal returned by CRM in this employee's own workspace.
+  const contact = await loadDeal(u,type,id,phone);
+  const mine = await loadWorkspace(u.uid,[String(u.uid)]);
+  for (const key of contact.keys.keys()) {
+    const lead = mine.get(key)?.find(item=>item.contactByKey.get(key)===id);
+    if (lead) return {...lead,keys:new Map([...contact.keys].filter(([k])=>lead.contactByKey.get(k)===id))};
   }
-  return { type, id, keys, assigned: false };
+  bad(404,"У контакта нет доступной сделки.");
 }
 const roleName = {
   founder: "Учредитель",
@@ -221,10 +221,9 @@ function canSendCorporate(u, row, card) {
 }
 
 function canSee(u, row, card) {
-  if (!row) return false;
+  if (!row || card?.type !== "leads" || !matchesDeal(row,card)) return false;
   const { accountId, smsRoute } = JSON.parse(row.meta);
   if (row.owner === corporateOwner) {
-    if (card?.type !== "leads" || !matchesDeal(row, card)) return false;
     const target = row.channel === "SMS" ? smsRoute : accountId;
     if (!target) return false;
     if (grants.granted(target,u.uid,"observe")) return true;
@@ -233,9 +232,9 @@ function canSee(u, row, card) {
     const sim = smsService.devices.route(smsRoute);
     return sim ? grants.granted(sim.id,u.uid,"send") : true;
   }
-  if (card) return row.owner === u.login && matchesDeal(row, card)
-    && (accountId ? accounts.hasPersonal(u.login, accountId) : card.assigned && row.channel === "SMS" && Boolean(smsService.active()));
-  return accountId ? row.owner === u.login : u.role !== "manager" || u.login === row.owner;
+  if (!card.assigned || row.owner !== u.login) return false;
+  if (accountId) return accounts.hasPersonal(u.login,accountId);
+  return row.channel === "SMS" ? Boolean(smsService.active()) : Boolean(configured[row.channel]);
 }
 
 function cardContext(req, url) {
@@ -248,7 +247,7 @@ function cardContext(req, url) {
 
 function accountOptions(u, deal) {
   if (u.role === "observer") return [];
-  const personal = personalAllowed(u);
+  const personal = deal.assigned && personalAllowed(u);
   const choices = accounts.choices(u, deal.assigned).filter(account => account.corporate || personal);
   if (deal.assigned && smsService.active()) choices.push({ id: "sms", channel: "SMS", label: smsService.active().sender, corporate: true });
   if (deal.assigned) for (const sim of smsService.devices.routes()) {
@@ -1288,7 +1287,13 @@ async function route(req, res) {
       });
       return json(res,{items,more});
     }
-    if (path === "/api/my-polls" && method==="GET") return json(res,{polls:cards.results(u)});
+    if (path === "/api/my-polls" && method==="GET") {
+      const mine=await loadWorkspace(u.uid,[String(u.uid)]);
+      return json(res,{polls:cards.results(u,id=>{
+        const row=one("SELECT * FROM chats WHERE id=?",id);
+        return row && chatKeys(row).some(key=>mine.get(key)?.some(lead=>canSee(u,row,lead)));
+      })});
+    }
     if (path === "/api/library" && method === "GET") return json(res,await searchGifs(url.searchParams));
     if (path === "/api/library/file" && method === "GET") {
       const bytes=await getAnimation(url.searchParams);
@@ -1297,26 +1302,35 @@ async function route(req, res) {
     }
     if (path === "/api/changes" && method === "GET") return listenChanges(u.login,url.searchParams.get("since"),res);
     if (path === "/api/contact-match") {
-      requireWrite(u);
-      if (method==="GET") {
-        const key=automaticLinks.due(u.login,url.searchParams.get("crmIdentities")==="1");
-        return json(res,{key,phone:key?.startsWith("+")?key:null});
-      }
-      if(method!=="POST") bad(405,"Требуется POST");
-      const v=parse(await readBody(req,65536)),key=v.key||normalPhone(v.phone);
-      if(!transaction(()=>automaticLinks.search(u.login,key,v.matches)))bad(400,"Контакт недоступен");
-      return json(res,{ok:true});
+      // Older frames poll this route. Never send unmatched identifiers to the browser.
+      if (method==="GET") return json(res,{key:null,phone:null});
+      bad(403,"Проверка контактов доступна только через сделку.");
     }
     if (path === "/api/contact-photos" && method === "POST") {
-      const {contacts,lead,leadFields} = parse(await readBody(req,65536));
+      const {contacts,lead} = parse(await readBody(req,65536));
       if (!Array.isArray(contacts) || contacts.length>100) bad(400,"Проверьте контакты сделки");
-      if (/^[1-9]\d{0,15}$/.test(String(lead)) && u.role!=="observer") {
-        transaction(()=>automaticLinks.card(u.login,String(lead),contacts,leadFields));
-        matchMaxCard(u.login,String(lead));
+      const deal=await loadCardFor(u,"leads",String(lead));
+      const byContact=new Map();
+      for(const [key,id] of deal.contactByKey) {
+        if (!id) continue;
+        if (!byContact.has(id)) byContact.set(id,{id,phones:[],usernames:[],messengerIds:[],photos:[]});
+        const item=byContact.get(id);
+        if (key.startsWith("+")) item.phones.push(key);
+        else if (key.startsWith("tg:")) item.usernames.push(key.slice(3));
+        else item.messengerIds.push(key);
       }
-      return json(res,contacts.filter(c=>c?.id).map(c=>({id:String(c.id),photos:
-        many("SELECT DISTINCT c.channel,a.jpeg FROM crm_chat_links l JOIN chats c ON c.id=l.chat JOIN avatars a ON a.chat=c.id WHERE l.owner=? AND l.lead=? AND l.contact=? AND c.owner=?",u.login,String(lead),String(c.id),u.login)
-        .map(r=>({channel:r.channel,src:"data:image/jpeg;base64,"+r.jpeg}))})));
+      if (deal.assigned && u.role!=="observer") {
+        transaction(()=>automaticLinks.card(u.login,deal.id,[...byContact.values()]));
+        matchMaxCard(u.login,deal.id);
+        for(const row of many("SELECT c.* FROM chats c JOIN avatars a ON a.chat=c.id WHERE c.owner=?",u.login)){
+          if(!canSee(u,row,deal)) continue;
+          const ids=new Set(chatKeys(row).map(k=>deal.contactByKey.get(k)).filter(Boolean));
+          if(ids.size!==1) continue;
+          const photo=one("SELECT jpeg FROM avatars WHERE chat=?",row.id);
+          if(photo) byContact.get([...ids][0]).photos.push({channel:row.channel,src:"data:image/jpeg;base64,"+photo.jpeg});
+        }
+      }
+      return json(res,contacts.filter(c=>crmId(c?.id)).map(c=>({id:String(c.id),photos:byContact.get(String(c.id))?.photos||[]})));
     }
     if (path.startsWith("/api/sender-photo/") && method==="GET") {
       const chat=await scopedChat(decodeURIComponent(path.slice("/api/sender-photo/".length)));
@@ -1343,19 +1357,8 @@ async function route(req, res) {
       return res.end(bytes);
     }
     if (path === "/api/deal-dialogs") {
-      requireWrite(u);
-      if (method === "GET") return json(res, many("SELECT * FROM chats ORDER BY rowid DESC")
-        .filter(r => canSee(u,r) && r.owner === u.login && !metadata(r).leadId)
-        .map(r => ({id:r.id,channel:r.channel,name:metadata(r).name})));
-      if (method !== "POST") bad(405,"Требуется POST");
-      const v = parse(await readBody(req,4096));
-      if (!/^[1-9]\d{0,15}$/.test(String(v.lead))) bad(400,"Не удалось определить сделку");
-      const row = one("SELECT * FROM chats WHERE id=?", trim(v.chat));
-      if (!row || row.owner !== u.login || !canSee(u,row)) bad(404,"Диалог недоступен");
-      const meta = JSON.parse(row.meta);
-      if (meta.leadId && String(meta.leadId) !== String(v.lead)) bad(409,"Диалог уже привязан к другой сделке");
-      saveMeta(row.id,{...meta,leadId:String(v.lead)});
-      return json(res,{ok:true});
+      if (method === "GET") return json(res,[]);
+      bad(403,"Привязка возможна только через контакт сделки в amoCRM.");
     }
     if (path === "/api/logout" && method === "POST") {
       auth.logout(req);
@@ -1454,12 +1457,13 @@ async function route(req, res) {
           run("INSERT OR IGNORE INTO analytics_visits VALUES(?,?)",u.uid,day);
       }
       const deal = await card();
+      if (!deal && url.searchParams.get("view")==="direct") bad(404,"Откройте диалог из сделки.");
       const requestedChannel = deal ? url.searchParams.get("channel") : null;
       const direct = deal && url.searchParams.get("view")==="direct";
       const requested = url.searchParams.get("active");
-      const scope = !deal && url.searchParams.get("workspace");
+      const scope = deal ? null : (url.searchParams.get("workspace") ?? "mine");
       const team = canReviewTeam(u);
-      if (scope && !["mine","team"].includes(scope)) bad(400,"Неизвестный список диалогов.");
+      if (scope !== null && !["mine","team"].includes(scope)) bad(400,"Неизвестный список диалогов.");
       if (scope === "team" && !team) bad(403,"Руководитель может выдать право «Контроль» для общего канала.");
       const [staff,mine] = await Promise.all([
         scope || deal?.responsibleId ? readStaff() : null,
@@ -1468,12 +1472,10 @@ async function route(req, res) {
       const group = staff?.find(person=>person.uid===String(u.uid) && person.eligible)?.group;
       const owners = scope === "team" ? (group ? staff.filter(person=>person.eligible && person.group===group && person.uid!==String(u.uid)).map(person=>person.uid) : []) : [String(u.uid)];
       const workspace = mine || (scope ? await loadWorkspace(u.uid,owners) : null);
-      // Only the standalone manager inbox is owner-exclusive. Deal and team
-      // scopes still need corporate candidates and their per-card checks.
-      const candidates = avatarIds ? many("SELECT * FROM chats WHERE id IN (SELECT value FROM json_each(?))",JSON.stringify(avatarIds)) :
-        direct ? many("SELECT * FROM chats WHERE id=?",requested) :
-        !workspace && !deal && u.role==="manager" ? many("SELECT * FROM chats WHERE owner=? ORDER BY rowid DESC",u.login) :
-        many("SELECT * FROM chats ORDER BY rowid DESC");
+      const baseQuery="SELECT * FROM chats WHERE owner IN (?,?)";
+      const candidates=many(baseQuery+(avatarIds ? " AND id IN (SELECT value FROM json_each(?))" :
+        direct ? " AND id=?" : " ORDER BY rowid DESC"),u.login,corporateOwner,
+        ...(avatarIds ? [JSON.stringify(avatarIds)] : direct ? [requested] : []));
       const ownerNames = new Map();
       const rows = candidates
         .flatMap((r) => {
@@ -1491,10 +1493,7 @@ async function route(req, res) {
           const identity = contextDeal && keys.find(key => contextDeal.keys.has(key));
           const contacts = new Set(keys.filter(key=>contextDeal?.keys.has(key) && contextDeal.contactByKey?.has(key))
             .map(key=>contextDeal.contactByKey.get(key)));
-          const contactId = contextDeal && !contextDeal.contactByKey
-            ? one("SELECT min(contact) AS id FROM crm_chat_links WHERE chat=? AND owner=? AND lead=? HAVING count(DISTINCT contact)=1",
-                r.id,u.login,contextDeal.id)?.id
-            : contacts.size===1 ? [...contacts][0] : null;
+          const contactId = contacts.size===1 ? [...contacts][0] : null;
           return [{ r, contextDeal, matching, m: { ...m,
             ...(contextDeal ? {contactId} : {}),
             ...(identity ? { name:contextDeal.keys.get(identity) || m.name } : {}),
@@ -1508,7 +1507,7 @@ async function route(req, res) {
         const ids=rows.map(({r})=>r.id);
         return json(res,{avatars:many("SELECT chat AS id,digest,jpeg FROM avatars WHERE chat IN (SELECT value FROM json_each(?))",JSON.stringify(ids))});
       }
-      const dealsByChat=automaticLinks.dealsFor(u.login);
+
       const compact = direct || url.searchParams.get("view")==="inbox", feedOnly = url.searchParams.get("view")==="feed";
       const activeId = rows.find(({m})=>m.id===requested)?.m.id || rows[0]?.m.id;
       const options = deal && !feedOnly && !direct ? accountOptions(u, deal).filter(item=>!requestedChannel || item.channel===requestedChannel) : [];
@@ -1537,7 +1536,7 @@ async function route(req, res) {
         return {
         ...m,
         accountLabel: senderNames.get(m.accountId),
-        linkedLeads:workspace ? matching.map(card=>card.id) : dealsByChat.get(m.id)||[],
+        linkedLeads:workspace ? matching.map(card=>card.id) : [contextDeal.id],
         ...(workspace ? {linkedLeadNames:Object.fromEntries(matching.map(card=>[card.id,card.name]))} : {}),
         ...(typingUntil.get(m.id)>Date.now()?{typingMs:typingUntil.get(m.id)-Date.now()}:{}),
         ...(presenceByChat.has(m.id)
@@ -1549,7 +1548,7 @@ async function route(req, res) {
           if(original.content) original.content=normalizedCallContent(m.channel,original.content);
           if(original.card) {
             const id=original.card.id;
-            original.card={kind:original.card.kind,title:original.card.title,href:"/share/"+id+(original.side==="note" ? "?access="+auth.fileLink(req,"card-"+id).split("download=")[1] : "")};
+            original.card={kind:original.card.kind,title:original.card.title,href:"/share/"+id+(original.side==="note" ? "?lead="+contextDeal.id+"&access="+auth.fileLink(req,"card-"+id).split("download=")[1] : "")};
           }
           for (const file of [original.file,...(original.files||[])]) if(file) {
             const fileScope = contextDeal ? (contextDeal.type === "leads" ? {lead:contextDeal.id} : {entity:contextDeal.type,entityId:contextDeal.id}) : {};
@@ -1660,61 +1659,7 @@ async function route(req, res) {
         const deal = context ? await card() : await loadCardFor(u, v.entity, String(v.entityId));
         return json(res, { id: await openDealChat(u, deal, v) });
       }
-      const channel = v.channel,
-        name = trim(v.name) || trim(v.peer),
-        accountId = accounts.pick(u.login, String(channel));
-      if (channel !== "SMS" && !personalAllowed(u)) bad(403,personalRestriction);
-      if (!name || (channel === "SMS" ? !smsService.active() : !accountId))
-        bad(400, "Подключите канал и укажите получателя");
-      let peer = trim(v.peer);
-      const phoneSearch = v.lookup === "phone" || ["WhatsApp","SMS"].includes(channel);
-      let recipientPhone = phoneSearch ? normalPhone(peer) : "";
-      if (phoneSearch && !recipientPhone) bad(400,"Укажите номер с кодом страны");
-      if (channel !== "SMS") {
-        const existing = recipientPhone && one("SELECT meta FROM chats WHERE owner=? AND channel=? AND json_extract(meta,'$.accountId')=? AND json_extract(meta,'$.phone')=?",u.login,channel,accountId,recipientPhone);
-        if (existing) peer = JSON.parse(existing.meta).remotePeer;
-        else if (channel==="ВКонтакте" && phoneSearch) bad(422,"Среди доступных контактов ВКонтакте нет собеседника с таким номером. Проверьте видимость номера в его профиле.");
-        else peer = await accounts.resolvePeer(accountId,recipientPhone || peer);
-      }
-      const extra = recipientPhone ? {phone:recipientPhone} : {};
-      if (
-        ["leads", "contacts"].includes(v.entity) &&
-        /^[1-9]\d*$/.test(v.entityId)
-      ) {
-        extra[v.entity === "leads" ? "leadId" : "contactId"] = v.entityId;
-        const entity = await readEntity(v.entity, v.entityId, u.uid);
-        if (entity && v.entity === "leads") {
-          extra.deal = entity.name;
-          extra.amount = entity.price;
-        }
-      }
-      let phone;
-      if (channel === "SMS") {
-        try {
-          phone = smsCore.normalize(v.peer);
-        } catch (e) {
-          bad(400, e.message);
-        }
-      }
-      const row =
-        channel === "SMS"
-          ? smsService.chatFor(smsService.active(), phone, name, u.login, extra)
-          : getChat(
-              channel,
-              accountId ? accountId + ":" + peer : peer,
-              name,
-              u.login,
-              accountId ? { ...extra, accountId, remotePeer: peer } : extra,
-            );
-      if (!canSee(u, row)) bad(403, "Контакт ведёт другой менеджер");
-      const previous = JSON.parse(row.meta);
-      if (extra.leadId && previous.leadId && String(previous.leadId)!==String(extra.leadId))
-        bad(409,"Этот диалог уже связан с другой сделкой");
-
-      if (Object.keys(extra).length)
-        saveMeta(row.id, { ...JSON.parse(row.meta), ...extra });
-      automaticLinks.reconcile({...row,meta:JSON.stringify({...JSON.parse(row.meta),...extra})});
-      return json(res, { id: row.id });
+      bad(403,"Начните переписку из сделки amoCRM.");
     }
     if (path === "/api/templates" && method === "POST") {
       const tid = trim(v.id, 100),
@@ -1905,7 +1850,7 @@ async function route(req, res) {
   res.end(method === "HEAD" ? undefined : data);
 }
 const cards=cardPages(db,{origin:authSettings.origin,secret:authSettings.clientSecret,readBody,notify:signal,canWrite:requireWrite,
-  privateUser:(id,url,chat)=>{const u=auth.fileUser("card-"+id,url.searchParams.get("access"));visibleChat(chat,u);return u;}});
+  privateUser:async(id,url,chat)=>{const u=auth.fileUser("card-"+id,url.searchParams.get("access"));visibleChat(chat,u,await loadCardFor(u,"leads",url.searchParams.get("lead")));return u;}});
 createServer((req, res) =>
   route(req, res).catch((e) => {
     if (req.url?.startsWith("/api/files/")) console.warn("File retrieval:",e.http||500, e.http ? e.message : [e.name,e.cause?.code,String(e.stack||"").match(/main\.mjs:(\d+):\d+/)?.[1]]);

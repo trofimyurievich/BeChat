@@ -63,7 +63,17 @@ test("real HTTP server authenticates CRM employees in widget, web and iOS and is
   const stub = join(dir, "provider.mjs");
   writeFileSync(
     stub,
-    `globalThis.fetch=async(url,o={})=>{const u=new URL(url);if(u.origin!=="https://lcns.amocrm.ru")throw Error("Unexpected external destination");if(u.pathname==="/oauth2/access_token"){const v=JSON.parse(o.body);if(v.code!=="crm-code"||v.grant_type!=="authorization_code"||v.redirect_uri!=="https://bechat.onbequick.ru/auth/callback"||v.client_secret!==process.env.AMO_CLIENT_SECRET)return new Response(null,{status:403});return Response.json({access_token:"test-employee",refresh_token:"private-test"})}if(o.headers.Authorization!=="Bearer test-employee")return new Response(null,{status:401});if(u.pathname==="/api/v4/account")return Response.json({id:501,current_user_id:33});if(u.pathname==="/api/v4/users/33")return Response.json({id:33,name:"Тестовый сотрудник"});throw Error("Unknown endpoint")}`,
+    `globalThis.fetch=async(url,o={})=>{const u=new URL(url);if(u.origin!=="https://lcns.amocrm.ru")throw Error("Unexpected external destination");if(u.pathname==="/oauth2/access_token"){const v=JSON.parse(o.body);if(v.code!=="crm-code"||v.grant_type!=="authorization_code"||v.redirect_uri!=="https://bechat.onbequick.ru/auth/callback"||v.client_secret!==process.env.AMO_CLIENT_SECRET)return new Response(null,{status:403});return Response.json({access_token:"test-employee",refresh_token:"private-test"})}if(o.headers.Authorization==="Bearer crm-test"){
+      const lead={id:999,responsible_user_id:33,_embedded:{contacts:[{id:321}]}};
+      const contact={id:321,custom_fields_values:[{field_code:"PHONE",values:[{value:"+79990000001"}]}]};
+      const users=[31,32,33,34].map(id=>({id,rights:{is_active:true,group_id:1}}));
+      const route=u.pathname.slice(8);
+      const data={leads:{_embedded:{leads:[lead]}},contacts:{_embedded:{contacts:[contact]}},users:{_embedded:{users}},
+        "contacts/321":contact,"leads/999":lead,"leads/456":{id:456,responsible_user_id:33},
+        "leads/457":{id:457},"leads/987":{id:987,responsible_user_id:33}};
+      return data[route]?Response.json(data[route]):new Response(null,{status:404});
+    }
+    if(o.headers.Authorization!=="Bearer test-employee")return new Response(null,{status:401});if(u.pathname==="/api/v4/account")return Response.json({id:501,current_user_id:33});if(u.pathname==="/api/v4/users/33")return Response.json({id:33,name:"Тестовый сотрудник"});throw Error("Unknown endpoint")}`,
   );
   const child = spawn(
     process.execPath,
@@ -73,6 +83,7 @@ test("real HTTP server authenticates CRM employees in widget, web and iOS and is
       env: {
         ...process.env,
         ...env,
+        AMO_TOKEN:"crm-test",
         BECHAT_DB: join(dir, "test.db"),
         HOST: "127.0.0.1",
         PORT: String(port),
@@ -260,6 +271,32 @@ test("real HTTP server authenticates CRM employees in widget, web and iOS and is
     insertMessage.run(id,privateChat,null,JSON.stringify({id,side:i===254?"note":"in",at:days[i%2],text:"fixture"}));
   }
   seed.close();
+  const privacy=new DatabaseSync(join(dir,"test.db"));
+  for (const [id,owner,phone] of [["unlinked","amo:501:33","+79990000002"],["private-corp","bechat:corporate","+79990000003"],["team-deal","bechat:corporate","+79990000001"]]) {
+    privacy.prepare("INSERT INTO chats VALUES(?,?,?,?,?)").run(id,"Telegram",id,owner,
+      JSON.stringify({name:id,accountId:owner==="bechat:corporate"?"company":personalAccount,phone,leadId:"999",pinned:true}));
+    privacy.prepare("INSERT INTO avatars VALUES(?,?,?)").run(id,"v1","cGhvdG8=");
+  }
+  for(const uid of [31,32,34]) privacy.prepare("INSERT INTO corporate_channel_grants VALUES('company',?,'observe')").run(String(uid));
+  privacy.close();
+  for (const uid of [31,32,33,34]) {
+    const headers=auth(accounts[uid]);
+    assert.equal((await req("/api/state?view=direct&active=unlinked","GET",undefined,headers)).status,404);
+    assert.equal((await req("/api/state?lead=998","GET",undefined,headers)).status,404);
+    for (const query of ["","?view=inbox&q=unlinked","?workspace=mine","?view=direct&active=unlinked&lead=999",
+        "?workspace=mine&avatars=unlinked,private-corp",...(uid===33?[]:["?workspace=team"])]) {
+      const response=await ok("/api/state"+query,"GET",undefined,headers);
+      assert.ok(!(response.chats||response.avatars).some(row=>["unlinked","private-corp"].includes(row.id)));
+      if(query==="?workspace=team") assert.deepEqual(response.chats.map(c=>c.id),["team-deal"]);
+    }
+    for(const path of ["chats/unlinked/search?q=test","chats/private-corp/media?lead=999","avatar/unlinked?lead=999","avatar/private-corp?lead=999"])
+      assert.equal((await req("/api/"+path,"GET",undefined,headers)).status,404);
+    assert.deepEqual(await ok("/api/contact-match","GET",undefined,headers),{key:null,phone:null});
+    assert.deepEqual(await ok("/api/deal-dialogs","GET",undefined,headers),[]);
+  }
+  assert.equal((await req("/api/chats","POST",{channel:"Telegram",peer:"123"},auth(accounts[33]))).status,403);
+  assert.equal((await req("/api/files/"+privateFile+"?lead=999","GET",undefined,auth(accounts[33]))).status,200);
+  assert.equal((await req("/api/state?entity=contacts&entityId=321","GET",undefined,auth(accounts[33]))).status,200);
   const proof2=rand(), cachedClaims=claims(33);
   await widget(33,rand(),cachedClaims);
   const resumeData=await ok("/auth/widget","POST",{challenge:digest(proof2),allowResume:true},{"X-Auth-Token":jwt(cachedClaims),Origin:crm});
@@ -273,7 +310,7 @@ test("real HTTP server authenticates CRM employees in widget, web and iOS and is
   assert.equal((await exchange(next.ticket,proof2,"widget")).status,200);
   await ok("/api/contact-photos","POST",{lead:"999",contacts:[{id:"321",phones:["8 (999) 000-00-01"]}]},auth(accounts[33]));
   assert.equal((await ok("/api/state?entity=leads&entityId=999","GET",undefined,auth(accounts[33]))).chats[0].id,privateChat);
-  assert.equal((await ok("/api/state?entity=leads&entityId=999","GET",undefined,auth(accounts[31]))).chats.length,0);
+  assert.equal((await ok("/api/state?entity=leads&entityId=999","GET",undefined,auth(accounts[31]))).chats.some(c=>c.id===privateChat),false);
   const avatars="/api/state?entity=leads&entityId=999&avatars="+privateChat;
   assert.deepEqual((await ok(avatars,"GET",undefined,auth(accounts[33]))).avatars,[{id:privateChat,digest:"photo-v1",jpeg:"cGhvdG8="}]);
   assert.deepEqual((await ok(avatars,"GET",undefined,auth(accounts[31]))).avatars,[]);
@@ -298,13 +335,12 @@ test("real HTTP server authenticates CRM employees in widget, web and iOS and is
   change.prepare("UPDATE chats SET meta=json_set(meta,'$.username','example_test') WHERE id=?").run(privateChat);
   change.close();
   await ok("/api/contact-photos","POST",identifiers,auth(accounts[33]));
-  assert.equal((await ok("/api/deal-timeline?lead=987","GET",undefined,auth(accounts[33]))).items.length,250);
+  assert.equal((await ok("/api/deal-timeline?lead=987","GET",undefined,auth(accounts[33]))).items.length,0);
   await ok("/api/contact-photos","POST",{...identifiers,leadFields:{usernames:[]}},auth(accounts[33]));
   assert.equal((await ok("/api/deal-timeline?lead=987","GET",undefined,auth(accounts[33]))).items.length,0);
   const linkChat = uid => req("/api/deal-dialogs", "POST", {chat:privateChat,lead:"456"}, auth(accounts[uid]));
-  assert.equal((await linkChat(31)).status, 404);
-  assert.equal((await ok("/api/deal-dialogs","GET",undefined,auth(accounts[33])))[0].id, privateChat);
-  assert.equal((await linkChat(33)).status, 200);
+  assert.equal((await linkChat(31)).status, 403);
+  assert.equal((await linkChat(33)).status, 403);
   assert.equal((await ok("/api/state?entity=leads&entityId=456","GET",undefined,auth(accounts[33]))).chats.length, 0);
   assert.equal((await ok("/api/state?entity=leads&entityId=457","GET",undefined,auth(accounts[33]))).chats.length, 0);
   assert.equal((await ok("/api/state?entity=leads&entityId=456","GET",undefined,auth(accounts[31]))).chats.length, 0);
@@ -323,7 +359,7 @@ test("real HTTP server authenticates CRM employees in widget, web and iOS and is
           auth(accounts[uid]),
         )
       ).status,
-      uid === 33 ? 200 : 404,
+      404,
     );
   }
   for (const lane of ["web", "ios"]) {

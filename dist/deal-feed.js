@@ -36,29 +36,6 @@ window.addEventListener("keydown",event=>{
 });
 
 if (dealFeedMode) {
-  let looking=null, wake=null;
-  window.addEventListener("message",e=>{
-    if (e.origin===window.BECHAT_CONFIG?.crmOrigin && e.source===parent && e.data?.type==="bechat:crm:matches" && looking && (e.data.key||e.data.phone)===looking) wake?.(e.data.matches);
-  });
-  window.addEventListener("DOMContentLoaded",async()=>{
-    const pause=ms=>new Promise(done=>setTimeout(done,ms));
-    while(true) {
-      if (!token || !editable() || document.hidden) {await pause(2500);continue;}
-      try {
-        const match=await api("contact-match?crmIdentities="+(feedParams.get("crmIdentities")==="1"?"1":"0"));looking=match.key||match.phone;
-        if (!looking) {await pause(15000);continue;}
-        const matches=await new Promise(done=>{
-          const timer=setTimeout(()=>done(null),15000);
-          wake=value=>{clearTimeout(timer);done(value);};
-          parent.postMessage({type:"bechat:crm:find",key:looking,phone:looking.startsWith("+")?looking:null},window.BECHAT_CONFIG.crmOrigin);
-        });
-        if(Array.isArray(matches)) await api("contact-match","POST",{key:looking,matches});
-        else await pause(15000);
-      } catch {await pause(15000);}
-      finally {looking=null;wake=null;}
-      await pause(750);
-    }
-  },{once:true});
   document.body.classList.add("deal-feed");
   const panel = document.createElement("section");
   panel.id = "deal-conversations";

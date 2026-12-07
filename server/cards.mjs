@@ -61,10 +61,11 @@ export function cardPages(db,{readBody,origin,secret,privateUser,canWrite,notify
   }
   prune();
   const timer=scheduleDatabaseTask("polls",30000,prune);
-  function results(user) {
+  function results(user,allowed=()=>true) {
     prune();
     const out=[];
     for(const row of q(pollRows+" ORDER BY json_extract(m.body,'$.at') DESC").all()) {
+      if(!allowed(row.chat))continue;
       const m=JSON.parse(row.body), card=m.card;
       const owner=card.owner || (JSON.parse(row.meta).accountId?row.owner:null);
       if(owner ? owner!==user.login : !m.author || q("SELECT COUNT(*) AS n FROM amo_staff WHERE name=?").get(m.author).n!==1 || user.name!==m.author)continue;
@@ -93,7 +94,7 @@ export function cardPages(db,{readBody,origin,secret,privateUser,canWrite,notify
         error(404,"Карточка недоступна");
       }
       const m=JSON.parse(row.body),card=m.card;
-      const staff=m.side==="note"?privateUser(id,url,row.chat):null;
+      const staff=m.side==="note"?await privateUser(id,url,row.chat):null;
       if(!staff && m.side!=="out")error(404,"Карточка недоступна");
       const match=/(?:^|;\s*)bechat-voter=([a-f\d-]+)(?:;|$)/i.exec(req.headers.cookie||"");
       const cookie=uuid.test(match?.[1]||"")?match[1]:null;

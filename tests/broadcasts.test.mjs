@@ -6,17 +6,17 @@ import { httpFixture } from "./http-fixture.mjs";
 import { setTimeout as delay } from "node:timers/promises";
 
 test("broadcast journal survives a lost response, process death and a second client", {timeout:30000}, async t => {
-  const { db, boot, stop, close, login, events } = await httpFixture();
+  const { db, boot, stop, close, login, events } = await httpFixture(undefined,{deals:true});
   t.after(close);
   const manager = await login(33), other = await login(32), observer = await login(34);
   for (const id of ["one","two"]) db.prepare("INSERT INTO chats VALUES(?,?,?,?,?)")
-    .run(id,"Telegram",id,"amo:501:33",JSON.stringify({name:id}));
+    .run(id,"Telegram",id,"amo:501:33",JSON.stringify({name:id,phone:id==="one"?"+79990000001":"+79990000002"}));
   const plan = (text, chats=["one"]) => ({
     id:randomUUID(), text, rows:chats.map(chat => ({chat,account:""})),
   });
   const send = (api,batch,index=0,status=200,extra={}) => {
     const {chat,id} = batch.rows[index];
-    return api("chats/"+chat+"/messages",{id,broadcast:batch.id,text:batch.text,side:"out",...extra},status);
+    return api("chats/"+chat+"/messages?lead=102",{id,broadcast:batch.id,text:batch.text,side:"out",...extra},status);
   };
   const statuses = async api => (await api()).batch.rows.map(r=>r.status);
   const log = () => readFileSync(events,"utf8").trim().split("\n");
@@ -27,7 +27,7 @@ test("broadcast journal survives a lost response, process death and a second cli
   assert.deepEqual((await manager("broadcasts",input)).batch,batch);
   await manager("broadcasts",plan("conflict"),409);
   await send(manager,batch,0,409,{text:"changed"});
-  await send(other,batch,0,409);
+  await send(other,batch,0,404);
   await manager("chats/one/messages?entity=leads&entityId=101",{
     id:batch.rows[0].id,broadcast:batch.id,text:batch.text,side:"out",
   },404);
