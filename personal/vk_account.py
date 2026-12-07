@@ -92,6 +92,8 @@ class VK(Runtime):
                     if peer["type"] != "user":
                         continue
                     key = peer["id"]
+                    if not await self.in_deal(key, profiles.get(key, {}).get("mobile_phone")):
+                        continue
                     mark = entry["conversation"].get("out_read")
                     if mark:
                         emit("receipt", peer=str(key), basis="id", position=mark)
@@ -149,6 +151,8 @@ class VK(Runtime):
                     emit("receipt", peer=str(event[1]), basis="id", position=event[2])
                     continue
                 if event[0] != 4 or not 0 < event[3] < 2000000000:
+                    continue
+                if not await self.in_deal(event[3]):
                     continue
                 for m in (await self.api("messages.getById",message_ids=event[1]))["items"]:
                     await save_message(str(event[3]),None,m,False)

@@ -51,6 +51,32 @@ class Runtime:
         self.checkpoints = sqlite3.connect(self.dir / "history.sqlite", isolation_level=None)
         self.checkpoints.execute("CREATE TABLE IF NOT EXISTS cursors(peer TEXT PRIMARY KEY, newest INTEGER)")
         self.profiles = set()
+        self.checks = {}
+        self.check_id = 0
+
+    async def in_deal(self, peer, phone=None, username=None, user_id=None):
+        for delay in (1, 4, 12):
+            try:
+                return await self.check_deal(peer, phone, username, user_id)
+            except (asyncio.TimeoutError, ConnectionError):
+                await asyncio.sleep(delay)
+        return await self.check_deal(peer, phone, username, user_id)
+
+    async def check_deal(self, peer, phone, username, user_id):
+        # Only identity fields cross the local pipe before CRM verification.
+        self.check_id += 1
+        key = self.check_id
+        future = asyncio.get_running_loop().create_future()
+        self.checks[key] = future
+        try:
+            emit("deal_check", check=key, peer=str(peer), phone=str(phone or ""),
+                 username=username, userId=str(user_id or ""))
+            result = await asyncio.wait_for(future, 60)
+            if result is None:
+                raise ConnectionError("CRM verification unavailable")
+            return result is True
+        finally:
+            self.checks.pop(key, None)
 
     def cursor(self, peer):
         row = self.checkpoints.execute("SELECT newest FROM cursors WHERE peer=?", (str(peer),)).fetchone()
@@ -138,6 +164,11 @@ async def run():
             try:
                 data = json.loads(line)
                 op = data.get("op")
+                if op == "deal_checked":
+                    pending = worker.checks.get(data.get("check"))
+                    if pending and not pending.done():
+                        pending.set_result(data.get("allowed"))
+                    continue
                 if op == "answer":
                     if not worker.answer.full():
                         worker.answer.put_nowait(data["answer"])

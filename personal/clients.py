@@ -175,12 +175,16 @@ class Telegram(Runtime):
             if event.is_private:
                 peer=await event.get_chat()
                 if isinstance(peer,User) and not peer.bot and not peer.is_self:
+                    if not await self.in_deal(peer.id, peer.phone, peer.username):
+                        return
                     await self.contact(peer)
-                await process(event.message,peer,False)
+                    await process(event.message,peer,False)
         async def collect():
             async for dialog in c.iter_dialogs(limit=None):
                 peer = dialog.entity
                 if not isinstance(peer, User) or peer.bot or peer.is_self or peer.id == 777000:
+                    continue
+                if not await self.in_deal(peer.id, peer.phone, peer.username):
                     continue
                 await self.contact(peer, snapshot=True)
                 if dialog.dialog.read_outbox_max_id:
@@ -355,6 +359,8 @@ class WhatsApp(Runtime):
                 except Exception:
                     pass
             peer = chat.User + ("@lid" if chat.Server == "lid" else "")
+            if not await self.in_deal(peer):
+                return
             name=item.Info.Pushname if not source.IsFromMe else peer
             if item.IsViewOnce or item.IsViewOnceV2 or item.IsViewOnceV2Extension:
                 message(peer,item.Info.ID,name,"",source.IsFromMe,item.Info.Timestamp,
@@ -415,6 +421,8 @@ class WhatsApp(Runtime):
                     except Exception:
                         pass
                 peer = jid.User + ("@lid" if jid.Server == "lid" else "")
+                if not await self.in_deal(peer):
+                    continue
                 await self.contact(jid, getattr(conv,"name","") or None)
                 for entry in conv.messages:
                     item = entry.message
@@ -669,6 +677,8 @@ class Max(Runtime):
                     seen.add(chat.id)
                     other = client.get_chat_id(chat.id, me.id)
                     user = await client.get_user(other) if other != me.id else None
+                    if not await self.in_deal(chat.id, getattr(user, "phone", None), user_id=other):
+                        return
                     if user:
                         await self.contact(user)
                     mark = chat.participants.get(other, 0) if other != me.id else 0
@@ -717,12 +727,13 @@ class Max(Runtime):
             if event.chat_id is not None and client.me:
                 chat = await client.get_chat(event.chat_id)
                 if chat and chat.is_dialog:
-                    await process(event,chat,False)
                     peer = client.get_chat_id(chat.id,client.me.contact.id)
-                    if peer != client.me.contact.id and chat.id not in self.profiles:
-                        user = await client.get_user(peer)
-                        if user:
-                            await self.contact(user)
+                    user = await client.get_user(peer) if peer != client.me.contact.id and chat.id not in self.profiles else None
+                    if not await self.in_deal(chat.id, getattr(user, "phone", None), user_id=peer):
+                        return
+                    if user:
+                        await self.contact(user)
+                    await process(event,chat,False)
         await c.start()
 
     async def identify_max(self, phone):

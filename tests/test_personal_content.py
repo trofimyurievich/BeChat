@@ -13,6 +13,35 @@ class MaxContentTest(unittest.TestCase):
         lines = subprocess.check_output([sys.executable, "-B", "-c", code], cwd=PERSONAL)
         return [json.loads(line) for line in lines.splitlines()]
 
+    def test_deal_check_matches_replies_and_fails_closed(self):
+        events = self.run_worker_code("""
+import asyncio, tempfile, worker
+async def test():
+    with tempfile.TemporaryDirectory() as directory:
+        w = worker.Runtime(directory, False)
+        first = asyncio.create_task(w.in_deal(123))
+        second = asyncio.create_task(w.in_deal(456))
+        await asyncio.sleep(0)
+        w.checks[2].set_result(False)
+        w.checks[1].set_result(True)
+        assert await first and not await second
+        assert not w.checks
+        third = asyncio.create_task(w.check_deal(789, None, None, None))
+        await asyncio.sleep(0)
+        w.checks[3].set_result(None)
+        try:
+            await third
+        except ConnectionError:
+            pass
+        else:
+            raise AssertionError("missing CRM verification")
+        assert not w.checks
+        w.checkpoints.close()
+asyncio.run(test())
+""")
+        self.assertEqual([e["peer"] for e in events], ["123", "456", "789"])
+        self.assertTrue(all(set(e) == {"type","check","peer","phone","username","userId"} for e in events))
+
     def test_presence_preserves_exact_time_and_respects_hidden_time(self):
         events = self.run_worker_code("""
 import sys

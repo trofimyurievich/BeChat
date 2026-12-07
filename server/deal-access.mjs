@@ -6,7 +6,7 @@ export function phoneNumber(value) {
   try { return smsCore.normalize(value); } catch { return ""; }
 }
 
-function identifiers(record) {
+export function identifiers(record) {
   const values = new Set();
   for (const field of record.custom_fields_values || []) {
     const label = String(field.field_name || "").toLowerCase();

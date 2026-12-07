@@ -1,3 +1,4 @@
+import { companyPeerReader } from "./peer-access.mjs";
 import release from "../package.json" with { type: "json" };
 import { chatKeys, crmLinks, telegramName } from "./crm-links.mjs";
 import { organizationSms } from "./organization-sms.mjs";
@@ -177,7 +178,25 @@ function listenChanges(login,since,res) {
 function normalPhone(value) {
   try { return smsCore.normalize(value); } catch { return ""; }
 }
+const checkCompanyPeer=companyPeerReader(crmOrigin,env.AMO_TOKEN);
 const accounts = createPersonal(db, (value) => transaction(() => ingest(value)), {
+  async checkPeer(account,event) {
+    const corporate=account.owner===corporateOwner;
+    const uid=corporate ? String(env.BECHAT_FOUNDER_ID) : account.owner.split(":").at(-1);
+    const owners=corporate ? accounts.corporateMembers(account.id) : [uid];
+    if (!crmId(uid) || !owners.length || !owners.every(crmId)) return false;
+    const peer=String(event.peer);
+    const row=one("SELECT channel,peer,meta FROM chats WHERE owner=? AND channel=? AND peer=?",
+      account.owner,account.channel,account.id+":"+peer);
+    const keys=chatKeys({channel:account.channel,peer,meta:JSON.stringify({
+      remotePeer:peer,phone:event.phone,username:event.username,userId:event.userId
+    })});
+    if (row) keys.push(...chatKeys(row));
+    if (!keys.length) return false;
+    if (corporate) return checkCompanyPeer(uid,keys);
+    const workspace=await loadWorkspace(uid,owners);
+    return keys.some(key=>workspace.has(key));
+  },
   restoreChats(account) {
     const updated = transaction(() => restoreMaxChats(db, account));
     for (const id of updated) signal(id);
@@ -194,7 +213,11 @@ const canReviewTeam = u => Boolean(one("SELECT 1 FROM corporate_channel_grants W
 const staffName = (uid,staff) => staff?.find(person=>person.uid===uid)?.name ||
   (uid ? one("SELECT name FROM amo_staff WHERE uid=?",uid)?.name : "") || "";
 async function loadCardFor(u, type, id, phone = "") {
-  if (type === "leads") return loadDeal(u,type,id,phone);
+  if (type === "leads") {
+    const deal=await loadDeal(u,type,id,phone);
+    checkCompanyPeer.remember(deal);
+    return deal;
+  }
   if (type !== "contacts" || !crmId(id)) bad(400,"Откройте сделку в amoCRM.");
   // A standalone contact is never authority. Intersect its identities with a
   // linked deal returned by CRM in this employee's own workspace.

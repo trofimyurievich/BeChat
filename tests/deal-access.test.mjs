@@ -50,3 +50,26 @@ test("workspace overlaps bounded contact batches and never imports an unrelated 
   assert.equal(await read("7",["7"]),result);
   assert.equal(calls,4);
 });
+
+test("background sync requires an exact identity linked to a deal, including on shared lines",async()=>{
+  const {companyPeerReader}=await import("../server/peer-access.mjs");
+  let requests=0;
+  const match=companyPeerReader("https://fixture.amocrm.ru","fake",async url=>{
+    requests++;
+    const phone=value=>({field_code:"PHONE",values:[{value}]});
+    assert.equal(url.origin,"https://fixture.amocrm.ru");
+    if(url.pathname.endsWith("/leads"))return new Response(null,{status:204});
+    assert.equal(url.searchParams.get("with"),"leads");
+    return Response.json({_embedded:{contacts:[
+      {id:1,custom_fields_values:[phone("+79990000001")]},
+      {id:2,custom_fields_values:[phone("+79990000002")],_embedded:{leads:[{id:11}]}}
+    ]}});
+  });
+  assert.equal(await match("31",["+79990000001"]),false);
+  assert.equal(await match("31",["+79990000002"]),true);
+  assert.equal(await match("31",["+79990000003"]),false);
+  assert.equal(await match("31",["+79990000002"]),true);
+  assert.equal(requests,5);
+  const broken=companyPeerReader("https://fixture.amocrm.ru","fake",async()=>new Response(null,{status:503}));
+  await assert.rejects(broken("31",["+79990000003"]));
+});

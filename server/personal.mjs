@@ -167,6 +167,14 @@ export function createPersonal(db, onMessage, options = {}) {
     function onLine(line) {
       if (line.length > 13 * 1024 * 1024 || running.get(a.id) !== live) return;
       const event = JSON.parse(line);
+      if (event.type === "deal_check" && live.online) {
+        const reply=allowed=>{
+          if (running.get(a.id)===live && live.online && child.stdin.writable)
+            child.stdin.write(JSON.stringify({op:"deal_checked",check:event.check,allowed})+"\n");
+        };
+        Promise.resolve().then(()=>options.checkPeer?.(a,event)).then(ok=>reply(ok===true),()=>reply(null));
+        return;
+      }
       if (event.type === "result") {
         const p = live.waiting.get(event.request);
         if (!p) return;

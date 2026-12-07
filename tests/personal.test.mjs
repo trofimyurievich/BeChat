@@ -55,7 +55,7 @@ test("pairing, private messages, revocation and shared-account isolation", async
     processes.push(child);
     return child;
   }
-  const a = createPersonal(db, (e) => events.push(e), { env, launch });
+  const a = createPersonal(db, (e) => events.push(e), { env, launch, checkPeer:async(a,event)=>event.peer==="123" });
   const own = { login: "amo:11" },
     other = { login: "amo:12" };
   await assert.rejects(
@@ -82,6 +82,11 @@ test("pairing, private messages, revocation and shared-account isolation", async
     });
     assert.ok(!events.find((e) => e.remoteId === "too-early"));
     child.send({ type: "ready", identity: "111", label: "My profile" });
+    for(const peer of ["123","456"]){
+      child.send({type:"deal_check",check:1,peer});
+      await new Promise(resolve=>setImmediate(resolve));
+      assert.deepEqual(requests.at(-1),{op:"deal_checked",check:1,allowed:peer==="123"});
+    }
     if(channel==="Telegram"){
       child.send({type:"typing",peer:"123",active:true});
       assert.equal(events.at(-1).peer,a.pick(own.login,channel)+":123");
