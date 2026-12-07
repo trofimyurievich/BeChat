@@ -1679,7 +1679,7 @@ async function route(req, res) {
       const history="SELECT m.body,m.remote,v.edited_text,v.reaction FROM messages m LEFT JOIN message_views v ON v.message=m.id AND v.login=? WHERE m.chat=? AND COALESCE(v.hidden,0)=0";
       const recentMessages=db.prepare(`${history} ORDER BY ${messageTime} DESC,m.rowid DESC LIMIT ?`);
       const chats = rows.map(({ m, contextDeal, matching }) => {
-        const limit = threadIds ? (threadIds.length===1 ? Math.min(size,300) : 100) : feedOnly && url.searchParams.get("timeline")==="1" ? 0 : feedOnly ? 6 : compact ? (activeId===m.id ? size : 1) : -1;
+        const limit = threadIds ? Math.min(size,threadIds.length===1 ? 300 : 200) : feedOnly && url.searchParams.get("timeline")==="1" ? 0 : feedOnly ? 6 : compact ? (activeId===m.id ? size : 1) : -1;
         const anchorId = !threadIds && compact && activeId===m.id ? trim(url.searchParams.get("around"),120) : "";
         const anchor=anchorId && one(`SELECT m.rowid,${messageTime} AS at FROM messages m
           LEFT JOIN message_views v ON v.message=m.id AND v.login=? WHERE m.chat=? AND m.id=? AND COALESCE(v.hidden,0)=0`,u.login,m.id,anchorId);

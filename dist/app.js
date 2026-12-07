@@ -398,7 +398,8 @@ async function api(path, method = "GET", data, chat) {
   }
   return res.json();
 }
-let refreshGeneration = 0, historyLimit = 100, aroundMessage = "", knownRevision = "";
+const initialHistorySize=200;
+let refreshGeneration = 0, historyLimit = initialHistorySize, aroundMessage = "", knownRevision = "";
 function stateParams() {
   const params = new URLSearchParams({view:dealFeedMode?"feed":phoneMode?"direct":"inbox",active,limit:String(historyLimit)});
   if (workspaceMode) params.set("workspace",workspaceScope);
@@ -426,7 +427,7 @@ function fetchThreads(ids) {
   const session=token, scope=workspaceScope, revision=knownRevision;
   const params=stateParams();
   params.set("threads",ids.join(","));
-  params.set("limit","100");
+  params.set("limit",String(initialHistorySize));
   const request=api("state?"+params).then(result=>{
     if(token!==session || scope!==workspaceScope || revision!==knownRevision || result.revision!==revision)return;
     for(const chat of result.chats) {
@@ -441,8 +442,8 @@ function fetchThreads(ids) {
 }
 let previousPage;
 function warmEarlier(chat) {
-  if(!chat?.hasEarlier || chat.loadingHistory || aroundMessage || historyLimit!==100 ||
-     chat.messages.length!==100 || !knownRevision || dealFeedMode || feedbackOpen)return;
+  if(!chat?.hasEarlier || chat.loadingHistory || aroundMessage || historyLimit!==initialHistorySize ||
+     chat.messages.length!==initialHistorySize || !knownRevision || dealFeedMode || feedbackOpen)return;
   if(previousPage?.id===chat.id && previousPage.revision===knownRevision && previousPage.scope===workspaceScope)return;
   const page={id:chat.id,revision:knownRevision,scope:workspaceScope};
   previousPage=page;
@@ -530,7 +531,7 @@ async function refresh() {
       searchTerm=null;
       searchSequence++;
       aroundMessage=matchId="";
-      historyLimit=100;
+      historyLimit=initialHistorySize;
       // A list-only refresh must never leave the previous recipient's composer live.
       render();
     }
@@ -919,7 +920,7 @@ async function jumpToMessage(id) {
   const anchor=()=>$('#thread [data-mid="'+CSS.escape(id)+'"]');
   if (!anchor()) {
     aroundMessage=id;
-    historyLimit=100;
+    historyLimit=initialHistorySize;
     await refresh();
     if(active!==chat || aroundMessage!==id)return;
   }
@@ -1407,7 +1408,7 @@ function openChat(id) {
   const target=c();
   const cold=target && !useHistory(target) && target.hasEarlier && target.messages.length===1;
   if(cold)target.loadingHistory=true;
-  historyLimit = Math.max(100,target?.messages.length||0);
+  historyLimit = Math.max(initialHistorySize,target?.messages.length||0);
   aroundMessage = "";
   searchTerm = null;
   searchSequence++;
@@ -1677,7 +1678,7 @@ async function handle(act, trigger) {
   if(act==="avatar" && c()?.avatarVersion) return openContactPhoto(c());
   if(act==="latest") {
     aroundMessage="";
-    historyLimit=100;
+    historyLimit=initialHistorySize;
     await refresh();
     render();
     return;
@@ -1688,7 +1689,7 @@ async function handle(act, trigger) {
     const id=active, el=$("#thread");
     try {
       const page=previousPage;
-      if(page?.id===id && historyLimit===100 && !aroundMessage && page.chat &&
+      if(page?.id===id && historyLimit===initialHistorySize && !aroundMessage && page.chat &&
          page.scope===workspaceScope && page.revision===knownRevision && page.chat.currentDeal===c().currentDeal) {
         const {messages,hasEarlier}=page.chat;
         Object.assign(c(),{messages,hasEarlier});
@@ -1697,7 +1698,7 @@ async function handle(act, trigger) {
       } else {
         if(historyLimit>=2000) {
           aroundMessage=c().messages[0].id;
-          historyLimit=100;
+          historyLimit=initialHistorySize;
         } else historyLimit=Math.min(2000,historyLimit+200);
         await refresh();
       }
