@@ -74,6 +74,9 @@ async function makeProof() {
 function clearIdentity() {
   ++refreshGeneration;
   recentThreads.clear();
+  pendingThreads.clear();
+  previousPage=undefined;
+  clearTimeout(warmTimer);
   senderPhotos.clear();
   broadcast=null;
   feedbackOpen=false;

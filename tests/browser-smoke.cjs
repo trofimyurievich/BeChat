@@ -127,7 +127,8 @@ const { chromium } = require("playwright"),
         });
       if (f === "api/state") {
         let selected = u.searchParams.get("active") || "a";
-        await wait(selected === "b" ? 420 : 100);
+        const threads = u.searchParams.get("threads")?.split(",");
+        await wait(threads ? 100 : selected === "b" ? 420 : 100);
         return r.fulfill({
           json: {
             revision: "1",
@@ -147,7 +148,8 @@ const { chromium } = require("playwright"),
               name: "Контакт " + id,
               contactId: "42",
               channel: ["Telegram", "MAX", "SMS"][i],
-              messages: (id === selected
+              hasEarlier: threads ? false : id !== selected,
+              messages: ((threads ? threads.includes(id) : id === selected)
                 ? ["История " + id, "Новое " + id]
                 : ["Новое " + id]
               ).map((text, j) => ({
@@ -300,7 +302,7 @@ const { chromium } = require("playwright"),
             const colors = () => frame.evaluate(selectors => selectors.map(selector =>
               getComputedStyle(document.querySelector(selector)).backgroundColor), surfaces);
             const original = await colors();
-            for (const [id, group, color] of [["summer", 1, "#e6ede1"], ["ocean", 2, "#101e29"]]) {
+            for (const [id, group, color] of [["summer", 1, "#eaf1e2"], ["ocean", 2, "#101f32"]]) {
               await fr.locator(".palette summary").nth(group).click();
               await fr.locator(`[data-choose-theme="${id}"]`).click();
               await p.waitForFunction(value => window.themeBackground === value, color);

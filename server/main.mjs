@@ -1576,7 +1576,12 @@ async function route(req, res) {
       const avatarIds=avatarQuery===null ? null : [...new Set(avatarQuery.split(","))];
       if (avatarIds && (avatarIds.length>24 || avatarIds.some(id=>!(/^[\w.-]{1,120}$/).test(id))))
         bad(400,"Неверный список фотографий");
-      if(!avatarIds && url.searchParams.get("view")!=="feed"){
+      const batch=url.searchParams.get("threads");
+      const threadIds=batch===null ? null : [...new Set(batch.split(","))];
+      if (threadIds && (avatarIds || threadIds.length>8 || threadIds.some(id=>!/^[\w.-]{1,120}$/.test(id))))
+        bad(400,"Некорректный запрос истории");
+      const subset=threadIds || avatarIds;
+      if(!subset && url.searchParams.get("view")!=="feed"){
         const day=new Date(Date.now()+10800000).toISOString().slice(0,10);
         if(!one("SELECT 1 FROM analytics_visits WHERE uid=? AND day=?",u.uid,day))
           run("INSERT OR IGNORE INTO analytics_visits VALUES(?,?)",u.uid,day);
@@ -1598,9 +1603,9 @@ async function route(req, res) {
       const owners = scope === "team" ? (group ? staff.filter(person=>person.eligible && person.group===group && person.uid!==String(u.uid)).map(person=>person.uid) : []) : [String(u.uid)];
       const workspace = mine || (scope ? await loadWorkspace(u.uid,owners) : null);
       const baseQuery="SELECT * FROM chats WHERE owner IN (?,?)";
-      const candidates=many(baseQuery+(avatarIds ? " AND id IN (SELECT value FROM json_each(?))" :
+      const candidates=many(baseQuery+(subset ? " AND id IN (SELECT value FROM json_each(?))" :
         direct ? " AND id=?" : " ORDER BY rowid DESC"),u.login,corporateOwner,
-        ...(avatarIds ? [JSON.stringify(avatarIds)] : direct ? [requested] : []));
+        ...(subset ? [JSON.stringify(subset)] : direct ? [requested] : []));
       const ownerNames = new Map();
       const rows = candidates
         .flatMap((r) => {
@@ -1633,7 +1638,7 @@ async function route(req, res) {
         return json(res,{avatars:many("SELECT chat AS id,digest,jpeg FROM avatars WHERE chat IN (SELECT value FROM json_each(?))",JSON.stringify(ids))});
       }
 
-      if (!requestedChannel || requestedChannel==="Telegram") {
+      if (!threadIds && (!requestedChannel || requestedChannel==="Telegram")) {
         if (deal) syncTelegramDeal(u,deal,rows.map(({r})=>r));
         else if (scope==="mine") {
           const selected=rows.find(({r})=>r.id===requested);
@@ -1643,14 +1648,14 @@ async function route(req, res) {
       }
       const compact = direct || url.searchParams.get("view")==="inbox", feedOnly = url.searchParams.get("view")==="feed";
       const activeId = rows.find(({m})=>m.id===requested)?.m.id || rows[0]?.m.id;
-      const options = deal && !feedOnly && !direct ? accountOptions(u, deal).filter(item=>!requestedChannel || item.channel===requestedChannel) : [];
-      if(!feedOnly){
+      const options = deal && !threadIds && !feedOnly && !direct ? accountOptions(u, deal).filter(item=>!requestedChannel || item.channel===requestedChannel) : [];
+      if(!feedOnly && !threadIds){
         const selected=rows.find(({m})=>m.id===activeId)?.r;
         updatePeerStates([selected]);
         recoverProviderHistory(selected);
         refreshMaxReactions(selected);
       }
-      if (deal && !feedOnly) {
+      if (deal && !feedOnly && !threadIds) {
         const relatedByContact=new Map();
         await Promise.all(rows.map(async row=>{
           const contact=deal.contacts?.find(item=>String(item.id)===row.m.contactId);
@@ -1663,7 +1668,7 @@ async function route(req, res) {
         }));
       }
       const dealIds=[...new Set(rows.flatMap(row=>row.matching.map(card=>card.id)))];
-      const openTasks=feedOnly ? new Map() : getOpenDealTasks(String(u.uid),dealIds);
+      const openTasks=feedOnly || threadIds ? new Map() : getOpenDealTasks(String(u.uid),dealIds);
       const nowSeconds=Math.floor(Date.now()/1000);
       const overdueByLead=new Map([...openTasks].map(([id,tasks])=>[
         id,tasks.filter(task=>task.deadline<nowSeconds).length,
@@ -1674,8 +1679,8 @@ async function route(req, res) {
       const history="SELECT m.body,m.remote,v.edited_text,v.reaction FROM messages m LEFT JOIN message_views v ON v.message=m.id AND v.login=? WHERE m.chat=? AND COALESCE(v.hidden,0)=0";
       const recentMessages=db.prepare(`${history} ORDER BY ${messageTime} DESC,m.rowid DESC LIMIT ?`);
       const chats = rows.map(({ m, contextDeal, matching }) => {
-        const limit = feedOnly && url.searchParams.get("timeline")==="1" ? 0 : feedOnly ? 6 : compact ? (activeId===m.id ? size : 1) : -1;
-        const anchorId = compact && activeId===m.id ? trim(url.searchParams.get("around"),120) : "";
+        const limit = threadIds ? (threadIds.length===1 ? Math.min(size,300) : 100) : feedOnly && url.searchParams.get("timeline")==="1" ? 0 : feedOnly ? 6 : compact ? (activeId===m.id ? size : 1) : -1;
+        const anchorId = !threadIds && compact && activeId===m.id ? trim(url.searchParams.get("around"),120) : "";
         const anchor=anchorId && one(`SELECT m.rowid,${messageTime} AS at FROM messages m
           LEFT JOIN message_views v ON v.message=m.id AND v.login=? WHERE m.chat=? AND m.id=? AND COALESCE(v.hidden,0)=0`,u.login,m.id,anchorId);
         const data = limit===0 ? [] : anchor ?
@@ -1714,7 +1719,7 @@ async function route(req, res) {
         ...(presenceByChat.has(m.id)
           ? {presence:presenceByChat.get(m.id)} : {}),
         hasEarlier, hasLater,
-        searchMatch: url.searchParams.get("q") ? !!one("SELECT 1 FROM messages m LEFT JOIN message_views v ON v.message=m.id AND v.login=? WHERE m.chat=? AND COALESCE(v.hidden,0)=0 AND instr(chat_fold(COALESCE(v.edited_text,json_extract(m.body,'$.text'))),chat_fold(?))>0 LIMIT 1",u.login,m.id,trim(url.searchParams.get("q"),200)) : false,
+        searchMatch: !threadIds && url.searchParams.get("q") ? !!one("SELECT 1 FROM messages m LEFT JOIN message_views v ON v.message=m.id AND v.login=? WHERE m.chat=? AND COALESCE(v.hidden,0)=0 AND instr(chat_fold(COALESCE(v.edited_text,json_extract(m.body,'$.text'))),chat_fold(?))>0 LIMIT 1",u.login,m.id,trim(url.searchParams.get("q"),200)) : false,
         messages: data.reverse().concat(after.slice(0,40)).map(r => {
           const original=JSON.parse(r.body);
           const reactions=displayProviderReactions(m.id,r.remote);
@@ -1736,6 +1741,10 @@ async function route(req, res) {
           ...(r.reaction ? { reaction: r.reaction } : {})};
         }),
       }; });
+      if (threadIds) return json(res,{
+        revision:revision(u.login),
+        chats:chats.map(({id,currentDeal,messages,hasEarlier,hasLater})=>({id,currentDeal,messages,hasEarlier,hasLater})),
+      });
       return json(res, {
         uiBuild, selected:activeId, revision:revision(u.login), chats, options, team,
         templates: many("SELECT * FROM templates ORDER BY title"),

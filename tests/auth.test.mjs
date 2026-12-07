@@ -372,6 +372,12 @@ test("real HTTP server authenticates CRM employees in widget, web and iOS and is
   assert.deepEqual(reactionView.chats.find(chat=>chat.id===privateChat).messages
     .find(message=>message.id===reactionTarget).providerReactions,[{emoji:"👍",count:2}]);
   reactionsFixture.close();
+  const pages=taskState+"&threads="+privateChat+",unlinked";
+  const loaded=await ok(pages,"GET",undefined,auth(accounts[33]));
+  assert.deepEqual(loaded.chats.map(chat=>chat.id),[privateChat]);
+  assert.ok(loaded.chats[0].messages.length>1);
+  assert.deepEqual((await ok(pages,"GET",undefined,auth(accounts[31]))).chats,[]);
+  assert.equal((await req(taskState+"&threads=a,b,c,d,e,f,g,h,i","GET",undefined,auth(accounts[33]))).status,400);
   const avatars="/api/state?entity=leads&entityId=999&avatars="+privateChat;
   assert.deepEqual((await ok(avatars,"GET",undefined,auth(accounts[33]))).avatars,[{id:privateChat,digest:"photo-v1",jpeg:"cGhvdG8="}]);
   assert.deepEqual((await ok(avatars,"GET",undefined,auth(accounts[31]))).avatars,[]);

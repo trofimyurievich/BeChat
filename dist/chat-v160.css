@@ -501,3 +501,14 @@ button:is([aria-label^="Закрыть"],[data-act="close"],[data-act="clearatta
     animation: bechat-pop-in 170ms cubic-bezier(.2,.8,.2,1) both;
   }
 }
+
+.history-spinner {
+  width: 22px;
+  height: 22px;
+  margin: 32px auto;
+  border: 2px solid color-mix(in srgb, currentColor 20%, transparent);
+  border-top-color: currentColor;
+  border-radius: 50%;
+  animation: history-spin .75s linear infinite;
+}
+@keyframes history-spin { to { transform: rotate(360deg); } }

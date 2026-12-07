@@ -276,8 +276,10 @@ function attachmentPreviewUrl(id) {
 const thumbnailObserver=new IntersectionObserver(entries=>{
   for(const entry of entries) {
     if(!entry.isIntersecting) continue;
-    const img=entry.target, fid=img.dataset.photo;
-    thumbnailObserver.unobserve(img);
+    thumbnailObserver.unobserve(entry.target);
+    const img=entry.target.matches("img") ? entry.target : entry.target.querySelector("img[data-photo]");
+    if(!img || img.hasAttribute("src"))continue;
+    const fid=img.dataset.photo;
     attachmentPreviewUrl(fid).then(src=>{
       if(!img.isConnected)return;
       if(src){
@@ -322,7 +324,7 @@ function paintPhotos() {
     const bubble = img.closest(".compact-photo");
     const size = bubble && thumbnailSizes.get(thumbnails.get(img.dataset.photo));
     if (size) setPhotoSize(bubble, size);
-    thumbnailObserver.observe(img);
+    thumbnailObserver.observe(img.closest(".picture-open") || img);
   }
   const chats=new Map(state.chats.map(chat=>[chat.id,chat]));
   for (const node of document.querySelectorAll("img[data-avatar]:not([src])")) {
@@ -405,6 +407,74 @@ function stateParams() {
 }
 // Inactive rows only carry one preview. Keep recent pages within the same revision.
 const recentThreads=new Map();
+const pendingThreads=new Map();
+let warmTimer;
+function rememberThread(chat) {
+  recentThreads.delete(chat.id);
+  recentThreads.set(chat.id,{scope:workspaceScope,chat});
+  if(recentThreads.size>32)recentThreads.delete(recentThreads.keys().next().value);
+}
+function useHistory(target) {
+  const entry=recentThreads.get(target.id);
+  if (!entry || entry.scope!==workspaceScope || entry.chat.currentDeal!==target.currentDeal ||
+      entry.chat.messages.at(-1)?.id!==target.messages.at(-1)?.id) return false;
+  const {messages,hasEarlier,hasLater}=entry.chat;
+  Object.assign(target,{messages,hasEarlier,hasLater});
+  return true;
+}
+function fetchThreads(ids) {
+  const session=token, scope=workspaceScope, revision=knownRevision;
+  const params=stateParams();
+  params.set("threads",ids.join(","));
+  params.set("limit","100");
+  const request=api("state?"+params).then(result=>{
+    if(token!==session || scope!==workspaceScope || revision!==knownRevision || result.revision!==revision)return;
+    for(const chat of result.chats) {
+      if(ids.includes(chat.id) && state.chats.some(row=>row.id===chat.id && row.currentDeal===chat.currentDeal))
+        rememberThread(chat);
+    }
+  }).catch(()=>{}).finally(()=>{
+    for(const id of ids)if(pendingThreads.get(id)===request)pendingThreads.delete(id);
+  });
+  for(const id of ids)pendingThreads.set(id,request);
+  return request;
+}
+let previousPage;
+function warmEarlier(chat) {
+  if(!chat?.hasEarlier || chat.loadingHistory || aroundMessage || historyLimit!==100 ||
+     chat.messages.length!==100 || !knownRevision || dealFeedMode || feedbackOpen)return;
+  if(previousPage?.id===chat.id && previousPage.revision===knownRevision && previousPage.scope===workspaceScope)return;
+  const page={id:chat.id,revision:knownRevision,scope:workspaceScope};
+  previousPage=page;
+  const params=stateParams();
+  params.set("threads",chat.id);
+  params.set("limit","300");
+  page.ready=api("state?"+params).then(result=>{
+    const full=result.chats.find(item=>item.id===chat.id);
+    if(previousPage===page && result.revision===page.revision && full?.currentDeal===chat.currentDeal &&
+       full?.messages.at(-1)?.id===chat.messages.at(-1)?.id)page.chat=full;
+  }).catch(()=>{if(previousPage===page)previousPage=undefined;});
+}
+function warmVisibleThreads() {
+  if(!token || dealFeedMode || document.hidden || !knownRevision)return;
+  warmEarlier(c());
+  if(phoneMode)return;
+  const list=$("#chatlist"), bounds=list.getBoundingClientRect();
+  const ids=new Set();
+  for(const row of list.querySelectorAll("[data-chat]")) {
+    const id=row.dataset.chat;
+    if(id===active || recentThreads.has(id) || pendingThreads.has(id))continue;
+    const rect=row.getBoundingClientRect();
+    if(rect.height && rect.bottom>=bounds.top && rect.top<=bounds.bottom+80)ids.add(id);
+    if(ids.size===8)break;
+  }
+  if(ids.size)fetchThreads([...ids]);
+}
+function scheduleWarmup() {
+  clearTimeout(warmTimer);
+  warmTimer=setTimeout(warmVisibleThreads,60);
+}
+$("#chatlist").addEventListener("scroll",scheduleWarmup,{passive:true});
 async function refresh() {
   const generation = ++refreshGeneration, session=token;
   const params=stateParams();
@@ -435,17 +505,13 @@ async function refresh() {
     location.reload();
     return;
   }
-  if (!s.revision || knownRevision!==s.revision) recentThreads.clear();
+  if (!s.revision || knownRevision!==s.revision) {recentThreads.clear();previousPage=undefined;}
   knownRevision = s.revision;
   if (!dealFeedMode && !aroundMessage && s.revision) {
     const allowed=new Set(s.chats.map(x=>x.id));
     for(const id of recentThreads.keys())if(!allowed.has(id))recentThreads.delete(id);
     const selected=s.chats.find(x=>x.id===s.selected);
-    if(selected) {
-      recentThreads.delete(selected.id);
-      recentThreads.set(selected.id,{scope:workspaceScope,chat:selected});
-      if(recentThreads.size>8)recentThreads.delete(recentThreads.keys().next().value);
-    }
+    if(selected)rememberThread(selected);
   }
   if(profile.crmUserId!==s.profile.crmUserId)loadUnread(s.profile.crmUserId);
   Object.assign(profile, s.profile);
@@ -547,6 +613,7 @@ function renderChatRows(list, markup) {
 function setChatList(markup) {
   const list = $("#chatlist");
   const focused = renderChatRows(list, markup);
+  scheduleWarmup();
   const previous = list.querySelector('.chatrow[aria-current="true"]');
   const selected = active ? list.querySelector(`[data-chat="${CSS.escape(active)}"]`) : null;
   if (previous !== selected) {
@@ -814,6 +881,7 @@ async function copyMessageLink(button) {
 }
 const deliveryLabel = {sent:"Отправлено",delivered:"Доставлено",read:"Прочитано"};
 function threadHtml(x) {
+  if(x.loadingHistory)return '<div class="history-spinner" role="status" aria-label="Загрузка сообщений"></div>';
   let prior = "";
   return (x.hasEarlier ? '<button class="actionlink" data-act="earlier">Загрузить более ранние сообщения</button>' : "") + (
     x.messages
@@ -1249,6 +1317,7 @@ function render(scroll = true) {
   const changed=paintThread(el,active,c()?threadHtml(c()):phoneMode ? emptyPhoneChat() : '<p class="quickempty">Выберите диалог или начните новый</p>');
   renderCompose();
   renderDetails();
+  if(phoneMode)scheduleWarmup();
   if(changed){
     el.scrollTop=scroll?el.scrollHeight:pos;
     BeChatVoice.mount();
@@ -1262,7 +1331,7 @@ function render(scroll = true) {
 const readRequests=new Map();
 function readVisibleChat() {
   const chat=c(), thread=$("#thread");
-  if (dealFeedMode || feedbackOpen || document.hidden || !chat?.unread || chat.hasLater || aroundMessage ||
+  if (dealFeedMode || feedbackOpen || document.hidden || chat?.loadingHistory || !chat?.unread || chat.hasLater || aroundMessage ||
       !thread?.getClientRects().length || !thread.clientHeight ||
       thread.scrollHeight-thread.scrollTop-thread.clientHeight>32 ||
       readRequests.has(chat.id)) return;
@@ -1280,7 +1349,14 @@ function readVisibleChat() {
     if (readRequests.get(chat.id)===last.id) readRequests.delete(chat.id);
   });
 }
-$("#thread").addEventListener("scroll",()=>readVisibleChat(),{passive:true});
+let loadingEarlier=false;
+$("#thread").addEventListener("scroll",event=>{
+  readVisibleChat();
+  const el=event.currentTarget;
+  if(!loadingEarlier && !feedbackOpen && !aroundMessage && c()?.hasEarlier && !c().loadingHistory &&
+     el.scrollTop<el.clientHeight && el.scrollHeight>el.clientHeight*2 && historyLimit<2000)
+    guarded(()=>handle("earlier"));
+},{passive:true});
 document.addEventListener("visibilitychange",()=>readVisibleChat());
 
 function emptyPhoneChat() {
@@ -1308,7 +1384,7 @@ function replyFields(draft) {
 // The server may also change the selection when a deal leaves the accessible list.
 function selectDraft(id, internal=false) {
   if (active===id && note===internal) return;
-  if (active !== id) closeFilePreview(false);
+  if (active !== id) {previousPage=undefined;closeFilePreview(false);}
   if (active && (attachment || reply)) modeDrafts[draftKey()]={attachment,reply};
   BeChatAttachments.close();
   BeChatMedia.cancel();
@@ -1327,13 +1403,11 @@ function openChat(id) {
   BeChatMedia.cancel();
   if(active!==id)BeChatVoice.stop();
   selectDraft(id);
-  const cached=recentThreads.get(id), target=c();
-  if(target && cached?.scope===workspaceScope && cached.chat.currentDeal===target.currentDeal &&
-     cached.chat.messages.at(-1)?.id===target.messages.at(-1)?.id) {
-    const {messages,hasEarlier,hasLater}=cached.chat;
-    Object.assign(target,{messages,hasEarlier,hasLater});
-  }
-  historyLimit = 100;
+  clearTimeout(renderList.timer);
+  const target=c();
+  const cold=target && !useHistory(target) && target.hasEarlier && target.messages.length===1;
+  if(cold)target.loadingHistory=true;
+  historyLimit = Math.max(100,target?.messages.length||0);
   aroundMessage = "";
   searchTerm = null;
   searchSequence++;
@@ -1344,7 +1418,23 @@ function openChat(id) {
   render();
   const thread = $("#thread");
   thread.scrollTop = thread.scrollHeight;
-  guarded(async()=>{await refresh(); if(active===id) render();});
+  if(cold) {
+    const pending=pendingThreads.get(id) || fetchThreads([id]);
+    void pending.then(()=>{
+      if(c()!==target || feedbackOpen || aroundMessage || !target.loadingHistory || !useHistory(target))return;
+      delete target.loadingHistory;
+      render();
+    });
+  }
+  guarded(async()=>{
+    try { await refresh(); }
+    finally {
+      if(active===id && !feedbackOpen) {
+        if(target?.loadingHistory)delete target.loadingHistory;
+        render();
+      }
+    }
+  });
 }
 function selectedForm() {
   return new FormData($("#modalbody form"));
@@ -1593,9 +1683,29 @@ async function handle(act, trigger) {
     return;
   }
   if (act === "earlier") {
-    const el=$("#thread"), height=el.scrollHeight, top=el.scrollTop;
-    historyLimit=Math.min(2000,historyLimit+200);
-    await refresh(); render(false); el.scrollTop=top+el.scrollHeight-height;
+    if(loadingEarlier)return;
+    loadingEarlier=true;
+    const id=active, el=$("#thread");
+    try {
+      const page=previousPage;
+      if(page?.id===id && historyLimit===100 && !aroundMessage && page.chat &&
+         page.scope===workspaceScope && page.revision===knownRevision && page.chat.currentDeal===c().currentDeal) {
+        const {messages,hasEarlier}=page.chat;
+        Object.assign(c(),{messages,hasEarlier});
+        historyLimit=300;
+        previousPage=undefined;
+      } else {
+        if(historyLimit>=2000) {
+          aroundMessage=c().messages[0].id;
+          historyLimit=100;
+        } else historyLimit=Math.min(2000,historyLimit+200);
+        await refresh();
+      }
+      if(active!==id || feedbackOpen)return;
+      const height=el.scrollHeight, top=el.scrollTop;
+      render(false);
+      el.scrollTop=top+el.scrollHeight-height;
+    } finally {loadingEarlier=false;}
     return;
   }
   if (act === "close") {
@@ -2141,7 +2251,7 @@ document.addEventListener("input", (e) => {
     query = e.target.value;
     renderList(); paintPhotos();
     clearTimeout(renderList.timer);
-    renderList.timer=setTimeout(()=>guarded(async()=>{await refresh();renderList();paintPhotos();}),250);
+    renderList.timer=setTimeout(()=>guarded(async()=>{await refresh();render(false);}),250);
   }
   if (e.target.id === "threadq") {
     searchTerm = e.target.value;
