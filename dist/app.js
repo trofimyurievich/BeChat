@@ -92,8 +92,13 @@ document.addEventListener("load",event=>{
   }
   const imageBubble=img.matches("img[data-photo]") && img.closest(".compact-photo");
   if(imageBubble && img.naturalWidth && img.naturalHeight) {
-    imageBubble.style.setProperty("--photo-width", img.naturalWidth+"px");
-    imageBubble.style.setProperty("--photo-ratio", img.naturalWidth/img.naturalHeight);
+    const size = { width: img.naturalWidth, ratio: img.naturalWidth / img.naturalHeight };
+    const preview = thumbnails.get(img.dataset.photo);
+    if (preview) thumbnailSizes.set(preview, size);
+    const thread = imageBubble.closest("#thread");
+    const atEnd = thread && thread.scrollHeight - thread.clientHeight - thread.scrollTop < 2;
+    setPhotoSize(imageBubble, size);
+    if (atEnd) thread.scrollTop = thread.scrollHeight;
   }
 },true);
 const time = (t) =>
@@ -243,6 +248,12 @@ document.addEventListener("loadedmetadata", event => {
 }, true);
 
 const thumbnails=new Map();
+// Geometry follows the cached preview lifetime, including eviction and sign-out.
+const thumbnailSizes = new WeakMap();
+function setPhotoSize(bubble, size) {
+  bubble.style.setProperty("--photo-width", size.width + "px");
+  bubble.style.setProperty("--photo-ratio", size.ratio);
+}
 function attachmentPreviewUrl(id) {
   if (!thumbnails.has(id)) {
     const loading=attachmentBlob({id}).then(blob=>URL.createObjectURL(blob)).catch(()=>{
@@ -291,7 +302,12 @@ function paintSender(chat){
 }
 function paintPhotos() {
   paintSender(c());
-  for(const img of document.querySelectorAll("img[data-photo]:not([src])")) thumbnailObserver.observe(img);
+  for (const img of document.querySelectorAll("img[data-photo]:not([src])")) {
+    const bubble = img.closest(".compact-photo");
+    const size = bubble && thumbnailSizes.get(thumbnails.get(img.dataset.photo));
+    if (size) setPhotoSize(bubble, size);
+    thumbnailObserver.observe(img);
+  }
   const chats=new Map(state.chats.map(chat=>[chat.id,chat]));
   for (const node of document.querySelectorAll("img[data-avatar]:not([src])")) {
     const chat=chats.get(node.dataset.avatar);
@@ -773,7 +789,11 @@ function threadHtml(x) {
           sender || x.accountId ? '<span class="avatar sender-avatar" title="' + esc(sender || "Аккаунт отправителя") + '">' +
             (sender ? esc(sender.split(/\s+/).slice(0, 2).map(word => word[0]).join("")) : icon("user")) + '</span>' : "";
         const files=messageFiles(m), hasPictures=files.some(isPicture);
-        const attachmentClass=hasPictures ? "filebubble picture-bubble"+(files.length===1 && !m.text?" compact-photo":"") : m.file?"filebubble":"";
+        const singlePicture = files.length === 1 && hasPictures;
+        const captionedPhoto = singlePicture && m.text && !["sticker", "gif"].includes(files[0].kind) &&
+          !/^image\/gif$/i.test(files[0].mime || "") && !/\.gif$/i.test(files[0].name);
+        const photoLayout = captionedPhoto ? " compact-photo captioned-photo" : singlePicture && !m.text ? " compact-photo" : "";
+        const attachmentClass=hasPictures ? "filebubble picture-bubble"+photoLayout : m.file?"filebubble":"";
         const smsStatus = m.status === "queued" && x.smsOnline === false
           ? "Рабочий телефон или SIM недоступны" : BeChatSms.labels[m.status] || m.status;
         return `${sep}<div class="msg ${esc(m.side)}${before?" continues":""}${after?" grouped":""}" data-mid="${esc(m.id)}">${m.side!=="note"?'<div class="message-portrait">'+(after?"":portrait)+'</div>':""}<div tabindex="0" role="group" aria-haspopup="dialog" aria-keyshortcuts="Enter Shift+F10" class="bubble ${attachmentClass} ${m.id===matchId ? "hit" : ""}">${m.side === "note" ? "<small>Внутренняя заметка</small><br>" : ""}${m.quote ? `<div class="replyquote">${m.quoteAuthor ? '<strong>'+esc(m.quoteAuthor)+'</strong>' : ""}${esc(m.quote)}</div>` : ""}${messageContent(m)}${m.reaction ? `<button type="button" class="message-reaction" title="Снять реакцию в BeChat" aria-label="Снять реакцию ${esc(m.reaction)}">${esc(m.reaction)}</button>` : ""}<span class="meta">${x.channel === "SMS" && m.side === "out" ? esc(smsStatus) + " · " : ""}${m.edited ? "изменено · " : ""}${time(m.at)} ${m.side === "out" ? (deliveryLabel[m.status] && x.channel !== "SMS" ? '<span class="delivery-state '+esc(m.status)+'">'+deliveryLabel[m.status]+'</span>' : "") + (deliveryIcon(m.status, true) || icon(["sending", "queued", "scheduled", "unknown", "demo"].includes(m.status) ? "clock" : ["failed", "cancelled", "expired"].includes(m.status) ? "close" : "clock")) : ""}${x.channel !== "SMS" && ["failed", "unknown", "sending"].includes(m.status) ? { failed: "Ошибка", unknown: "Статус уточняется", sending: "Отправляется" }[m.status] : ""}</span></div></div>`;
@@ -947,6 +967,8 @@ function renderCompose() {
   const action=sameDraft && composer.contains(document.activeElement) && document.activeElement.dataset.act;
   composer.innerHTML=markup;
   composerLayout=markup;
+  const replyPhoto = composer.querySelector("img[data-photo]");
+  if (replyPhoto) thumbnailObserver.observe(replyPhoto);
   const input=$("#draft");
   input.dataset.key=draftKey();
   writeDraft(input,draft);

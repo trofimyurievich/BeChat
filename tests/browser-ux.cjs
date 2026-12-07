@@ -57,6 +57,7 @@ async function fixture(browser, touch, theme = "dark", signedIn = true, origin =
   }, { theme, signedIn });
   await page.route("**/*", route => {
     const url = new URL(route.request().url());
+    if (url.protocol === "blob:") return route.continue();
     const routePath = url.pathname;
     if (url.origin !== origin) return route.abort();
     if (["/test-workbook", "/api/files/test-workbook"].includes(routePath) || routePath.startsWith("/test-media/")) return route.continue();
@@ -723,6 +724,155 @@ function testAudio() {
   return bytes;
 }
 
+async function photoCaptions(browser, mode) {
+  const touch = mode === "mobile";
+  const { page, errors, controls, chats } = await fixture(browser, touch);
+  const pictures = [
+    { id: "wide", width: 900, height: 300, text: "Широкое фото", side: "in" },
+    { id: "portrait", width: 600, height: 800, text: "Первая строка\n" + "Длинная подпись без расширения фото. ".repeat(5), side: "out", quote: "Предыдущая реплика" },
+    { id: "square", width: 600, height: 600, text: "Квадратное фото", side: "in" },
+    { id: "narrow", width: 450, height: 800, text: "ДлиннаяСтрока".repeat(12), side: "out" },
+    { id: "portrait-short", asset: "portrait", width: 600, height: 800, text: "Короткая подпись", side: "out" },
+    { id: "bare", width: 600, height: 800, text: "", side: "in" },
+  ];
+  try {
+    if (touch) await page.setViewportSize({ width: 390, height: 844 });
+    const data = await page.evaluate(items => Object.fromEntries(items.filter(item => !item.asset).map(item => {
+      const canvas = document.createElement("canvas");
+      canvas.width = item.width;
+      canvas.height = item.height;
+      const ctx = canvas.getContext("2d");
+      ctx.fillStyle = "#1b9a91";
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.strokeStyle = "#ffca62";
+      ctx.lineWidth = 28;
+      ctx.strokeRect(14, 14, canvas.width - 28, canvas.height - 28);
+      ctx.fillStyle = "#152e49";
+      ctx.beginPath();
+      ctx.arc(canvas.width / 2, canvas.height / 2, Math.min(canvas.width, canvas.height) / 4, 0, Math.PI * 2);
+      ctx.fill();
+      return [item.id, canvas.toDataURL("image/png").split(",")[1]];
+    })), pictures);
+    const bytes = Object.fromEntries(Object.entries(data).map(([id, value]) => [id, Buffer.from(value, "base64")]));
+    controls.attachmentResponse = (route, url) => route.fulfill({
+      contentType: "image/png", body: bytes[url.pathname.split("/").at(-1)],
+    });
+    chats[0].messages = pictures.map(({ id, asset, text, side, quote }) => ({
+      id, text, side, at, quote, quoteAuthor: quote ? "Тестовый контакт" : "", status: "read",
+      files: [{ id: asset || id, name: (asset || id) + ".png", mime: "image/png", kind: "photo" }],
+    }));
+    let scope = page;
+    if (mode === "widget") {
+      await page.route("https://crm.test/**", route => route.fulfill({
+        contentType: "text/html",
+        body: `<!doctype html><iframe style="width:384px;height:680px;border:0"
+          src="${testOrigin}/?embed=1&entity=leads&entityId=42&crmUser=1"></iframe>
+          <script>onmessage=e=>{if(e.data.type==="bechat:sso:ready")e.source.postMessage({
+            type:"bechat:sso:result",ticket:"fixture",nonce:e.data.nonce},e.origin)};</script>`,
+      }));
+      await page.route(testOrigin + "/config.js", route => route.fulfill({
+        contentType: "application/javascript", body: 'window.BECHAT_CONFIG={crmOrigin:"https://crm.test"}',
+      }));
+      await page.route(testOrigin + "/auth/exchange", route => route.fulfill({ json: { token: "t".repeat(43) } }));
+      await page.goto("https://crm.test/");
+      scope = page.frameLocator("iframe");
+      await scope.locator(".chatrow").first().press("Enter");
+    } else {
+      await loaded(page);
+      await use(page.locator(".chatrow").first(), touch);
+    }
+
+    const metrics = new Map();
+    const row = id => scope.locator('#thread [data-mid="' + id + '"]');
+    for (const { id } of pictures) {
+      const bubble = row(id).locator(".bubble");
+      const image = bubble.locator(".picture-open img");
+      await image.scrollIntoViewIfNeeded();
+      const loadedImage = bubble.locator(".picture-open img[src]");
+      await loadedImage.evaluate(el => {
+        if (el.naturalWidth) return;
+        return new Promise((resolve, reject) => {
+          if (el.complete) return reject(new Error("Preview already failed: " + el.alt));
+          el.addEventListener("load", resolve, { once: true });
+          el.addEventListener("error", () => reject(new Error("Preview failed: " + el.alt)), { once: true });
+        });
+      }, undefined, { timeout: 5000 });
+      const rect = await bubble.evaluate(el => {
+        const get = name => el.querySelector(name)?.getBoundingClientRect()?.toJSON();
+        const photo = el.querySelector(".picture-open img");
+        const box = get(".picture-open img");
+        const scale = Math.min(box.width / photo.naturalWidth, box.height / photo.naturalHeight);
+        const style = getComputedStyle(el);
+        return {
+          bubble: el.getBoundingClientRect().toJSON(),
+          frame: get(".picture-open"),
+          image: { width: photo.naturalWidth * scale, height: photo.naturalHeight * scale, fit: getComputedStyle(photo).objectFit },
+          caption: get(".message-caption"),
+          meta: get(".meta"),
+          inset: parseFloat(style.borderLeftWidth) + parseFloat(style.paddingLeft) +
+            parseFloat(style.borderRightWidth) + parseFloat(style.paddingRight),
+        };
+      });
+      metrics.set(id, rect);
+      if (shots && ["wide", "portrait", "square", "narrow"].includes(id)) {
+        await fs.promises.mkdir(shots, { recursive: true });
+        await bubble.screenshot({path: path.join(shots, "photo-" + mode + "-" + id + ".png"), animations:"disabled"});
+      }
+    }
+    const near = (a, b) => Math.abs(a-b) < 1;
+    console.log("Photo bounds", mode, JSON.stringify([...metrics].map(([id, r]) => [
+      id, r.bubble.width, r.image.width, r.image.height, r.caption?.width,
+    ])));
+    for (const picture of pictures) {
+      const rect = metrics.get(picture.id);
+      assert.equal(rect.image.fit, "contain");
+      assert.ok(near(rect.image.width, rect.bubble.width - rect.inset), picture.id + ": visible photo fills bubble");
+      assert.ok(near(rect.image.width, rect.frame.width) && near(rect.image.height, rect.frame.height), picture.id + ": no letterbox");
+      assert.ok(Math.abs(rect.frame.width / rect.frame.height - picture.width / picture.height) < .02, picture.id + ": original ratio");
+      if (rect.caption) {
+        assert.ok(near(rect.caption.x, rect.frame.x) && near(rect.caption.width, rect.frame.width), picture.id + ": caption shares photo width");
+        assert.ok(near(rect.caption.top, rect.frame.bottom), picture.id + ": caption follows photo");
+        assert.ok(rect.meta.top >= rect.caption.bottom, picture.id + ": metadata follows caption");
+      }
+      assert.ok(rect.meta.right <= rect.bubble.right && rect.meta.bottom <= rect.bubble.bottom);
+    }
+    assert.ok(near(metrics.get("portrait").bubble.width, metrics.get("portrait-short").bubble.width), "caption length cannot size the bubble");
+    assert.ok(metrics.get("wide").image.width > metrics.get("narrow").image.width);
+
+    const portrait = row("portrait");
+    await portrait.locator(".message-caption").dblclick();
+    const quote = scope.locator("#composer .attached img[src]");
+    await quote.waitFor();
+    const quoteBox = await quote.boundingBox();
+    assert.ok(near(quoteBox.width, 36) && near(quoteBox.height, 36), "reply keeps its compact thumbnail");
+    assert.equal(await quote.evaluate(el => el.decode().then(() => el.naturalWidth)), 600);
+    if (shots) await scope.locator("#composer .attached").screenshot({
+      path: path.join(shots, "photo-" + mode + "-reply.png"), animations: "disabled",
+    });
+
+    const open = portrait.getByRole("button", { name: "Открыть фото" });
+    await use(open, touch);
+    const viewer = scope.getByRole("dialog", { name: "portrait.png" });
+    await viewer.locator("img").waitFor();
+    assert.equal(await viewer.locator("img").evaluate(el => el.naturalWidth), 600);
+    await viewer.getByRole("button", { name: "Закрыть фото", exact: true }).press("Enter");
+    await viewer.waitFor({state:"hidden"});
+    const download = page.waitForEvent("download");
+    await use(portrait.getByRole("button", { name: "Скачать portrait.png" }), touch);
+    assert.deepEqual(await fs.promises.readFile(await (await download).path()), bytes.portrait);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+}
+
+async function photoCaptionMatrix(browser) {
+  const results = [];
+  for (const mode of ["desktop", "mobile", "widget"]) {
+    try { await photoCaptions(browser, mode); }
+    catch (error) { results.push(error); }
+  }
+  if (results.length) throw new AggregateError(results, "Photo caption scenarios");
+}
+
 async function mediaPreview(browser, touch) {
   let musicOnline = false, mediaRequests = 0;
   const bytes = testAudio();
@@ -1229,6 +1379,7 @@ async function entry(browser) {
   const browser = channel === "webkit" ? await webkit.launch() : await chromium.launch({ channel, args });
   try {
     console.log("browser", channel, browser.version());
+    if (process.env.BECHAT_UX_PHOTO_ONLY === "1") return await photoCaptionMatrix(browser);
     if (process.env.BECHAT_UX_PROFILE_COMPOSER_ONLY === "1") return await profileAndComposer(browser);
     await entry(browser);
     if (!survey) {
@@ -1244,6 +1395,7 @@ async function entry(browser) {
       await stableChatSelection(browser, false);
       await stableChatSelection(browser, true);
       await mediaPreview(browser, false);
+      await photoCaptionMatrix(browser);
       await mediaPreview(browser, true);
       await documentPreview(browser, false);
       await documentPreview(browser, true);

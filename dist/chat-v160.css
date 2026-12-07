@@ -62,10 +62,10 @@
 .compact-photo .picture-grid:not(.album),
 .compact-photo .picture-grid:not(.album) .picture-open,
 .compact-photo .picture-grid:not(.album) img { width: 100%; max-width: 100%; }
-.compact-photo .picture-grid:not(.album) img { max-height: none; }
-.compact-photo .picture-grid:not(.album) img:not([src]) { height: 95px; }
+.compact-photo .picture-grid:not(.album) img { max-height: none; height: auto; aspect-ratio: var(--photo-ratio, 1.42); }
 .compact-photo .picture-fallback { min-width: 0; }
 .compact-photo .meta { flex-wrap: wrap; }
+.captioned-photo .message-caption { width: auto; min-width: 0; padding: 5px 6px 0; }
 .picture-tile video {display:block;width:auto;max-width:min(100%,420px);height:auto}
 .sticker-open [data-sticker] {display:grid;place-items:center;width:120px;height:120px}
 .sticker-view {width:min(65vw,340px);aspect-ratio:1;margin:auto;display:grid;place-items:center}
@@ -265,7 +265,7 @@ body * {scrollbar-color:var(--muted) transparent;scrollbar-width:thin}
 .call-card > svg {width:38px;height:38px;padding:9px;background:var(--shade);border-radius:12px}
 .call-card small,.attached strong {display:block}
 .attached > span {min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;border-left:2px solid var(--accent);padding-left:9px}
-.attached img {width:36px;height:36px;object-fit:cover;border-radius:5px}
+.attached img {flex:none;width:36px;height:36px;object-fit:cover;border-radius:5px}
 .attached button {margin-left:auto}
 .feedback-avatar img {display:block;width:82%;height:82%;object-fit:contain}
 .feedback-entry .feedback-avatar img {width:82%;height:82%}
