@@ -490,12 +490,35 @@ button:is([aria-label^="Закрыть"],[data-act="close"],[data-act="clearatta
 
 .picture-open[aria-busy="true"] { min-inline-size:min(135px,100%); }
 .picture-open img[hidden] { display:none!important; }
-.provider-reactions { display:flex; gap:4px; flex-wrap:wrap; margin-block:5px 2px; }
-.provider-reaction {
-  display:inline-flex; align-items:center; gap:4px; padding:2px 6px;
-  min-height:22px; background:var(--button); color:var(--ink); border-radius:12px;
+.message-footer:has(.message-reactions) {
+  display:flex;
+  align-items:flex-end;
+  justify-content:space-between;
+  flex-wrap:wrap;
+  gap:3px 12px;
+  margin-block-start:5px;
 }
-.provider-reaction small {font-size:11px}
+.message-footer:has(.message-reactions) .meta { margin-inline-start:auto; }
+.message-reactions { display:flex; flex-wrap:wrap; gap:4px; max-inline-size:100%; }
+.reaction-chip {
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  gap:4px;
+  min-inline-size:29px;
+  min-block-size:22px;
+  padding:2px 6px;
+  border:1px solid var(--line);
+  border-radius:999px;
+  background:color-mix(in srgb,var(--accent) 12%,transparent);
+  color:var(--ink);
+  font-size:14px;
+  line-height:1;
+  white-space:nowrap;
+}
+.reaction-chip small { font-size:11px; }
+.reaction-chip.message-reaction { cursor:pointer; }
+.reaction-chip.message-reaction:hover { background:var(--button); }
 @media (prefers-reduced-motion:no-preference) {
   body:not(.no-motion) dialog[data-context-open][open] {
     animation: bechat-pop-in 170ms cubic-bezier(.2,.8,.2,1) both;

@@ -124,20 +124,6 @@
     0 0 0 1px var(--accent),
     0 0 0 4px #a5b7ff12;
 }
-.message-reaction {
-  display: flex;
-  align-items: center;
-  width: max-content;
-  min-height: 22px;
-  border: 1px solid var(--line);
-  background: var(--button);
-  border-radius: 14px;
-  margin-top: 5px;
-  padding: 1px 7px;
-  font:
-    15px "Segoe UI Emoji",
-    sans-serif;
-}
 .selection-bar {
   display: flex;
   align-items: center;

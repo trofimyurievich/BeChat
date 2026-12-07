@@ -156,6 +156,7 @@ const { chromium } = require("playwright"),
                 id: id + text,
                 side: "out",
                 text,
+                ...(i === 0 && j === 0 ? {providerReactions:[{emoji:"🤝", count:2}], reaction:"👍"} : {}),
                 status: ["read", "sent", "delivered"][i],
                 at: "2026-12-01T09:00:00Z",
               })),
@@ -217,6 +218,15 @@ const { chromium } = require("playwright"),
           "https://crm.test/contacts/detail/42",
         );
         const bubble = fr.locator("#thread .bubble").first();
+        const footer = bubble.locator(".message-footer");
+        assert.equal(await footer.locator(".reaction-chip").count(), 2);
+        assert.equal(await footer.locator(".provider-reaction small").textContent(), "2");
+        assert.ok(await footer.evaluate(el => {
+          const reactions = el.querySelector(".message-reactions").getBoundingClientRect();
+          const time = el.querySelector(".meta").getBoundingClientRect();
+          return el.contains(el.querySelector(".message-reaction")) && time.left >= reactions.right &&
+            Math.abs(time.bottom - reactions.bottom) < 2;
+        }), "reactions and time should share a footer under the message");
         await bubble.press("Shift+F10");
         await fr.locator("#message-menu").waitFor();
         await frame.evaluate(() => render(false));
