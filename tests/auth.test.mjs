@@ -363,6 +363,15 @@ test("real HTTP server authenticates CRM employees in widget, web and iOS and is
   unreadFixture.prepare("DELETE FROM chat_reads WHERE chat=?").run(privateChat);
   unreadFixture.prepare("UPDATE chats SET meta=? WHERE id=?").run(JSON.stringify(chatMeta),privateChat);
   unreadFixture.close();
+  const reactionsFixture=new DatabaseSync(join(dir,"test.db"));
+  const reactionTarget=reactionsFixture.prepare("SELECT id FROM messages WHERE chat=? ORDER BY rowid DESC LIMIT 1").get(privateChat).id;
+  reactionsFixture.prepare("UPDATE messages SET remote=? WHERE id=?").run("480850",reactionTarget);
+  reactionsFixture.prepare("INSERT INTO provider_reactions VALUES(?,?,?,?,?)").run(
+    privateChat,"480850","snapshot",0,JSON.stringify([{emoji:"👍",count:2}]));
+  const reactionView=await ok(taskState,"GET",undefined,auth(accounts[33]));
+  assert.deepEqual(reactionView.chats.find(chat=>chat.id===privateChat).messages
+    .find(message=>message.id===reactionTarget).providerReactions,[{emoji:"👍",count:2}]);
+  reactionsFixture.close();
   const avatars="/api/state?entity=leads&entityId=999&avatars="+privateChat;
   assert.deepEqual((await ok(avatars,"GET",undefined,auth(accounts[33]))).avatars,[{id:privateChat,digest:"photo-v1",jpeg:"cGhvdG8="}]);
   assert.deepEqual((await ok(avatars,"GET",undefined,auth(accounts[31]))).avatars,[]);

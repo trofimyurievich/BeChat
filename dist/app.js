@@ -281,7 +281,7 @@ const thumbnailObserver=new IntersectionObserver(entries=>{
     attachmentPreviewUrl(fid).then(src=>{
       if(!img.isConnected)return;
       if(src){
-        img.addEventListener("load",()=>img.parentElement?.removeAttribute("aria-busy"),{once:true});
+        img.addEventListener("load",()=>{img.hidden=false;img.parentElement?.removeAttribute("aria-busy");},{once:true});
         img.addEventListener("error",()=>{
           img.parentElement?.removeAttribute("aria-busy");
           img.parentElement?.classList.add("unavailable");
@@ -351,6 +351,7 @@ function toast(msg) {
 }
 function modal(title, html, id = "") {
   activeModal = id;
+  $("#modal").toggleAttribute("data-context-open",id==="row-actions"||id==="file-save-options");
   $("#modal").classList.toggle("settings-window",id==="settings");
   $("#modal").setAttribute("closedby", id==="login" ? "none" : "closerequest");
   $("#modal-status").textContent = "";
@@ -664,12 +665,19 @@ function fileIcon(file) {
   return '<span class="type-icon" aria-hidden="true"><span class="type-generic">'+esc(/^[a-z0-9]{1,5}$/.test(ext)?ext.toUpperCase():"ФАЙЛ")+'</span>'+
     (type?'<img data-badge hidden src="'+assetUrl('/assets/file-types/'+type+'.svg')+'" alt="" width="27" height="30">':"")+'</span>';
 }
+function providerReactionHtml(m) {
+  const values=m.providerReactions||[];
+  if (!values.length) return "";
+  return '<span class="provider-reactions" aria-label="Реакции из мессенджера">'+values.map(({emoji,count})=>
+    '<span class="provider-reaction" title="'+esc(emoji)+' · '+count+'">'+emojiText(emoji)+
+    (count>1?'<small>'+count+'</small>':"")+'</span>').join("")+'</span>';
+}
 function fileHtml(m) {
   const files=messageFiles(m);
   const isVideo = file => playableType(file) === "video";
   const pictures=files.filter(file=>isPicture(file)||isVideo(file)||/\.tgs$/i.test(file.name));
   const media=pictures.map(file=>{
-    if(/\.tgs$/i.test(file.name))return '<div class="picture-tile"><button type="button" class="picture-open sticker-open" data-file="'+esc(file.id)+'" aria-label="Открыть стикер"><span data-sticker="'+esc(file.id)+'"></span></button>'+saveControl(file)+'</div>';
+    if(/\.tgs$/i.test(file.name))return '<div class="picture-tile"><button type="button" class="picture-open sticker-open" data-file="'+esc(file.id)+'" aria-label="Открыть стикер"><span data-sticker="'+esc(file.id)+'"></span></button></div>';
     if(isVideo(file)){
       const loop=file.kind==="gif"||file.kind==="sticker";
       const source = file.download
@@ -680,11 +688,11 @@ function fileHtml(m) {
       const open = '<button type="button" class="video-fallback" data-file="'+esc(file.id)+
         '" aria-label="Открыть видео '+esc(file.name)+'"'+(source ? ' hidden' : '')+'>'+
         icon("play")+'<span>'+esc(file.name)+'</span></button>';
-      return '<div class="picture-tile">'+source+open+saveControl(file)+'</div>';
+      return '<div class="picture-tile">'+source+open+'</div>';
     }
     const label=file.kind==="gif"?"Открыть GIF":file.kind==="sticker"?"Открыть стикер":"Открыть фотографию";
     return '<div class="picture-tile"><button type="button" class="picture-open" aria-busy="true" data-file="'+esc(file.id)+'" aria-label="'+label+'">'+
-      '<img class="bechat-photo" data-photo="'+esc(file.id)+'" alt="'+esc(file.name)+'"><span class="picture-fallback">'+icon("file")+label+'</span></button>'+saveControl(file)+'</div>';
+      '<img hidden class="bechat-photo" data-photo="'+esc(file.id)+'" alt="'+esc(file.name)+'"><span class="picture-fallback">'+icon("file")+label+'</span></button></div>';
   }).join("");
   const documents=files.filter(f=>!pictures.includes(f)).map(f=>{
     if(BeChatVoice.isVoice(f)) return BeChatVoice.markup(f,m.side==="in");
@@ -832,7 +840,7 @@ function threadHtml(x) {
         const attachmentClass=hasPictures ? "filebubble picture-bubble"+photoLayout : m.file?"filebubble":"";
         const smsStatus = m.status === "queued" && x.smsOnline === false
           ? "Рабочий телефон или SIM недоступны" : BeChatSms.labels[m.status] || m.status;
-        return `${sep}<div class="msg ${esc(m.side)}${before?" continues":""}${after?" grouped":""}" data-mid="${esc(m.id)}">${m.side!=="note"?'<div class="message-portrait">'+(after?"":portrait)+'</div>':""}<div tabindex="0" role="group" aria-haspopup="dialog" aria-keyshortcuts="Enter Shift+F10" class="bubble ${attachmentClass} ${m.id===matchId ? "hit" : ""}">${m.side === "note" ? "<small>Внутренняя заметка</small><br>" : ""}${m.quote ? `<div class="replyquote">${m.quoteAuthor ? '<strong>'+esc(m.quoteAuthor)+'</strong>' : ""}${esc(m.quote)}</div>` : ""}${messageContent(m)}${m.reaction ? `<button type="button" class="message-reaction" title="Снять реакцию в BeChat" aria-label="Снять реакцию ${esc(m.reaction)}">${esc(m.reaction)}</button>` : ""}<span class="meta">${x.channel === "SMS" && m.side === "out" ? esc(smsStatus) + " · " : ""}${m.edited ? "изменено · " : ""}${time(m.at)} ${m.side === "out" ? (deliveryLabel[m.status] && x.channel !== "SMS" ? '<span class="delivery-state '+esc(m.status)+'">'+deliveryLabel[m.status]+'</span>' : "") + (deliveryIcon(m.status, true) || icon(["sending", "queued", "scheduled", "unknown", "demo"].includes(m.status) ? "clock" : ["failed", "cancelled", "expired"].includes(m.status) ? "close" : "clock")) : ""}${x.channel !== "SMS" && ["failed", "unknown", "sending"].includes(m.status) ? { failed: "Ошибка", unknown: "Статус уточняется", sending: "Отправляется" }[m.status] : ""}</span></div></div>`;
+        return `${sep}<div class="msg ${esc(m.side)}${before?" continues":""}${after?" grouped":""}" data-mid="${esc(m.id)}">${m.side!=="note"?'<div class="message-portrait">'+(after?"":portrait)+'</div>':""}<div tabindex="0" role="group" aria-haspopup="dialog" aria-keyshortcuts="Enter Shift+F10" class="bubble ${attachmentClass} ${m.id===matchId ? "hit" : ""}">${m.side === "note" ? "<small>Внутренняя заметка</small><br>" : ""}${m.quote ? `<div class="replyquote">${m.quoteAuthor ? '<strong>'+esc(m.quoteAuthor)+'</strong>' : ""}${esc(m.quote)}</div>` : ""}${messageContent(m)}${providerReactionHtml(m)}${m.reaction && !m.providerReactions?.some(item=>item.emoji===m.reaction) ? `<button type="button" class="message-reaction" title="Снять реакцию в BeChat" aria-label="Снять реакцию ${esc(m.reaction)}">${esc(m.reaction)}</button>` : ""}<span class="meta">${x.channel === "SMS" && m.side === "out" ? esc(smsStatus) + " · " : ""}${m.edited ? "изменено · " : ""}${time(m.at)} ${m.side === "out" ? (deliveryLabel[m.status] && x.channel !== "SMS" ? '<span class="delivery-state '+esc(m.status)+'">'+deliveryLabel[m.status]+'</span>' : "") + (deliveryIcon(m.status, true) || icon(["sending", "queued", "scheduled", "unknown", "demo"].includes(m.status) ? "clock" : ["failed", "cancelled", "expired"].includes(m.status) ? "close" : "clock")) : ""}${x.channel !== "SMS" && ["failed", "unknown", "sending"].includes(m.status) ? { failed: "Ошибка", unknown: "Статус уточняется", sending: "Отправляется" }[m.status] : ""}</span></div></div>`;
       })
       .join("") || '<p class="quickempty">Здесь появятся сообщения диалога</p>'
   ) + (x.hasLater ? '<button class="actionlink history-latest" data-act="latest">К последним сообщениям</button>' : "");

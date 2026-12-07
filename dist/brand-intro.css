@@ -1,23 +1,90 @@
-/* The launch screen is visible only while the client restores its session. */
+/* The opening uses the 24 dots of the original BeQuick mark. */
+@font-face {
+  font-family: Mulish;
+  src: url("/assets/mulish-latin.woff2") format("woff2");
+  font-weight: 400 900;
+  font-display: swap;
+}
 .brand-intro {
+  display: grid !important;
+  place-items: center;
   position: fixed;
   inset: 0;
-  display: grid;
-  place-content: center;
-  justify-items: center;
-  gap: 12px;
-  padding: 16px;
   z-index: 10000;
-  background: var(--surface);
-  color: var(--ink);
-  font-weight: 600;
-  text-align: center;
+  pointer-events: auto;
+  contain: strict;
+  background: #fff;
+  color: #142345;
+  animation: brand-intro-opening 1170ms step-end both;
+}
+.brand-intro-lockup {
+  display: flex;
+  align-items: center;
+  gap: clamp(11px, 2vw, 28px);
+  font: 800 clamp(1.4rem, 4.25vw, 3.75rem)/1 Mulish, sans-serif;
 }
 .brand-intro-mark {
-  width: 48px;
-  height: 48px;
-  background: var(--ink);
-  mask: url("/bechat-mask.svg") center/contain no-repeat;
+  width: 1.78em;
+  height: 1.78em;
+  overflow: visible;
+  animation: brand-intro-frame 920ms cubic-bezier(.19,1,.22,1) both;
 }
-@media print { .brand-intro { display: none; } }
-.deal-feed .brand-intro { display: none; }
+.brand-intro-guides {
+  color: #7192c6;
+  stroke-dasharray: 1;
+  animation: brand-intro-trace 780ms ease-out both;
+}
+.brand-intro-dots circle {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: brand-intro-dot 610ms var(--delay) cubic-bezier(.15,.79,.17,1) both;
+}
+.brand-intro-name { display: flex; gap: .13em; overflow: hidden; padding: .15em .02em; }
+.brand-intro-name i {
+  font-style: normal;
+  animation: brand-intro-letter 640ms calc(290ms + var(--i) * 62ms) cubic-bezier(.17,.78,.18,1) both;
+}
+@keyframes brand-intro-opening {
+  from, to { opacity: 1; }
+}
+@keyframes brand-intro-frame {
+  from { transform: translateX(.62em) scale(1.16); }
+  to { transform: none; }
+}
+@keyframes brand-intro-dot {
+  0% { opacity: 0; transform: translate(var(--x), var(--y)) scale(.25); }
+  57% { opacity: 1; transform: translate(0, 0) scale(1.13); }
+  100% { transform: none; }
+}
+@keyframes brand-intro-trace {
+  0% { opacity: 0; stroke-dashoffset: 1; }
+  30% { opacity: .72; }
+  72% { stroke-dashoffset: 0; }
+  100% { opacity: 0; stroke-dashoffset: 0; }
+}
+@keyframes brand-intro-letter {
+  from { opacity: 0; transform: translate(.24em, .9em) rotate(6deg); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes brand-intro-clear {
+  from { opacity: 1; visibility: visible; }
+  to { opacity: 0; visibility: hidden; }
+}
+@keyframes brand-intro-signoff {
+  from { opacity: 1; transform: none; }
+  to { opacity: 0; transform: translateY(-.14em) scale(.98); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .brand-intro { animation: brand-intro-opening 180ms step-end both; }
+  .brand-intro * { animation: none !important; }
+  .brand-intro-guides { visibility: hidden; }
+}
+@media print { .brand-intro { display: none !important; } }
+
+.brand-intro.finish { animation: brand-intro-clear 440ms 170ms both; }
+.brand-intro.finish .brand-intro-lockup { animation: brand-intro-signoff 320ms cubic-bezier(.5,0,.8,.45) both; }
+#bechat-loading-step { position:absolute;top:calc(50% + 70px);left:0;right:0;text-align:center;color:#506484;font:600 13px Mulish,sans-serif }
+@media (prefers-reduced-motion: reduce) {
+  .brand-intro.finish { animation: brand-intro-clear 1ms both; }
+}
+.deal-feed .brand-intro {display:none!important}

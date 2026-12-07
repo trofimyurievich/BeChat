@@ -487,3 +487,17 @@ button:is([aria-label^="Закрыть"],[data-act="close"],[data-act="clearatta
 }
 .no-motion :is(.picture-open,.loading-label,#photo-surface)::before,
 .no-motion :is(.picture-open,#photo-surface)::after { animation:none!important; }
+
+.picture-open[aria-busy="true"] { min-inline-size:min(135px,100%); }
+.picture-open img[hidden] { display:none!important; }
+.provider-reactions { display:flex; gap:4px; flex-wrap:wrap; margin-block:5px 2px; }
+.provider-reaction {
+  display:inline-flex; align-items:center; gap:4px; padding:2px 6px;
+  min-height:22px; background:var(--button); color:var(--ink); border-radius:12px;
+}
+.provider-reaction small {font-size:11px}
+@media (prefers-reduced-motion:no-preference) {
+  body:not(.no-motion) dialog[data-context-open][open] {
+    animation: bechat-pop-in 170ms cubic-bezier(.2,.8,.2,1) both;
+  }
+}

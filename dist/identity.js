@@ -18,7 +18,10 @@ function loginProblem(message) {
     panel.innerHTML='<p>Ожидаем подтверждение от amoCRM.</p><footer><button type="button" data-feed="open">Открыть BeChat</button></footer>';
     return;
   }
-  finishBrandLoading();
+  if (document.getElementById("bechat-loading")) {
+    void finishBrandLoading().then(()=>{if(!token && !widgetAttempt)loginProblem(message);});
+    return;
+  }
   document.body.classList.remove("bechat-auth-pending");
   if (!document.querySelector("#auth-status") || !document.querySelector("#modal")?.open) showAmoLogin(message);
   else authStatus(message);
@@ -117,7 +120,10 @@ function clearIdentity() {
 }
 function showAmoLogin(message = "", retrySession) {
   if (typeof dealFeedMode!=="undefined" && dealFeedMode) return loginProblem(message);
-  finishBrandLoading();
+  if (document.getElementById("bechat-loading")) {
+    void finishBrandLoading().then(()=>{if(!widgetAttempt)showAmoLogin(message,retrySession);});
+    return;
+  }
   document.body.classList.remove("bechat-auth-pending");
   modal(
     "Вход в BeChat",
@@ -365,8 +371,28 @@ async function bootIdentity() {
   }
   showAmoLogin();
 }
+let brandFinish;
+const loadingStep=setTimeout(()=>{
+  const step=document.getElementById("bechat-loading-step");
+  if(step && !dealFeedMode)step.hidden=false;
+},5000);
 function finishBrandLoading() {
-  document.getElementById("bechat-loading")?.remove();
+  if(brandFinish)return brandFinish;
+  clearTimeout(loadingStep);
+  const loader=document.getElementById("bechat-loading");
+  if(!loader)return Promise.resolve();
+  if(dealFeedMode){loader.remove();return Promise.resolve();}
+  brandFinish=(async()=>{
+    const waitFor=async name=>{
+      const animation=loader.getAnimations().find(value=>value.animationName===name);
+      if(animation)await animation.finished.catch(()=>{});
+    };
+    await waitFor("brand-intro-opening");
+    loader.classList.add("finish");
+    await waitFor("brand-intro-clear");
+    loader.remove();
+  })();
+  return brandFinish;
 }
 
 window.addEventListener("message",event=>{

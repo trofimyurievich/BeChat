@@ -77,6 +77,10 @@ db.exec(`PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;
 CREATE TABLE IF NOT EXISTS chats(id TEXT PRIMARY KEY,channel TEXT,peer TEXT,owner TEXT,meta TEXT,UNIQUE(channel,peer));
 CREATE INDEX IF NOT EXISTS chats_owner ON chats(owner);
 CREATE TABLE IF NOT EXISTS messages(id TEXT PRIMARY KEY,chat TEXT REFERENCES chats(id),remote TEXT,body TEXT);
+CREATE TABLE IF NOT EXISTS provider_reactions(
+  chat TEXT NOT NULL, remote TEXT NOT NULL, actor TEXT NOT NULL, live INTEGER NOT NULL, counts TEXT NOT NULL,
+  PRIMARY KEY(chat,remote,actor)
+);
 CREATE TABLE IF NOT EXISTS message_views(message TEXT REFERENCES messages(id),login TEXT,edited_text TEXT,reaction TEXT,hidden INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(message,login));
 CREATE INDEX IF NOT EXISTS msg_chat ON messages(chat);
 CREATE TABLE IF NOT EXISTS chat_reads(
@@ -574,7 +578,41 @@ function updatePeerStates(rows) {
   for (const row of new Set(rows.filter(Boolean))) requestPresence(row);
 }
 const typingUntil=new Map();
+const storedReactions=db.prepare("SELECT counts FROM provider_reactions WHERE chat=? AND remote=?");
+const recordReaction=db.prepare(`INSERT INTO provider_reactions VALUES(?,?,?,?,?)
+  ON CONFLICT(chat,remote,actor) DO UPDATE SET counts=excluded.counts,live=excluded.live
+  WHERE (excluded.live>0 OR provider_reactions.live < unixepoch()*1000-15000)
+  AND (counts<>excluded.counts OR excluded.live>provider_reactions.live)`);
+function updateProviderReaction(event) {
+  const row=one("SELECT id FROM chats WHERE channel=? AND peer=? AND owner=?",event.channel,event.peer,event.owner);
+  if (!row || !Array.isArray(event.reactions)) return;
+  const counts=event.reactions.slice(0,20).filter(({emoji,count})=>typeof emoji==="string" &&
+    emoji.length<=32 && /\p{Extended_Pictographic}/u.test(emoji) && Number.isSafeInteger(count) && count>0 && count<=100000);
+  const actor=["self","peer"].includes(event.actor)?event.actor:"snapshot";
+  const live=event.actor==="history"?0:Date.now();
+  if (recordReaction.run(row.id,event.remoteId,actor,live,JSON.stringify(counts)).changes) signal(row.id);
+}
+function displayProviderReactions(chat,remote) {
+  if (!remote) return [];
+  const sum=new Map();
+  for(const {counts} of storedReactions.all(chat,remote)){
+    for(const {emoji,count} of JSON.parse(counts)) sum.set(emoji,(sum.get(emoji)||0)+count);
+  }
+  return [...sum].map(([emoji,count])=>({emoji,count}));
+}
+const reactionPoll=new Map();
+function refreshMaxReactions(row) {
+  if (row?.channel!=="MAX") return;
+  const {accountId,remotePeer}=JSON.parse(row.meta);
+  if (!accountId || !remotePeer || (reactionPoll.get(row.id)||0)>Date.now()) return;
+  if (reactionPoll.size>=1000) reactionPoll.delete(reactionPoll.keys().next().value);
+  reactionPoll.set(row.id,Date.now()+60000);
+  const ids=many(`SELECT remote FROM messages WHERE chat=? AND remote IS NOT NULL
+    ORDER BY json_extract(body,'$.at') DESC LIMIT 100`,row.id).map(item=>item.remote).filter(id=>/^-?\d{1,20}$/.test(id));
+  if (ids.length) void accounts.refreshReactions(accountId,remotePeer,ids).catch(()=>{});
+}
 function ingest(v) {
+  if (v.providerReaction) return updateProviderReaction(v);
   if(v.typing || v.presence) {
     const row=one("SELECT id FROM chats WHERE owner=? AND channel=? AND peer=? AND json_extract(meta,'$.accountId')=?",v.owner,v.channel,v.peer,v.accountId);
     if(!row)return;
@@ -1610,6 +1648,7 @@ async function route(req, res) {
         const selected=rows.find(({m})=>m.id===activeId)?.r;
         updatePeerStates([selected]);
         recoverProviderHistory(selected);
+        refreshMaxReactions(selected);
       }
       if (deal && !feedOnly) {
         const relatedByContact=new Map();
@@ -1632,7 +1671,7 @@ async function route(req, res) {
       const size = Math.max(100,Math.min(2000,Number.parseInt(url.searchParams.get("limit")) || 100));
       const senderNames=new Map(many("SELECT id,label FROM direct_accounts WHERE status!='removed'").map(a=>[a.id,a.label]));
       const messageTime="json_extract(m.body,'$.at')";
-      const history="SELECT m.body,v.edited_text,v.reaction FROM messages m LEFT JOIN message_views v ON v.message=m.id AND v.login=? WHERE m.chat=? AND COALESCE(v.hidden,0)=0";
+      const history="SELECT m.body,m.remote,v.edited_text,v.reaction FROM messages m LEFT JOIN message_views v ON v.message=m.id AND v.login=? WHERE m.chat=? AND COALESCE(v.hidden,0)=0";
       const recentMessages=db.prepare(`${history} ORDER BY ${messageTime} DESC,m.rowid DESC LIMIT ?`);
       const chats = rows.map(({ m, contextDeal, matching }) => {
         const limit = feedOnly && url.searchParams.get("timeline")==="1" ? 0 : feedOnly ? 6 : compact ? (activeId===m.id ? size : 1) : -1;
@@ -1678,6 +1717,8 @@ async function route(req, res) {
         searchMatch: url.searchParams.get("q") ? !!one("SELECT 1 FROM messages m LEFT JOIN message_views v ON v.message=m.id AND v.login=? WHERE m.chat=? AND COALESCE(v.hidden,0)=0 AND instr(chat_fold(COALESCE(v.edited_text,json_extract(m.body,'$.text'))),chat_fold(?))>0 LIMIT 1",u.login,m.id,trim(url.searchParams.get("q"),200)) : false,
         messages: data.reverse().concat(after.slice(0,40)).map(r => {
           const original=JSON.parse(r.body);
+          const reactions=displayProviderReactions(m.id,r.remote);
+          if (reactions.length) original.providerReactions=reactions;
           if(original.content) original.content=normalizedCallContent(m.channel,original.content);
           if(original.card) {
             const id=original.card.id;

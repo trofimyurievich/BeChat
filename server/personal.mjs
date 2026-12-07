@@ -250,6 +250,11 @@ export function createPersonal(db, onMessage, options = {}) {
         console.warn("BeChat history retry:", a.channel, /^[A-Za-z]{1,60}$/.test(event.reason) ? event.reason : "Error",
           /^[a-z_]+\.py:\d{1,5}$/i.test(event.where) ? event.where : "",
           /^[a-z_][a-z0-9_]{0,40}$/i.test(event.missing) ? event.missing : "");
+      } else if (event.type === "reaction_update" && live.online) {
+        const peer=String(event.peer||""), remote=String(event.remote||"");
+        if (/^-?\d{1,24}(?:@lid)?$/.test(peer) && /^[\w-]{1,120}$/.test(remote))
+          onMessage({providerReaction:true,channel:a.channel,owner:a.owner,accountId:a.id,
+            peer:a.id+":"+peer,remoteId:remote,actor:event.actor,reactions:event.reactions});
       } else if (event.type === "receipt" && live.online) {
         const peer = String(event.peer || "");
         if (peer && peer.length <= 150) onMessage({receipt:true,channel:a.channel,accountId:a.id,owner:a.owner,
@@ -575,6 +580,10 @@ export function createPersonal(db, onMessage, options = {}) {
       const account=row(id), live=running.get(id);
       if (account?.channel!=="Telegram" || !live?.online) return Promise.resolve(false);
       return request(live,"sync_history",{peer},905000);
+    },
+    refreshReactions(id,peer,ids) {
+      const live=running.get(id);
+      return live?.online?request(live,"refresh_reactions",{peer,ids},18000):Promise.resolve();
     },
     recoverHistory(id,peer,ids) {
       const live=running.get(id);

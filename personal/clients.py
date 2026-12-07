@@ -41,6 +41,17 @@ async def image_bytes(url, domains):
 
 WA_PHOTO_DOMAINS = ("whatsapp.net", "whatsapp.com", "fbcdn.net")
 
+def publish_reactions(peer, remote, entries, actor="snapshot"):
+    emit("reaction_update", peer=str(peer), remote=str(remote), actor=actor, reactions=entries)
+
+def max_reactions(info):
+    return [{"emoji":r.reaction,"count":r.count} for r in info.counters or []] or (
+        [{"emoji":info.your_reaction,"count":1}] if info.your_reaction else [])
+
+def telegram_reactions(info):
+    return [{"emoji":r.reaction.emoticon,"count":r.count}
+            for r in info.results if getattr(r.reaction,"emoticon",None)]
+
 class Telegram(Runtime):
     async def contact_photo(self, peer):
         from telethon.tl.types import PeerUser
@@ -150,7 +161,7 @@ class Telegram(Runtime):
     async def start(self):
         from telethon import TelegramClient, events
         from telethon.errors import SessionPasswordNeededError
-        from telethon.tl.types import User, UpdateUserStatus, UpdateUserTyping, SendMessageTypingAction
+        from telethon.tl.types import User, UpdateUserStatus, UpdateUserTyping, SendMessageTypingAction, UpdateMessageReactions
         c = self.client = TelegramClient(str(self.dir / "telegram"), int(os.environ["TG_API_ID"]),
               os.environ["TG_API_HASH"], device_model="BeChat", system_version="Server", app_version="1.1.0",
               catch_up=True)
@@ -174,6 +185,9 @@ class Telegram(Runtime):
         async def process(m, peer, historical):
             if not isinstance(peer, User) or peer.bot or peer.is_self or peer.id == 777000:
                 return
+            reactions=getattr(m,"reactions",None)
+            if reactions is not None:
+                publish_reactions(peer.id,m.id,telegram_reactions(reactions),actor="history" if historical else "snapshot")
             file = None
             if m.file and 0 < (m.file.size or 0) <= 8 * 1024 * 1024:
                 try:
@@ -193,6 +207,12 @@ class Telegram(Runtime):
                     formats=telegram_formats(m),content=cards)
         self.process_message=process
         self.importing=set()
+        @c.on(events.Raw(UpdateMessageReactions))
+        async def reaction_changed(update):
+            peer=getattr(update.peer,"user_id",None)
+            if peer:
+                publish_reactions(peer,update.msg_id,telegram_reactions(update.reactions))
+
         @c.on(events.Raw(UpdateUserTyping))
         async def typing_changed(update):
             emit("typing", peer=str(update.user_id), active=isinstance(update.action, SendMessageTypingAction))
@@ -385,6 +405,12 @@ class WhatsApp(Runtime):
 
     async def process_message(self, client, peer, remote, name, original, outgoing, when, historical):
         msg,cards=whatsapp_content(original)
+        if msg.HasField("reactionMessage"):
+            reaction=msg.reactionMessage
+            if reaction.key.ID:
+                publish_reactions(peer,reaction.key.ID,[{"emoji":reaction.text,"count":1}] if reaction.text else [],
+                                  actor="self" if outgoing else "peer")
+            return
         caption,attachment,filename,problem,descriptor=await self.media(client,msg)
         text=msg.conversation or msg.extendedTextMessage.text
         if attachment is None and filename:
@@ -709,6 +735,9 @@ class Max(Runtime):
         async def process(m, chat, historical):
             if not chat or not chat.is_dialog or m.id is None:
                 return
+            info=getattr(m,"reaction_info",None)
+            if info is not None:
+                publish_reactions(chat.id,m.id,max_reactions(info),actor="history" if historical else "snapshot")
             media = []
             cards = []
             outgoing=m.sender == c.me.contact.id
@@ -727,6 +756,13 @@ class Max(Runtime):
             message(chat.id,m.id,chat.title or "Собеседник MAX",m.text,outgoing,m.time,historical,
                     media=media,reply=reply,formats=max_formats(m),content=cards)
         self.process_message=process
+        @c.on_reaction_update()
+        async def reaction_changed(event, client):
+            if event.counters is None and event.total_count:
+                await self.refresh_reactions(str(event.chat_id),[str(event.message_id)])
+            else:
+                publish_reactions(event.chat_id,event.message_id,max_reactions(event))
+
         @c.on_presence()
         async def presence_changed(event, client):
             if not self.active:
@@ -827,6 +863,13 @@ class Max(Runtime):
         if not chat or not chat.is_dialog:
             raise ValueError("personal dialog required")
         return str(chat.id)
+
+    async def refresh_reactions(self, peer, ids):
+        result=await self.client.get_reactions(int(peer),[int(value) for value in ids])
+        if result is not None:
+            for remote in ids:
+                info=result.get(remote)
+                publish_reactions(peer,remote,max_reactions(info) if info else [],actor="history")
 
     async def recover_media(self, peer, ids):
         chat=await self.client.get_chat(int(peer))

@@ -25,6 +25,7 @@ window.beChatMessageMenu = (() => {
     origin = null,
     anchor = null,
     expanded = false,
+    attachmentTarget = "",
     selectedChat = "",
     touchTimer = null,
     touchPoint = null,
@@ -41,6 +42,7 @@ window.beChatMessageMenu = (() => {
     if (focus && origin?.isConnected) origin.focus({ preventScroll: true });
     origin = null;
     target = null;
+    attachmentTarget = "";
     anchor = null;
     delete host.dataset.chat;
     expanded = false;
@@ -81,6 +83,7 @@ window.beChatMessageMenu = (() => {
         pinned ? "Открепить" : "Закрепить",
         writable && m.side !== "note",
       ],
+      ["save-file", "download", "Сохранить как…", messageFiles(m).length>0],
       ["copy", "copy", "Копировать текст", !!m.text],
       ["forward", "forward", "Переслать", writable && m.side !== "note"],
       ["delete", "trash", "Удалить", writable],
@@ -94,13 +97,14 @@ window.beChatMessageMenu = (() => {
   <div class="message-menu-sheet">${actions.map(([a, i, t, ok]) => `<button type="button" data-menu="${a}" ${ok ? "" : "disabled"}>${icon(i)}<span>${t}</span></button>`).join("")}<div class="message-menu-time">${(m.side === "out" && deliveryIcon(m.status)) || icon("clock")}<time datetime="${esc(m.at)}">${when} в ${time(m.at)}</time></div></div>`;
     position();
   }
-  function show(el, x, y, fromTouch = false) {
+  function show(el, x, y, fromTouch = false, fileId = "") {
     const mid = el.closest("[data-mid]")?.dataset.mid;
     if (!message(mid)) return;
     close();
     if (fromTouch) ignoreTouchClick = true;
     origin = el;
     target = mid;
+    attachmentTarget = fileId;
     host.dataset.chat = active;
     host.toggleAttribute("data-touch", fromTouch);
     anchor = { x, y };
@@ -109,6 +113,11 @@ window.beChatMessageMenu = (() => {
     host.hidden = false;
     el.classList.add("context-active");
     paint();
+    if (motion && !reducedMotion.matches) {
+      host.getAnimations().forEach(animation=>animation.cancel());
+      host.animate([{opacity:0,translate:"0 5px",scale:".97"},{opacity:1,translate:"0",scale:"1"}],
+        {duration:155,easing:"cubic-bezier(.2,.8,.2,1)"});
+    }
     host
       .querySelector(".message-menu-sheet button:not(:disabled)")
       ?.focus({ preventScroll: true });
@@ -286,7 +295,17 @@ window.beChatMessageMenu = (() => {
       if (!m) return close();
       const action = button.dataset.menu,
         reaction = button.dataset.reaction;
+      const files=messageFiles(m);
+      const file=files.find(item=>item.id===attachmentTarget)||(files.length===1?files[0]:null);
       close(true);
+      if (action==="save-file") {
+        if (file) return activateAttachment(file.id,null,true);
+        modal("Сохранить как…",files.map(item=>'<button class="modalbtn" type="button" data-save-choice="'+esc(item.id)+'">'+icon("download")+esc(item.name)+'</button>').join(""),"file-save-options");
+        for (const option of $("#modalbody").querySelectorAll("[data-save-choice]")) {
+          option.onclick=()=>guarded(()=>activateAttachment(option.dataset.saveChoice,null,true));
+        }
+        return;
+      }
       if (reaction) {
         await change(
           chatId,
@@ -317,7 +336,8 @@ window.beChatMessageMenu = (() => {
     if (el) {
       e.preventDefault();
       clearTimeout(touchTimer);
-      show(el, e.clientX, e.clientY, e.pointerType === "touch" || touchPoint !== null);
+      const file=e.target.closest("[data-file]") || e.target.closest(".picture-tile")?.querySelector("[data-file]");
+      show(el,e.clientX,e.clientY,e.pointerType==="touch" || touchPoint!==null,file?.dataset.file);
     }
   });
   thread.addEventListener("keydown", (e) => {
