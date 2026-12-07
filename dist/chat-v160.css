@@ -346,3 +346,29 @@ button:is([aria-label^="Закрыть"],[data-act="close"],[data-act="clearatta
 .crm-task-meta time { flex: none; }
 .crm-task-deal { display: block; min-width: 0; }
 .crm-task-empty { margin: 7px 0 0; color: var(--muted); font-size: 12px; }
+
+/* Short transitions are only applied to the surface or item changing state. */
+@media (prefers-reduced-motion: no-preference) {
+  body:not(.no-motion) :is(.chatrow,.navbtn,.composebox .icon,.animation-grid button,.attachment-menu button,.crm-task) {
+    transition: background-color 140ms ease-out, color 140ms ease-out, scale 125ms ease-out;
+  }
+  body:not(.no-motion) :is(.navbtn,.composebox .icon,.animation-grid button,.attachment-menu button):active { scale: .94; }
+  body:not(.no-motion) :is(.animation-picker,.attachment-menu,.format-tools:not([hidden])) {
+    animation: bechat-pop-in 170ms cubic-bezier(.18,.8,.25,1) both;
+    transform-origin: bottom center;
+  }
+  body:not(.no-motion) .details:not(.closed) { animation: bechat-details-in 210ms cubic-bezier(.2,.8,.2,1) both; }
+  body:not(.no-motion) .msg.be-enter .bubble { animation: bechat-message-in 200ms cubic-bezier(.18,.8,.25,1) both; }
+}
+@keyframes bechat-pop-in {
+  from { opacity:0; transform:translateY(6px) scale(.97); }
+  to { opacity:1; transform:none; }
+}
+@keyframes bechat-details-in {
+  from { opacity:0; transform:translateX(10px); }
+  to { opacity:1; transform:none; }
+}
+@keyframes bechat-message-in {
+  from { opacity:0; transform:translateY(7px) scale(.985); }
+  to { opacity:1; transform:none; }
+}

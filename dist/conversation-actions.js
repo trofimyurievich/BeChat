@@ -238,7 +238,7 @@ function markUnread(id, value) {
 function conversationMenu(row) {
   const chat = state.chats.find((x) => x.id === row.dataset.chat);
   if (!chat || $("#modal").open) return;
-  const unread = manualUnread.has(chat.id);
+  const unread = manualUnread.has(chat.id) || chat.unread>0;
   const pin =
     !chat.readOnly && !chat.corporate && profile.role !== "Наблюдатель";
   modal(
@@ -255,10 +255,16 @@ function conversationMenu(row) {
       "</button>",
     "row-actions",
   );
-  $("#row-unread").onclick = () => {
-    markUnread(chat.id, !unread);
+  $("#row-unread").onclick = ()=>guarded(async()=>{
+    markUnread(chat.id,!unread);
     closeModal();
-  };
+    if (unread && chat.unread) {
+      const last=chat.messages.findLast(message=>message.side==="in" && !message.historical);
+      await api("chats/"+encodeURIComponent(chat.id)+"/read","POST",{message:last?.id,all:true},chat);
+      await refresh();
+      render(false);
+    }
+  });
   if (pin)
     $("#row-pin").onclick = () =>
       guarded(async () => {

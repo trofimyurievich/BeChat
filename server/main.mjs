@@ -79,6 +79,9 @@ CREATE INDEX IF NOT EXISTS chats_owner ON chats(owner);
 CREATE TABLE IF NOT EXISTS messages(id TEXT PRIMARY KEY,chat TEXT REFERENCES chats(id),remote TEXT,body TEXT);
 CREATE TABLE IF NOT EXISTS message_views(message TEXT REFERENCES messages(id),login TEXT,edited_text TEXT,reaction TEXT,hidden INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(message,login));
 CREATE INDEX IF NOT EXISTS msg_chat ON messages(chat);
+CREATE TABLE IF NOT EXISTS chat_reads(
+  login TEXT NOT NULL, chat TEXT NOT NULL, position INTEGER NOT NULL, PRIMARY KEY(login,chat)
+);
 CREATE INDEX IF NOT EXISTS msg_chat_date ON messages(chat,json_extract(body,'$.at'));
 CREATE INDEX IF NOT EXISTS msg_chat_remote ON messages(chat,remote);
 CREATE TABLE IF NOT EXISTS crm_chat_links(owner TEXT,chat TEXT REFERENCES chats(id),lead TEXT,contact TEXT,PRIMARY KEY(owner,chat,lead,contact));
@@ -707,6 +710,7 @@ function ingest(v) {
   const m = {
     id: mid,
     side: v.outgoing ? "out" : "in",
+    ...(v.history ? {historical:true} : {}),
     ...incomingQuote,
     text: attachments.length && v.text==="[Вложение]" ? "" : incoming.text,
     ...(incoming.formats.length?{formats:incoming.formats}:{}),
@@ -772,19 +776,39 @@ const smsService = createSmsService(db, {
   importSent(saved) {
     const row = one("SELECT * FROM chats WHERE id=?", saved.chat),
       m = JSON.parse(saved.body);
-    const later = one(
-      "SELECT 1 FROM messages WHERE chat=? AND json_extract(body,'$.side')='in' AND rowid>(SELECT rowid FROM messages WHERE id=?)",
-      saved.chat,
-      m.id,
-    );
-    if (!later) {
-      const meta = JSON.parse(row.meta);
-      meta.unanswered = 0;
-      saveMeta(row.id, meta);
-    }
+    clearAnswered(row,m);
     if (!m.amoId) job(m.id, scopePath, importMessage(metadata(row), m));
   },
 });
+const unreadPosition = db.prepare("SELECT position FROM chat_reads WHERE login=? AND chat=?");
+const readThrough = db.prepare(`INSERT INTO chat_reads VALUES(?,?,?) ON CONFLICT(login,chat)
+  DO UPDATE SET position=excluded.position WHERE excluded.position>chat_reads.position`);
+const inboundAfter = db.prepare(`SELECT count(*) AS count FROM messages
+  WHERE chat=? AND rowid>? AND json_extract(body,'$.side')='in' AND COALESCE(json_extract(body,'$.historical'),0)=0`);
+const newestInbound = db.prepare(`SELECT id,rowid FROM messages
+  WHERE chat=? AND json_extract(body,'$.side')='in' AND COALESCE(json_extract(body,'$.historical'),0)=0
+  ORDER BY rowid DESC LIMIT 1`);
+
+function acknowledgeRead(login,chat,position) {
+  if (!position || !readThrough.run(login,chat,position).changes) return;
+  revisions.set(login,++sequence);
+  for (const notify of listeners) notify();
+}
+
+function clearAnswered(row, message) {
+  const {rowid:sentPosition}=one("SELECT rowid FROM messages WHERE id=?",message.id);
+  const unread=inboundAfter.get(row.id,sentPosition).count;
+  const meta=JSON.parse(row.meta);
+  meta.unanswered=Math.min(meta.unanswered||0,unread);
+  delete meta.unansweredManual;
+  saveMeta(row.id,meta);
+  const inbound=one(`SELECT rowid FROM messages WHERE chat=? AND rowid<? AND json_extract(body,'$.side')='in'
+    ORDER BY rowid DESC LIMIT 1`,row.id,sentPosition);
+  if (message.authorId && inbound) {
+    const login=one("SELECT login FROM amo_staff WHERE uid=?",message.authorId)?.login;
+    if (login) acknowledgeRead(login,row.id,inbound.rowid);
+  }
+}
 async function sendMessage(u, row, input, amoId = "") {
   requireWrite(u);
   const mid = trim(input.id, 120);
@@ -893,13 +917,7 @@ async function sendMessage(u, row, input, amoId = "") {
       update(m, remote);
       const now = one("SELECT * FROM chats WHERE id=?", row.id);
       const meta = JSON.parse(now.meta);
-      const later = one(
-        "SELECT 1 FROM messages WHERE chat=? AND json_extract(body,'$.side')='in' AND rowid>(SELECT rowid FROM messages WHERE id=?)",
-        row.id,
-        mid,
-      );
-      if (!later) meta.unanswered = 0;
-      saveMeta(row.id, meta);
+      clearAnswered(now,m);
       if (!amoId && !meta.accountId)
         job(m.id, scopePath, importMessage(metadata(now), m));
       if (meta.accountId && remote) {
@@ -1012,6 +1030,7 @@ const mime = {
   ".html": "text/html; charset=utf-8",
   ".js": "text/javascript; charset=utf-8",
   ".css": "text/css; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
 };
 async function attachmentSource(f,row,res,range="") {
       if(row?.channel==="MAX" && f.remote?.startsWith("{") && JSON.parse(f.remote).provider==="MAX") {
@@ -1622,8 +1641,17 @@ async function route(req, res) {
         if (hasEarlier) data.pop();
         const after=anchor ? many(`${history} AND (${messageTime},m.rowid)>(?,?) ORDER BY ${messageTime},m.rowid LIMIT 41`,u.login,m.id,anchor.at,anchor.rowid) : [];
         const hasLater=after.length>40;
+        const position=unreadPosition.get(u.login,m.id)?.position;
+        const inbound=(m.unanswered>0 || position!==undefined) ? newestInbound.get(m.id) : null;
+        const lastOut=position===undefined && m.unanswered>0 && !m.unansweredManual && one(`SELECT rowid
+          FROM messages WHERE chat=? AND json_extract(body,'$.side')='out'
+          AND json_extract(body,'$.status') IN ('sent','delivered','read')
+          ORDER BY json_extract(body,'$.at') DESC,rowid DESC LIMIT 1`,m.id);
+        const unread=position!==undefined ? (inbound?.rowid>position ? inboundAfter.get(m.id,position).count : 0) :
+          !inbound ? 0 : lastOut ? Math.min(m.unanswered,inboundAfter.get(m.id,lastOut.rowid).count) : m.unanswered||0;
         return {
         ...m,
+        unread,
         accountLabel: senderNames.get(m.accountId),
         linkedLeads:matching.map(card=>card.id),
         linkedLeadNames:Object.fromEntries(matching.map(card=>[card.id,card.name])),
@@ -1769,6 +1797,14 @@ async function route(req, res) {
       run("INSERT OR REPLACE INTO templates VALUES(?,?,?)", tid, title, text);
       return json(res, { ok: true });
     }
+    const readRoute=path.match(/^\/api\/chats\/([^/]+)\/read$/);
+    if (readRoute && method==="POST") {
+      const row=await scopedChat(decodeURIComponent(readRoute[1]));
+      const seen=v?.all===true ? newestInbound.get(row.id) : one(`SELECT rowid FROM messages WHERE chat=? AND id=? AND json_extract(body,'$.side')='in'`,
+        row.id,trim(v?.message,120));
+      if (seen) acknowledgeRead(u.login,row.id,seen.rowid);
+      return json(res,{ok:true});
+    }
     const match = /^\/api\/chats\/([^/]+)(?:\/(messages|tasks))?$/.exec(path);
     if (match) {
       const row = await scopedChat(match[1]),
@@ -1892,6 +1928,7 @@ async function route(req, res) {
               changes.amount = e.price;
             }
           }
+        if (typeof changes.unanswered==="number") changes.unansweredManual=changes.unanswered>0;
         const fresh = one("SELECT meta FROM chats WHERE id=?", row.id);
         saveMeta(row.id, { ...JSON.parse(fresh.meta), ...changes });
         return json(res, { ok: true });
@@ -1918,7 +1955,7 @@ async function route(req, res) {
     );
   }
   if (
-    path !== "/" && path!=="/assets/animated-emoji.json" && path!=="/downloads/BeChat-SMS.apk" &&
+    path !== "/" && path!=="/assets/animated-emoji.json" && path!=="/assets/emoji-catalogue.json" && path!=="/downloads/BeChat-SMS.apk" &&
     !/^\/(?:[a-z][\w-]*\.(?:html|css|js|svg)|assets\/(?:[\w-][\w.-]*\.(?:jpg|jpeg|png|webp|pdf|js|bcmap|pfb|ttf|woff2|wasm|icc|txt)|channels\/[\w-]+\.png|file-types\/[\w-]+\.svg|wallpaper\/[a-z]+\.webp))$/.test(
       path,
     )

@@ -1168,6 +1168,7 @@ async function composerLibrary(browser, touch) {
     const unavailable = library.getByRole("status").getByText("Не удалось загрузить библиотеку");
     const first = library.getByRole("button", { name: "Первая GIF" });
     const second = library.getByRole("button", { name: "Вторая GIF" });
+    await use(library.getByRole("button", {name:"GIF",exact:true}),touch);
     await unavailable.waitFor();
     assert.ok(await library.getByRole("button", { name: "GIF", exact: true })
       .evaluate(el => document.activeElement === el));
@@ -1225,6 +1226,7 @@ async function animationSelection(browser) {
     await page.locator("#composer .attached").waitFor();
     await act(page, "emoji").click();
     const library = page.getByRole("region", { name: "Эмодзи, GIF и стикеры" });
+    await library.getByRole("button", {name:"GIF",exact:true}).click();
     const item = library.getByRole("button", { name: "Тестовый GIF" });
     const fetching = page.waitForRequest(req => new URL(req.url()).pathname === "/api/library/file");
     await item.click();
@@ -1239,6 +1241,7 @@ async function animationSelection(browser) {
     await page.locator('[data-chat="1"]').click();
     await page.locator("#thread").getByText("Сообщение 1", { exact: true }).waitFor();
     await act(page, "emoji").click();
+    await library.getByRole("button", {name:"GIF",exact:true}).click();
     await item.waitFor();
     const refreshed = page.waitForResponse(res => new URL(res.url()).pathname === "/api/state");
     releaseAcknowledgment();
@@ -1304,6 +1307,7 @@ async function libraryPlacement(browser) {
     await act(page, "emoji").tap();
     const library = page.getByRole("region", { name: "Эмодзи, GIF и стикеры" });
     const dismiss = library.getByRole("button", { name: "Закрыть" });
+    await library.getByRole("button", {name:"GIF",exact:true}).tap();
     const position = () => library.evaluate(el => getComputedStyle(el).position);
     const input = library.getByRole("searchbox", { name: "Поиск GIF" });
     await library.getByRole("button", { name: "GIF 0", exact: true }).waitFor();

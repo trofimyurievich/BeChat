@@ -1,6 +1,6 @@
 "use strict";
 const BeChatMedia = (() => {
-  let rec=null, panel=null, pickerChat="", sendingMedia=false, catalogue;
+  let rec=null, panel=null, pickerChat="", sendingMedia=false, catalogue, emojiCatalogue;
   const elapsed=ms=>Math.floor(ms/60000)+":"+String(Math.floor(ms/1000)%60).padStart(2,"0");
   function closePicker(restoreFocus = false) {
     if (!panel) return;
@@ -136,24 +136,60 @@ const BeChatMedia = (() => {
     mic.onclick=e=>{if(e.detail===0 && !rec)start(mic);};
     box.append(mic);sync();
   }
-  const emojis=["🙂","👍","✨","🤝","💙","📎","🚀","🎉","👌","💬","✅","📅"];
+  const emojiGroups=["Недавние","Смайлы","Люди","Животные","Еда","Места","Занятия","Предметы","Символы","Флаги","Компоненты"];
+  function recents() {
+    try {const value=JSON.parse(localStorage.getItem("bechat-recent-emoji")||"[]");return Array.isArray(value)?value:[];}
+    catch {return [];}
+  }
+  function rememberEmoji(value) {
+    try {
+      localStorage.setItem("bechat-recent-emoji",JSON.stringify([value,...recents().filter(x=>x!==value)].slice(0,36)));
+    } catch {}
+  }
   async function picker() {
-    if(panel){closePicker(true);return;} if(rec || !allowed())return;
+    if(panel){closePicker(true);return;} if(rec || !c() || !editable())return;
     const host=panel=document.createElement("section"), chat=pickerChat=active;
     const opener=$('#composer [data-act="emoji"]');
+    let caret=draftSelection();
+    host.dataset.channel=c().channel;
+    host.addEventListener("pointerdown",event=>{
+      if (host.dataset.type==="emoji" && event.target.closest(".emoji-glyph")) event.preventDefault();
+    });
     host.id="composer-media-picker";
     opener.setAttribute("aria-expanded","true");
     opener.setAttribute("aria-controls",host.id);
     host.className="animation-picker";host.setAttribute("aria-label","Эмодзи, GIF и стикеры");
-    host.innerHTML='<header><button data-type="emoji">Эмодзи</button><button data-type="sticker">Стикеры</button><button data-type="gif">GIF</button><button class="icon dismiss" aria-label="Закрыть">×</button></header><input type="search" maxlength="100"><div class="animation-grid"></div><footer><span role="status" tabindex="-1"></span><button class="next" hidden>Ещё</button><button class="retry" hidden>Повторить загрузку</button></footer>';
+    host.innerHTML='<header><button data-type="emoji">Эмодзи</button><button data-type="sticker">Стикеры</button><button data-type="gif">GIF</button><button class="icon dismiss" aria-label="Закрыть">×</button></header><div class="emoji-groups" role="group" aria-label="Категории эмодзи" hidden></div><input type="search" maxlength="100"><div class="animation-grid"></div><footer><span role="status" tabindex="-1"></span><button class="next" hidden>Ещё</button><button class="retry" hidden>Повторить загрузку</button></footer>';
     $("#dialog .chatbody").append(host);
     const input=host.querySelector("input"), grid=host.querySelector(".animation-grid"), status=host.querySelector('[role="status"]');
     const more=host.querySelector(".next"), retry=host.querySelector(".retry");
-    let type="gif", generation=0, next=null, timer=0, picking=false, pending=null;
+    const groups=host.querySelector(".emoji-groups");
+    let category=recents().length?"Недавние":"Смайлы";
+    let type="emoji", generation=0, next=null, timer=0, picking=false, pending=null;
+    function rememberCaret(){caret=draftSelection()||caret;}
+    if (!allowed()) for (const b of host.querySelectorAll('[data-type]:not([data-type="emoji"])')) b.hidden=true;
+    for (const label of emojiGroups) {
+      const b=document.createElement("button");
+      b.type="button";b.textContent=label;
+      b.setAttribute("aria-pressed",String(label===category));
+      b.onclick=()=>{
+        category=label;input.value="";
+        for(const entry of groups.children)entry.setAttribute("aria-pressed",String(entry===b));
+        list();
+      };
+      groups.append(b);
+    }
     async function choose(item,button) {
       if(picking || chat!==active)return;
       if(type==="emoji") {
-        replaceDraftSelection(item.name);closePicker();$("#draft")?.focus();return;
+        const draft=$("#draft");
+        if (!draft) return;
+        draft.focus();
+        if (caret) setDraftSelection(draft,caret.start,caret.end);
+        replaceDraftSelection(item.glyph);
+        rememberCaret();
+        rememberEmoji(item.glyph);
+        return;
       }
       const selectedType=type, quote=reply;
       picking=true;button.disabled=true;status.textContent="Отправляем…";
@@ -186,11 +222,24 @@ const BeChatMedia = (() => {
           const all=(await catalogue).filter(row=>row.slice(1).join(" ").toLocaleLowerCase().includes(q));
           result={items:all.slice(offset,offset+36).map(([id,glyph,name])=>({id,name,glyph,thumb:"https://fonts.gstatic.com/s/e/notoemoji/latest/"+id+"/512.webp"})),next:offset+36<all.length?offset+36:null};
           credit="Google Noto Emoji · CC BY 4.0";
-        }else{result={items:emojis.map(name=>({name})),next:null};credit="";}
+        } else {
+          emojiCatalogue ||= fetch("/assets/emoji-catalogue.json").then(res=>{
+            if(!res.ok)throw Error();
+            return res.json();
+          }).catch(error=>{emojiCatalogue=null;throw error;});
+          const all=await emojiCatalogue;
+          const fold=value=>value.toLocaleLowerCase("ru").replaceAll("ё","е");
+          const words=fold(q).split(/\s+/).filter(Boolean);
+          const items=q ? all.filter(row=>words.every(word=>fold(row.join(" ")).includes(word))) :
+            category==="Недавние" ? recents().map(emoji=>all.find(row=>row[0]===emoji)).filter(Boolean) : all.filter(row=>row[1]===category);
+          result={items:items.slice(offset,offset+84).map(([glyph,,name])=>({glyph,name})),next:offset+84<items.length?offset+84:null};
+          credit="";
+        }
         if(gen!==generation || panel!==host)return;
         for(const item of result.items){
           const b=document.createElement("button");b.type="button";b.title=item.name;b.setAttribute("aria-label",item.name);
           b.textContent=item.glyph||item.name;
+          if(type==="emoji")b.className="emoji-glyph";
           if(item.thumb){const img=new Image();img.loading="lazy";img.alt=item.name;img.referrerPolicy="no-referrer";img.src=item.thumb;b.replaceChildren(img);img.onerror=()=>{b.textContent=item.glyph||item.name;};}
           b.onclick=()=>choose(item,b);grid.append(b);
         }
@@ -206,14 +255,16 @@ const BeChatMedia = (() => {
         if(restoreFocus && document.activeElement===status)retry.focus({preventScroll:true});
       }
     }
-    function select(value){type=value;input.value="";input.hidden=type==="emoji";input.placeholder=type==="gif"?"Поиск GIF":"Поиск стикеров";
+    function select(value){type=value;input.value="";groups.hidden=type!=="emoji";
+      host.dataset.type=type;
+      input.placeholder=type==="emoji"?"Найти эмодзи":type==="gif"?"Поиск GIF":"Поиск стикеров";
       input.setAttribute("aria-label",input.placeholder);
       for(const b of host.querySelectorAll("[data-type]"))b.setAttribute("aria-pressed",String(b.dataset.type===type));list();}
     host.querySelector(".dismiss").onclick=()=>closePicker(true);
     for(const b of host.querySelectorAll("[data-type]"))b.onclick=()=>select(b.dataset.type);
     input.oninput=()=>{generation++;clearTimeout(timer);timer=setTimeout(()=>list(),220);};
-    more.onclick=()=>list(true);select("gif");
-    host.querySelector('[data-type="gif"]').focus({preventScroll:true});
+    more.onclick=()=>list(true);select("emoji");
+    host.querySelector('[data-type="emoji"]').focus({preventScroll:true});
   }
   document.addEventListener("pointerdown",e=>{if(panel&&!panel.contains(e.target)&&!e.target.closest('[data-act="emoji"]'))closePicker();});
   document.addEventListener("keydown", e => {
@@ -224,5 +275,5 @@ const BeChatMedia = (() => {
   });
   window.addEventListener("pagehide",cancel);
   document.addEventListener("visibilitychange",()=>{if(document.hidden && rec && !rec.ended)discard();});
-  return {mount,sync,cancel,picker,preserve:(id,isNote)=>!isNote&&((rec && rec.chat===id)||(panel && pickerChat===id))};
+  return {mount,sync,cancel,picker,preserve:(id,isNote)=>(!isNote&&rec?.chat===id)||(panel && pickerChat===id)};
 })();

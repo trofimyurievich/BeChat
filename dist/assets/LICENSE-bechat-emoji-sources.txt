@@ -1,0 +1,16 @@
+BeChat emoji sources
+
+Emoji catalogue: Unicode 17.0 Emoji Test Data and CLDR Russian annotations.
+https://www.unicode.org/Public/17.0.0/emoji/emoji-test.txt
+https://github.com/unicode-org/cldr-json
+Licenses: LICENSE-bechat-unicode.txt and LICENSE-bechat-cldr.txt.
+The catalogue contains the emoji, translated names, search terms and translated categories.
+
+Noto Color Emoji: Google, SIL Open Font License 1.1.
+https://github.com/googlefonts/noto-emoji/tree/v2.051
+License: LICENSE-bechat-noto.txt. The font has only been renamed on disk.
+
+Twemoji Mozilla v0.7.0: Mozilla and Twitter contributors.
+https://github.com/mozilla/twemoji-colr/releases/tag/v0.7.0
+Emoji art under CC BY 4.0. License: LICENSE-bechat-twemoji.txt.
+The font has only been renamed on disk.

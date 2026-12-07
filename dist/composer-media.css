@@ -70,3 +70,48 @@ a.filecard,a.file-download {color:inherit;text-decoration:none;cursor:pointer}
 .voice-player .voice-play svg {fill:currentColor;stroke:none}
 
 .poll-result{background:var(--shade);border:1px solid var(--line);border-radius:14px;padding:16px;margin:12px 0}.poll-result h3{margin:0 0 4px;overflow-wrap:anywhere}.poll-result small{color:var(--muted)}.poll-option{margin-top:12px}.poll-option>div{display:flex;align-items:baseline;justify-content:space-between;gap:12px}.poll-option span{overflow-wrap:anywhere}.poll-option b{font-size:12px;white-space:nowrap}.poll-option progress{display:block;width:100%;height:5px;margin-top:5px;accent-color:var(--accent)}
+
+@font-face {
+  font-family: "BeChat Noto Color";
+  src: url("assets/bechat-noto-color.ttf") format("truetype");
+  font-display: swap;
+}
+@font-face {
+  font-family: "BeChat Twemoji";
+  src: url("assets/bechat-twemoji.ttf") format("truetype");
+  font-display: swap;
+}
+.emoji-glyph {
+  font-family: var(--channel-emoji-font, "Apple Color Emoji"), "Segoe UI Emoji", "Noto Color Emoji", "BeChat Noto Color", sans-serif;
+  font-variant-emoji: emoji;
+}
+[data-channel="Telegram"] { --channel-emoji-font: "Apple Color Emoji"; }
+[data-channel="MAX"] { --channel-emoji-font: "BeChat Noto Color"; }
+[data-channel="WhatsApp"] { --channel-emoji-font: "BeChat Twemoji"; }
+.emoji-groups {
+  display: flex;
+  gap: 4px;
+  overflow-x: auto;
+  padding-block: 4px;
+  scrollbar-width: thin;
+}
+.emoji-groups button {
+  flex: none;
+  border: 0;
+  background: transparent;
+  border-radius: 6px;
+  padding: 5px 8px;
+  font-size: 11px;
+}
+.emoji-groups button[aria-pressed=true] { background:var(--button); color:var(--accent); }
+.animation-picker[data-type="emoji"] .animation-grid {
+  grid-template-columns: repeat(auto-fill,minmax(33px,1fr));
+  align-content: start;
+}
+.animation-picker[data-type="emoji"] .animation-grid button {
+  aspect-ratio: 1;
+  background: transparent;
+  font-size: 23px;
+  line-height: 1.15;
+}
+.animation-picker[data-type="emoji"] .animation-grid button:hover { background: var(--shade); }

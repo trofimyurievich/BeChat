@@ -191,9 +191,11 @@ function paintThread(element, chatId, html) {
     for(const node of element.children)threadItems.set(node,stableThreadMarkup(node.outerHTML));
     return true;
   }
+  const atBottom=element.scrollHeight-element.clientHeight-element.scrollTop<35;
   const current=new Map([...element.children].map((node,index)=>[node.dataset.mid||("#"+index+":"+node.className),node]));
   let cursor=element.firstElementChild, changed=false;
-  [...template.content.children].forEach((incoming,index)=>{
+  const freshNodes=[...template.content.children];
+  freshNodes.forEach((incoming,index)=>{
     const key=incoming.dataset.mid||("#"+index+":"+incoming.className);
     const existing=current.get(key);
     const fingerprint=stableThreadMarkup(incoming.outerHTML);
@@ -217,7 +219,14 @@ function paintThread(element, chatId, html) {
       existing?.remove();
       changed=true;
     }
-    if(node!==cursor){element.insertBefore(node,cursor);changed=true;}
+    if(node!==cursor){
+      if (!existing && node.dataset.mid && index===freshNodes.length-1 &&
+          !aroundMessage && atBottom && motion && !reducedMotion.matches) {
+        node.classList.add("be-enter");
+        node.addEventListener("animationend",()=>node.classList.remove("be-enter"),{once:true});
+      }
+      element.insertBefore(node,cursor);changed=true;
+    }
     cursor=node.nextElementSibling;
     current.delete(key);
   });
@@ -589,7 +598,7 @@ function renderList() {
               const description = !m && dealMode
                 ? [x.phone || x.smsNumber || (x.username ? "@"+x.username : ""),x.channel].filter(Boolean).join(" · ")
                 : (x.simId ? x.smsSender + " · " : "") + (m?.side === "out" ? (x.readOnly ? "" : "Вы: ") : m?.side === "note" ? "Заметка: " : "") + (m?.text || m?.file?.name || m?.content?.[0]?.title || "Нет сообщений");
-              return `<button class="chatrow" data-chat="${esc(x.id)}" title="${esc([x.currentDealName,x.phone||x.smsNumber,x.channel].filter(Boolean).join(" · "))}">${avatar(x,true)}${overdueBadge(x.overdueCount)}<span class="rowtext"><span class="rowhead"><b>${esc(x.name)}</b><time>${m?.side==="out"?deliveryIcon(m.status):""}${m ? (dayKey(m.at) === dayKey(Date.now()) ? time(m.at) : date(m.at)) : ""}</time></span><span class="rowdesc"><span class="snip">${esc(description)}</span>${manualUnread.has(x.id)?'<span class="unread-dot" aria-label="Непрочитано"></span>':""}${x.unanswered ? `<span class="count">${Number(x.unanswered)}</span>` : ""}</span></span></button>`;
+              return `<button class="chatrow" data-chat="${esc(x.id)}" title="${esc([x.currentDealName,x.phone||x.smsNumber,x.channel].filter(Boolean).join(" · "))}">${avatar(x,true)}${overdueBadge(x.overdueCount)}<span class="rowtext"><span class="rowhead"><b>${esc(x.name)}</b><time>${m?.side==="out"?deliveryIcon(m.status):""}${m ? (dayKey(m.at) === dayKey(Date.now()) ? time(m.at) : date(m.at)) : ""}</time></span><span class="rowdesc"><span class="snip">${esc(description)}</span>${manualUnread.has(x.id)?'<span class="unread-dot" aria-label="Непрочитано"></span>':""}${x.unread ? `<span class="count" title="Непрочитанные">${Number(x.unread)}</span>` : ""}</span></span></button>`;
             })
             .join("")
       : "";
@@ -705,6 +714,13 @@ function nativeCard(item) {
     '</section>';
 }
 const spanTags={bold:"strong",italic:"em",underline:"u",strike:"s",mono:"code"};
+const emojiGraphemes=new Intl.Segmenter("ru",{granularity:"grapheme"});
+const emojiToken=/[\p{Extended_Pictographic}\p{Regional_Indicator}\u20e3\p{Emoji_Modifier}]/u;
+function emojiText(text) {
+  if (!emojiToken.test(text)) return esc(text);
+  return [...emojiGraphemes.segment(text)].map(({segment})=>emojiToken.test(segment) && !segment.includes("\ufe0e") ?
+    '<span class="emoji-glyph">'+esc(segment)+'</span>' : esc(segment)).join("");
+}
 function formattedText(text,ranges,interactive=false,highlight="",draft=false) {
   const {spans,signals}=draft ? {spans:BeChatText.formats(text,ranges,null,true),signals:[]} : BeChatText.annotate(text,ranges);
   const hits=[];
@@ -718,7 +734,7 @@ function formattedText(text,ranges,interactive=false,highlight="",draft=false) {
     const cuts=[a,...new Set(all.flatMap(r=>[r.start,r.end]).filter(pos=>a<pos&&pos<b)),b].sort((x,y)=>x-y);
     return cuts.slice(1).map((end,i)=>{
       const start=cuts[i];
-      let out=esc(text.slice(start,end));
+      let out=emojiText(text.slice(start,end));
       for (const type of new Set(all.filter(r=>r.start<=start&&end<=r.end).map(r=>r.type))) {
         const tag=type==="hit"?"mark":spanTags[type];
         if(tag)out="<"+tag+">"+out+"</"+tag+">";
@@ -1204,6 +1220,7 @@ function render(scroll = true) {
     renderList();
   }
   if (feedbackOpen) { window.beChatMessageMenu?.sync(); return; }
+  $("#dialog").dataset.channel=c()?.channel||"";
   renderHead();
   document.querySelector(".pinbar")?.remove();
   const pm = c()?.messages.find((m) => m.id === c()?.pinMessage);
@@ -1225,7 +1242,32 @@ function render(scroll = true) {
   syncMotion();
   paintPhotos();
   BeChatStickers.mount();
+  readVisibleChat();
 }
+const readRequests=new Map();
+function readVisibleChat() {
+  const chat=c(), thread=$("#thread");
+  if (dealFeedMode || feedbackOpen || document.hidden || !chat?.unread || chat.hasLater || aroundMessage ||
+      !thread?.getClientRects().length || !thread.clientHeight ||
+      thread.scrollHeight-thread.scrollTop-thread.clientHeight>32 ||
+      readRequests.has(chat.id)) return;
+  const last=chat.messages.findLast(message=>message.side==="in" && !message.historical);
+  if (!last) return;
+  const session=token;
+  readRequests.set(chat.id,last.id);
+  void api("chats/"+encodeURIComponent(chat.id)+"/read","POST",{message:last.id},chat).then(()=>{
+    const current=state.chats.find(row=>row.id===chat.id);
+    if (token===session && current?.messages.findLast(message=>message.side==="in" && !message.historical)?.id===last.id) {
+      current.unread=0;
+      renderList();
+    }
+  }).catch(()=>{}).finally(()=>{
+    if (readRequests.get(chat.id)===last.id) readRequests.delete(chat.id);
+  });
+}
+$("#thread").addEventListener("scroll",()=>readVisibleChat(),{passive:true});
+document.addEventListener("visibilitychange",()=>readVisibleChat());
+
 function emptyPhoneChat() {
   const { loading, error, options, contact, emptyReason } = phonePanel;
   if (loading || !token || !error && !options) return '<p class="quickempty" role="status">Открываем чат…</p>';
@@ -1713,16 +1755,7 @@ async function handle(act, trigger) {
     await send();
     return;
   }
-  if (act === "emoji" && !note && c()?.channel!=="SMS") return BeChatMedia.picker();
-  if (act === "emoji") {
-    modal(
-      "Эмодзи",
-      ["🙂", "👍", "✨", "🤝", "💙", "📎", "🚀", "🎉", "👌", "💬", "✅", "📅"]
-        .map((v) => `<button class="emoji" data-emoji="${v}">${v}</button>`)
-        .join(""),
-    );
-    return;
-  }
+  if (act === "emoji") return BeChatMedia.picker();
   if (act === "find") {
     const existing = document.querySelector(".threadsearch");
     if (existing) {
