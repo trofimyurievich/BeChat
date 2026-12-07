@@ -147,7 +147,7 @@ test("real HTTP server authenticates CRM employees in widget, web and iOS and is
   assert.equal((await req("/api/voice-text/file","POST",{})).status,401);
   assert.ok((await ok("/assets/animated-emoji.json")).length>600);
   const emoji=await ok("/assets/emoji-catalogue.json");
-  assert.ok(emoji.length>3900 && emoji.some(row=>row[0]==="👩🏽‍💻") && emoji.some(row=>row[0]==="🇷🇺"));
+  assert.ok(emoji.length>3900 && emoji.some(row=>row[0]==="👩🏽‍💻") && emoji.some(row=>row[0]==="🇷🇺" && row[2]==="флаг: Россия"));
   const html=await (await req("/")).text();
   const build=html.match(/data-build="([a-f0-9]+)"/)?.[1];
   assert.ok(build);

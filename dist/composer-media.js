@@ -223,7 +223,7 @@ const BeChatMedia = (() => {
           result={items:all.slice(offset,offset+36).map(([id,glyph,name])=>({id,name,glyph,thumb:"https://fonts.gstatic.com/s/e/notoemoji/latest/"+id+"/512.webp"})),next:offset+36<all.length?offset+36:null};
           credit="Google Noto Emoji · CC BY 4.0";
         } else {
-          emojiCatalogue ||= fetch("/assets/emoji-catalogue.json").then(res=>{
+          emojiCatalogue ||= fetch("/assets/emoji-catalogue.json?v=2").then(res=>{
             if(!res.ok)throw Error();
             return res.json();
           }).catch(error=>{emojiCatalogue=null;throw error;});
