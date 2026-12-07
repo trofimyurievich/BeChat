@@ -83,7 +83,7 @@ function smsSummary(sms) {
   if(sms.sender)numbers.unshift(sms.sender);
   return numbers.join(", ") || "Подключено · нет права отправки";
 }
-async function showSettings(section) {
+async function showSettings(section, {restoreProfileFocus = false} = {}) {
   clearTimeout(pollRefreshTimer);
   ++pairingVersion;
   clearTimeout(pairingTimer);
@@ -101,7 +101,9 @@ async function showSettings(section) {
   const panel = $("#settings-content");
   const picker = $(".settings-nav select");
   picker.addEventListener("change", () => guarded(() => showSettings(picker.value)));
-  if (focusInSettings) {
+  if (restoreProfileFocus) {
+    $(".settings-nav [data-setting=profiles]").focus({preventScroll:true});
+  } else if (focusInSettings) {
     const current = picker.getClientRects().length ? picker : $(".settings-nav [aria-current=true]");
     current.focus();
   }
@@ -187,44 +189,91 @@ async function showMyPolls(panel) {
   await update(true);
 }
 function openPersonalAccounts(){return showSettings("accounts");}
-let profileRequest = 0;
-async function openMessengerProfiles(channel = "") {
-  const run = ++profileRequest;
-  const origin = $("#modalbody").firstElementChild;
-  const current = () => run === profileRequest && origin?.isConnected && $("#modal").open;
-  $("#modal-status").textContent = "Загружаем профили…";
-  let rows;
-  try {
-    rows = await api("accounts");
-  } catch (error) {
-    if (current()) toast(error.message);
-    return;
+async function openMessengerProfiles() {
+  const returnSection = $(".settings-nav [aria-current=true]")?.dataset.section || "accounts";
+  modal("Мой профиль", '<nav class="profile-channel-nav" aria-label="Мессенджеры" hidden></nav>' +
+    '<section class="messenger-profile" tabindex="-1"></section>' + settingsNav(), "messenger-profile");
+  const navigation = $("#modalbody .profile-channel-nav");
+  const content = $("#modalbody .messenger-profile");
+  const current = () => content.isConnected && $("#modal").open && activeModal === "messenger-profile";
+  let profileRequest = 0;
+
+  $("#modalbody [data-act=settings]").addEventListener("click", event => {
+    event.stopPropagation();
+    guarded(() => showSettings(returnSection, {restoreProfileFocus:true}));
+  });
+  content.focus({preventScroll:true});
+
+  function draw(html, retry) {
+    const active = document.activeElement;
+    const hadFocus = content.contains(active);
+    content.innerHTML = html;
+    const button = content.querySelector("[data-profile-retry]");
+    if (button) button.onclick = retry;
+    if (hadFocus && (button || active !== content)) (button || content).focus({preventScroll:true});
   }
-  if (!current()) return;
-  if (!rows.length) {
-    return modal("Мой профиль", '<p class="minor">Доступных аккаунтов пока нет.</p>' + settingsNav(), "messenger-profile");
+
+  function showError(error, retry) {
+    draw('<p role="alert">'+esc(error.message)+'</p>' +
+      '<button class="primary" type="button" data-profile-retry>Повторить загрузку</button>', retry);
   }
-  const selected = rows.find(row => row.channel === channel) || rows.find(row => row.ready) || rows[0];
-  const controls = '<nav class="profile-channel-nav" aria-label="Мессенджеры">' + rows.map(row =>
-    '<button type="button" class="actionlink" data-setting="profile:'+esc(row.channel)+'" aria-pressed="'+(row.channel === selected.channel)+'">'+
-    channelBadge(row.channel)+" "+esc(row.channel)+'</button>').join("")+"</nav>";
-  const draw = (body) => modal("Мой профиль", controls+'<section class="messenger-profile">'+body+'</section>'+settingsNav(),"messenger-profile");
-  const state = accountsLabel => '<div class="profile-banner"><strong>'+esc(selected.channel)+'</strong><p role="status">'+esc(accountsLabel)+'</p></div>';
-  if (!selected.ready) return draw(state(selected.description) + actionRow("account:"+selected.channel, "Открыть подключение", "", chIcon(selected.channel)));
-  draw(state("Загружаем профиль…"));
-  try {
-    const data = await api("account-profile?" + new URLSearchParams({channel:selected.channel}));
-    if (run !== profileRequest || activeModal !== "messenger-profile") return;
-    const picture = data.photo ? '<img class="profile-image" src="'+esc(data.photo)+'" width="92" height="92" alt="">' :
-      '<span class="profile-image profile-placeholder">'+icon(chIcon(selected.channel))+'</span>';
-    const details = [[data.phone, "Телефон"], [data.username && "@"+data.username, "Имя пользователя"],
-      [data.birthday, "День рождения"], [data.about, "О себе"]].filter(([value]) => value);
-    draw('<div class="profile-banner">'+picture+'<h3>'+esc(data.name)+'</h3><span>'+icon(chIcon(selected.channel))+
-      ' '+esc(selected.channel)+' · Подключён</span></div><dl>'+details.map(([value, name]) =>
-      '<div><dt>'+esc(name)+'</dt><dd>'+esc(value)+'</dd></div>').join("")+'</dl>');
-  } catch (error) {
-    if (run === profileRequest && activeModal === "messenger-profile") draw(state(error.message));
+
+  async function loadProfile(selected) {
+    const run = ++profileRequest;
+    const canDraw = () => run === profileRequest && current();
+    for (const button of navigation.querySelectorAll("button")) {
+      button.setAttribute("aria-pressed", String(button.dataset.profileChannel === selected.channel));
+    }
+    const status = (message) => '<div class="profile-banner"><strong>'+esc(selected.channel)+
+      '</strong><p role="status">'+esc(message)+'</p></div>';
+    if (!selected.ready) {
+      draw(status(selected.description) + actionRow("account:"+selected.channel, "Открыть подключение", "", chIcon(selected.channel)));
+      return;
+    }
+    draw(status("Загружаем профиль…"));
+    try {
+      const data = await api("account-profile?" + new URLSearchParams({channel:selected.channel}));
+      if (!canDraw()) return;
+      const picture = data.photo ? '<img class="profile-image" src="'+esc(data.photo)+'" width="92" height="92" alt="">' :
+        '<span class="profile-image profile-placeholder">'+icon(chIcon(selected.channel))+'</span>';
+      const details = [[data.phone, "Телефон"], [data.username && "@"+data.username, "Имя пользователя"],
+        [data.birthday, "День рождения"], [data.about, "О себе"]].filter(([value]) => value);
+      draw('<div class="profile-banner">'+picture+'<h3>'+esc(data.name)+'</h3><span>'+icon(chIcon(selected.channel))+
+        ' '+esc(selected.channel)+' · Подключён</span></div><dl>'+details.map(([value, name]) =>
+        '<div><dt>'+esc(name)+'</dt><dd>'+esc(value)+'</dd></div>').join("")+'</dl>');
+    } catch (error) {
+      if (canDraw()) showError(error, () => loadProfile(selected));
+    }
   }
+
+  async function loadAccounts() {
+    draw('<p class="minor" role="status">Загружаем профили…</p>');
+    let rows;
+    try {
+      rows = await api("accounts");
+    } catch (error) {
+      if (current()) showError(error, loadAccounts);
+      return;
+    }
+    if (!current()) return;
+    if (!rows.length) {
+      draw('<p class="minor">Доступных аккаунтов пока нет.</p>');
+      return;
+    }
+    const selected = rows.find(row => row.ready) || rows[0];
+    navigation.innerHTML = rows.map(row => '<button type="button" class="actionlink" data-profile-channel="'+esc(row.channel)+'">'+
+      channelBadge(row.channel)+" "+esc(row.channel)+'</button>').join("");
+    navigation.hidden = false;
+    [...navigation.children].forEach((button, index) => {
+      button.onclick = () => loadProfile(rows[index]);
+    });
+    if (document.activeElement === content) {
+      navigation.children[rows.indexOf(selected)].focus({preventScroll:true});
+    }
+    await loadProfile(selected);
+  }
+
+  await loadAccounts();
 }
 const pairingHints = {
   Telegram:
@@ -392,7 +441,7 @@ document.addEventListener("click", (e) => {
       return openPersonalAccounts();
     }
     if (op === "my-polls") return showSettings("polls");
-    if (op === "profiles" || op === "profile") return openMessengerProfiles(channel);
+    if (op === "profiles") return openMessengerProfiles();
     if (op === "account") return openAccount(channel);
     if (op === "disconnect") {
       const a = (await api("accounts")).find((x) => x.channel === channel);

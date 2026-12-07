@@ -438,6 +438,136 @@ async function recoveryAndFocus(browser) {
   } finally { await page.close(); }
 }
 
+async function profileSettings(browser, width, height, touch) {
+  const { page, errors, controls } = await fixture(browser, touch);
+  const size = width + "x" + height;
+  const settings = page.getByRole("dialog", { name: "Настройки", exact: true });
+  const profile = page.getByRole("dialog", { name: "Мой профиль", exact: true });
+  const openProfiles = settings.getByRole("button", { name: /Мои профили/ });
+  const back = profile.getByRole("button", { name: "Назад", exact: true });
+  const retry = profile.getByRole("button", { name: "Повторить загрузку", exact: true });
+  const telegram = profile.getByRole("button", { name: "Telegram", exact: true });
+  const max = profile.getByRole("button", { name: "MAX", exact: true });
+  const focusIs = locator => locator.evaluate(element => element === document.activeElement);
+  const requestFor = channel => response => {
+    const url = new URL(response.url());
+    return url.pathname === "/api/account-profile" && url.searchParams.get("channel") === channel;
+  };
+  const failed = { status: 503, json: { error: "Нет связи с сервисом" } };
+  const success = { json: { name: "QA Operator" } };
+  await page.route("**/api/account-profile?*", route => route.fulfill(success));
+  try {
+    await page.setViewportSize({ width, height });
+    await loaded(page);
+    if (await act(page, "back").isVisible()) await use(act(page, "back"), touch);
+    await act(page, "settings").press("Enter");
+    await settings.locator(".provider-row").first().waitFor();
+    const details = Promise.withResolvers();
+    await page.route("**/api/account-profile?*", async route => route.fulfill(await details.promise), { times: 1 });
+    await openProfiles.press("Enter");
+    await telegram.focus();
+    await profile.getByRole("status").filter({ hasText: "Загружаем профиль…" }).waitFor();
+    details.resolve(success);
+    await profile.getByRole("heading", { name: "QA Operator" }).waitFor();
+    await shot(page, "matrix-profile-focus-" + size);
+    assert.ok(await focusIs(telegram), "a profile response preserves channel focus at " + size);
+    await back.press("Enter");
+    await settings.locator(".provider-row").first().waitFor();
+    assert.ok(await focusIs(openProfiles), "Back restores the profile opener at " + size);
+
+    controls.accountsFail = true;
+    await openProfiles.press("Enter");
+    await page.getByText("Нет связи с сервисом", { exact: true }).waitFor();
+    await shot(page, "matrix-profile-error-" + size);
+    assert.ok(await profile.getByRole("alert").isVisible(), "account list errors belong to the profile screen");
+    assert.ok(await focusIs(retry), "the list error puts keyboard focus on retry");
+    controls.accountsFail = false;
+    await retry.press("Enter");
+    await profile.getByRole("heading", { name: "QA Operator" }).waitFor();
+
+    const lateMax = Promise.withResolvers();
+    let maxResponse = failed;
+    await page.route("**/api/account-profile?*", async route => {
+      if (!requestFor("MAX")(route.request())) return route.fallback();
+      await route.fulfill(await maxResponse);
+    });
+    controls.accountsResponse = route => route.fulfill({ json: [
+      { channel: "Telegram", ready: true }, { channel: "MAX", ready: true },
+    ] });
+    await back.press("Enter");
+    await openProfiles.press("Enter");
+    await profile.getByRole("heading", { name: "QA Operator" }).waitFor();
+    await max.press("Enter");
+    await profile.getByRole("alert").getByText("Нет связи с сервисом", { exact: true }).waitFor();
+    assert.ok(await focusIs(max), "a profile detail error preserves channel focus");
+    maxResponse = { json: { name: "QA Operator MAX" } };
+    await retry.press("Enter");
+    await profile.getByRole("heading", { name: "QA Operator MAX" }).waitFor();
+    maxResponse = lateMax.promise;
+    const lateRequest = page.waitForRequest(requestFor("MAX"));
+    await max.press("Enter");
+    await lateRequest;
+    await back.press("Enter");
+    await settings.locator(".provider-row").first().waitFor();
+    const lateReply = page.waitForResponse(requestFor("MAX"));
+    lateMax.resolve({ json: { name: "Запоздалый профиль MAX" } });
+    await (await lateReply).finished();
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    assert.ok(await settings.isVisible());
+    assert.ok(await focusIs(openProfiles), "a late response does not take focus after Back");
+    assert.equal(await page.getByText("Запоздалый профиль MAX").count(), 0);
+    const section = settings.getByRole("combobox", { name: "Раздел настроек" });
+    if (await section.isVisible()) await section.selectOption("themes");
+    else await settings.getByRole("button", { name: "Оформление", exact: true }).press("Enter");
+    await settings.getByRole("heading", { name: "Оформление", exact: true }).waitFor();
+    await openProfiles.press("Enter");
+    await profile.getByRole("heading", { name: "QA Operator" }).waitFor();
+    await back.press("Enter");
+    await settings.getByRole("heading", { name: "Оформление", exact: true }).waitFor();
+    assert.ok(await focusIs(openProfiles));
+    assert.deepEqual(errors, []);
+    console.log("Profile loading focus, retry, late response and Back passed", size);
+  } finally { await page.close(); }
+}
+
+async function landscapeComposerTargets(browser, width, height, touch) {
+  const { page, errors } = await fixture(browser, touch);
+  const size = width + "x" + height;
+  try {
+    await page.setViewportSize({ width, height });
+    await loaded(page);
+    await use(page.locator(".chatrow").first(), touch);
+    const buttons = ["message", "note", "templates"].map(name => act(page, name));
+    const sizes = await Promise.all(buttons.map(button => button.boundingBox()));
+    const history = await page.locator("#thread").boundingBox();
+    await shot(page, "matrix-composer-" + size);
+    console.log("Composer targets and history", size, sizes.map(box => Math.round(box.height)), Math.round(history.height));
+    if (touch && width > height) {
+      assert.ok(sizes.every(box => box.height >= 44), "short touch viewport needs 44px targets");
+      assert.ok(history.height >= 96, "history must leave room for a message in a short viewport");
+      assert.ok(sizes.every((box, i) => i === 0 || sizes[i - 1].x + sizes[i - 1].width <= box.x));
+      for (const i of [1, 0, 2]) {
+        const { x, y, width: targetWidth } = await buttons[i].boundingBox();
+        await page.touchscreen.tap(x + targetWidth / 2, y + 3);
+        if (i !== 2) assert.equal(await buttons[i].getAttribute("aria-pressed"), "true");
+      }
+      await page.getByRole("dialog", { name: "Шаблоны сообщений" }).waitFor();
+    } else {
+      assert.ok(sizes.every(box => box.height < 44), "the landscape treatment does not change portrait or mouse layout");
+    }
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+}
+
+async function profileAndComposer(browser) {
+  for (const size of [[1440, 900, false], [320, 568, true], [390, 844, true], [667, 320, true]]) {
+    await profileSettings(browser, ...size);
+  }
+  for (const size of [[1440, 900, false], [390, 844, true], [667, 320, true]]) {
+    await landscapeComposerTargets(browser, ...size);
+  }
+}
+
 async function documentPreview(browser, touch) {
   const file = { id: "test-workbook", name: "Поступления за декабрь и сверка по договорам.xlsx" };
   const original = fs.readFileSync(path.join(__dirname, "fixtures/workbook-qa.xlsx"));
@@ -1099,6 +1229,7 @@ async function entry(browser) {
   const browser = channel === "webkit" ? await webkit.launch() : await chromium.launch({ channel, args });
   try {
     console.log("browser", channel, browser.version());
+    if (process.env.BECHAT_UX_PROFILE_COMPOSER_ONLY === "1") return await profileAndComposer(browser);
     await entry(browser);
     if (!survey) {
       await messageActionsKeyboard(browser);
@@ -1117,6 +1248,7 @@ async function entry(browser) {
       await documentPreview(browser, false);
       await documentPreview(browser, true);
       await recoveryAndFocus(browser);
+      await profileAndComposer(browser);
       await pollSettings(browser, false);
       await pollSettings(browser, true);
       await pollEmpty(browser, false);

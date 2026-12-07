@@ -1126,6 +1126,21 @@ dialog > header {
   }
 }
 
+@media (pointer: coarse) and (orientation: landscape) {
+  /* Use the existing vertical spacing for touch targets instead of shortening the thread. */
+  .composewrap {
+    padding-block: 0 max(8px, env(safe-area-inset-bottom));
+  }
+  .composeactions {
+    gap: 8px;
+    margin-bottom: 0;
+  }
+  .composeactions .actionlink {
+    min-height: 44px;
+    padding-inline: 6px;
+  }
+}
+
 .pinbar {
   display: flex;
   align-items: center;
@@ -1494,7 +1509,7 @@ form[data-form="new"] #recipient-hint {
 .feedback-copy small { color: var(--muted); font-size: 12px; line-height: 1.35; }
 .feedback-pin { align-self: start; margin-top: 2px; color: var(--accent); }
 .feedback-pin svg { display: block; width: 14px; height: 14px; }
-.profile-channel-nav {
+.profile-channel-nav:not([hidden]) {
   display: flex;
   flex-wrap: wrap;
   gap: .4rem 1rem;
