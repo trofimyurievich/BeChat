@@ -29,7 +29,7 @@ def qr(value):
     emit("prompt", mode="qr", image=base64.b64encode(data.getvalue()).decode())
 
 def message(peer, remote, name, text, outgoing, when, history=False, attachment=None, media=None, reply=None,
-            formats=None, content=None):
+            formats=None, content=None, forwarded=None):
     if peer is None or remote is None or not (text or attachment or media or content):
         return
     if isinstance(when, (int, float)):
@@ -37,7 +37,7 @@ def message(peer, remote, name, text, outgoing, when, history=False, attachment=
     at = when.astimezone(timezone.utc).isoformat() if isinstance(when, datetime) else None
     emit("message", peer=str(peer), remote=str(remote), name=str(name or peer)[:200],
          text=str(text or "")[:16000], outgoing=bool(outgoing), at=at, history=history, file=attachment, media=media,
-         reply=reply, formats=formats, content=content)
+         reply=reply, formats=formats, content=content, forwarded=forwarded)
 
 class Runtime:
     def __init__(self, directory, recent):

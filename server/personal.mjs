@@ -302,6 +302,7 @@ export function createPersonal(db, onMessage, options = {}) {
           name: String(event.name || peer).slice(0, 200),
           text: String(event.text || "").slice(0, 16000),
           formats:event.formats,
+          forwarded: a.channel==="MAX" && typeof event.forwarded==="string" ? event.forwarded.slice(0,120) : undefined,
           content:event.content,
           ...(typeof event.reply?.remote === "string" && replyId[a.channel]?.test(event.reply.remote)
             ? { reply: { remote: event.reply.remote, text: String(event.reply.text || "").slice(0,220), author: String(event.reply.author || "").slice(0,120) } } : {}),

@@ -13,6 +13,30 @@ class MaxContentTest(unittest.TestCase):
         lines = subprocess.check_output([sys.executable, "-B", "-c", code], cwd=PERSONAL)
         return [json.loads(line) for line in lines.splitlines()]
 
+    def test_max_reads_forwarded_photo_from_delivered_message(self):
+        events = self.run_worker_code("""
+import asyncio
+from types import SimpleNamespace as Record
+from clients import Max
+
+photo = Record(type="PHOTO", base_url="https://example.test/forwarded.jpg")
+source = Record(link=None, attaches=[photo])
+forwarded = Record(link=Record(type="FORWARD", message=source), attaches=[])
+reply = Record(link=Record(type="REPLY", message=source), attaches=[])
+assert Max.forwarded_content(forwarded) == [forwarded, source]
+assert Max.forwarded_content(reply) == [reply]
+assert Max.media_info(photo)["kind"] == "photo"
+
+class Client:
+    async def get_message(self, chat, message):
+        assert (chat, message) == (10, 20)
+        return forwarded
+
+runtime = Record(client=Client(), forwarded_content=Max.forwarded_content)
+assert asyncio.run(Max.media_url(runtime, 10, 20, 0)) == photo.base_url
+""")
+        self.assertEqual(events, [])
+
     def test_deal_check_matches_replies_and_fails_closed(self):
         events = self.run_worker_code("""
 import asyncio, tempfile, worker

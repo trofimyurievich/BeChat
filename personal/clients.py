@@ -606,12 +606,26 @@ class Max(Runtime):
             return {"name":name,"mime":mime,"kind":kind.lower()}
         return None
 
+    @staticmethod
+    def forwarded_content(message):
+        source = message
+        sources = []
+        for _ in range(8):
+            sources.append(source)
+            link = source.link
+            if not link or link.type != "FORWARD":
+                break
+            source = link.message
+        return sources
+
     async def media_url(self, peer, message_id, slot):
         chat_id, remote = int(peer), int(message_id)
         msg = await self.client.get_message(chat_id,remote)
-        if not msg or not 0 <= slot < len(msg.attaches or []):
+        sources = self.forwarded_content(msg) if msg else []
+        attachments = next((source.attaches for source in sources if source.attaches), [])
+        if not 0 <= slot < len(attachments):
             raise ValueError("missing attachment")
-        item = msg.attaches[slot]
+        item = attachments[slot]
         if getattr(item,"file_id",None) is not None:
             return (await self.client.get_file_by_id(chat_id,remote,item.file_id)).url
         if getattr(item,"video_id",None) is not None:
@@ -741,7 +755,11 @@ class Max(Runtime):
             media = []
             cards = []
             outgoing=m.sender == c.me.contact.id
-            for slot,item in enumerate(m.attaches or []):
+            sources = self.forwarded_content(m)
+            attachments = next((source.attaches for source in sources if source.attaches), [])
+            text_source = next((source for source in sources if source.text), m)
+            forwarded = m.link and m.link.type == "FORWARD"
+            for slot,item in enumerate(attachments):
                 descriptor = self.media_info(item)
                 if descriptor:
                     media.append({**descriptor,"slot":slot})
@@ -753,8 +771,11 @@ class Max(Runtime):
                 source = link.message
                 who = "Вы" if source.sender == c.me.contact.id else chat.title or "Собеседник MAX"
                 reply = {"remote": str(source.id), "text": (source.text or "Вложение")[:220], "author": who}
-            message(chat.id,m.id,chat.title or "Собеседник MAX",m.text,outgoing,m.time,historical,
-                    media=media,reply=reply,formats=max_formats(m),content=cards)
+            if forwarded and not (text_source.text or media or cards):
+                cards.append(card("unavailable", "Пересланное сообщение", "MAX не передал содержимое"))
+            message(chat.id,m.id,chat.title or "Собеседник MAX",text_source.text,outgoing,m.time,historical,
+                    media=media,reply=reply,formats=max_formats(text_source),content=cards,
+                    forwarded=(m.link.chat_name or "Пересланное сообщение") if forwarded else None)
         self.process_message=process
         @c.on_reaction_update()
         async def reaction_changed(event, client):
@@ -794,7 +815,9 @@ class Max(Runtime):
                     mark = chat.participants.get(other, 0) if other != me.id else 0
                     if 10**12 < mark <= int(time.time()*1000)+60000:
                         emit("receipt", peer=str(chat.id), basis="time", position=mark)
-                    prior = self.cursor("media2:"+str(chat.id))
+                    cursor_key = "forwarded:"+str(chat.id)
+                    previous = self.cursor("media2:"+str(chat.id))
+                    prior = self.cursor(cursor_key) or max(0, previous - 14 * 86400000)
                     newest = prior
                     before = None
                     while True:
@@ -810,7 +833,7 @@ class Max(Runtime):
                             break
                         before = oldest - 1
                         await asyncio.sleep(.08)
-                    self.advance("media2:"+str(chat.id), newest)
+                    self.advance(cursor_key, newest)
                 for chat in list(client.chats or []):
                     await dialog(chat)
                 marker = int(time.time() * 1000)
@@ -873,8 +896,13 @@ class Max(Runtime):
 
     async def recover_media(self, peer, ids):
         chat=await self.client.get_chat(int(peer))
-        messages=await self.client.get_messages(int(peer),[int(value) for value in ids])
-        for msg in messages:
+        if not chat or not chat.is_dialog:
+            return
+        recent = await self.client.fetch_history(chat.id,backward=80)
+        seen = {str(msg.id) for msg in recent}
+        missing = [int(value) for value in ids if value not in seen]
+        older = await self.client.get_messages(chat.id,missing) if missing else []
+        for msg in [*recent, *older]:
             await self.process_message(msg,chat,True)
 
     async def send(self, peer, text, file, *, reply_to=None, formats=(), native_card=False):

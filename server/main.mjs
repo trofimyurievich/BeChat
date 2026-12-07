@@ -551,7 +551,7 @@ function recoverProviderHistory(row) {
           AND json_extract(value,'$.durationUnit') IS NULL))
     ) ORDER BY rowid DESC LIMIT 20`,row.id,row.channel)
     .map(record=>record.remote).filter(value=>row.channel==="WhatsApp" ? /^[\w-]{6,120}$/.test(value) : /^-?\d{1,20}$/.test(value));
-  if(ids.length)void accounts.recoverHistory(meta.accountId,meta.remotePeer,ids).catch(()=>mediaRecoveryRequested.set(row.id,Date.now()+60000));
+  if(ids.length || row.channel==="MAX")void accounts.recoverHistory(meta.accountId,meta.remotePeer,ids).catch(()=>mediaRecoveryRequested.set(row.id,Date.now()+60000));
 }
 function normalizedCallContent(channel,items) {
   if(channel!=="MAX" || !items?.some(item=>item.kind==="call" && !item.durationUnit)) return items;
@@ -697,6 +697,7 @@ function ingest(v) {
     quoteAuthor: trim(originalMessage?.author || v.reply.author, 120),
   };
   const content=messageContent.content(v.content);
+  const forwarded=trim(v.forwarded,120);
   const incoming=v.channel==="WhatsApp" ? messageContent.whatsappIncoming(v.text||"") : {
     text:v.text||"",formats:messageContent.formats(v.text||"",v.formats,null,true),
   };
@@ -718,6 +719,11 @@ function ingest(v) {
   if(saved) {
     const original=JSON.parse(saved.body);
     let changed = false;
+    if (forwarded && !original.forwarded) {
+      original.forwarded=forwarded;
+      if (!original.text && incoming.text) {original.text=incoming.text;original.formats=incoming.formats;}
+      changed=true;
+    }
     if (incomingQuote && !original.quote) {
       Object.assign(original, incomingQuote);
       changed = true;
@@ -755,6 +761,7 @@ function ingest(v) {
     side: v.outgoing ? "out" : "in",
     ...(v.history ? {historical:true} : {}),
     ...incomingQuote,
+    ...(forwarded?{forwarded}:{}),
     text: attachments.length && v.text==="[Вложение]" ? "" : incoming.text,
     ...(incoming.formats.length?{formats:incoming.formats}:{}),
     ...(content.length?{content}:{}),
