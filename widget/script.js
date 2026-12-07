@@ -748,7 +748,9 @@ define(["jquery"], function ($) {
       const timeline=document.querySelector(".js-card-feed")?.getBoundingClientRect();
       const top=Math.max(0,Math.round(fields?.top ?? timeline?.top ?? 0));
       const edge=Math.round(fields?.right ?? timeline?.left ?? 0);
-      panel.style.top=top+"px";
+      // The chat needs room for its header, history and composer inside the iframe.
+      const minimumChatHeight=320;
+      panel.style.top=(innerHeight-top<minimumChatHeight ? 0 : top)+"px";
       panel.style.left=(innerWidth-edge>=510 ? Math.max(0,edge) : 0)+"px";
     }
     function show(target, value, account = "") {

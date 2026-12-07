@@ -1,7 +1,8 @@
-const {chromium}=require("playwright");
+const {chromium,webkit}=require("playwright");
 const assert=require("node:assert/strict");
 const path=require("node:path");
 const fs=require("node:fs");
+const checkDealPanel=require("./browser-widget-panel.cjs");
 
 async function checkTaskNavigation(page) {
   await page.evaluate(() => {
@@ -27,7 +28,8 @@ async function checkTaskNavigation(page) {
 }
 
 (async()=>{
-  const browser=await chromium.launch({channel:process.env.BECHAT_BROWSER||"chrome"});
+  const browser=process.env.BECHAT_BROWSER==="webkit"
+    ? await webkit.launch() : await chromium.launch({channel:process.env.BECHAT_BROWSER||"chrome"});
   try{
     for(const folder of process.argv.length>2?process.argv.slice(2):["widget"]){
       const manifest=JSON.parse(fs.readFileSync(path.resolve(folder,"manifest.json")));
@@ -69,7 +71,7 @@ async function checkTaskNavigation(page) {
       });
       const panel=p.locator("#bechat-panel"), frame=panel.locator("iframe");
       const params=async()=>new URL(await frame.getAttribute("src")).searchParams;
-      await p.locator(".bechat-open").click();
+      await p.locator(".bechat-open").press("Enter");
       assert.equal((await params()).get("entityId"),"42");
       assert.equal(await p.evaluate(()=>document.activeElement.className),"bechat-panel-close");
       await p.keyboard.press("Escape");
@@ -110,6 +112,7 @@ async function checkTaskNavigation(page) {
       assert.deepEqual(errors,[]);
       console.log(folder,"widget controls, phone, two accounts, sidebar, settings, focus, task navigation and cleanup passed");
       await p.close();
+      await checkDealPanel(browser,folder);
     }
   }finally{await browser.close();}
 })();
