@@ -571,6 +571,11 @@ export function createPersonal(db, onMessage, options = {}) {
     remove,
     pick,
     resolvePeer,
+    syncTelegramHistory(id,peer) {
+      const account=row(id), live=running.get(id);
+      if (account?.channel!=="Telegram" || !live?.online) return Promise.resolve(false);
+      return request(live,"sync_history",{peer},905000);
+    },
     recoverHistory(id,peer,ids) {
       const live=running.get(id);
       return live?.online?request(live,"recover_media",{peer,ids},30000):Promise.resolve();

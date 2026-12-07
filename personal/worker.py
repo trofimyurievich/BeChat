@@ -150,6 +150,8 @@ async def run():
             elif data["op"] == "contact_photo":
                 picture = await asyncio.wait_for(worker.contact_photo(data["peer"]), 11)
                 result = await asyncio.to_thread(worker.profile_picture, picture, 1280, crop=False)
+            elif data["op"] == "sync_history":
+                result = await asyncio.wait_for(worker.sync_history(data["peer"]), 900)
             else:
                 result = await asyncio.wait_for(worker.recover_media(data["peer"],data["ids"]), 27)
             emit("result", request=data.get("request"), value=result)
@@ -179,7 +181,7 @@ async def run():
                     result = await worker.own_profile()
                 elif op == "identify_max" and worker.active:
                     result = await worker.identify_max(data["peer"])
-                elif op in ("recover_media","presence","contact_photo") and worker.active:
+                elif op in ("recover_media","presence","contact_photo","sync_history") and worker.active:
                     if len(background) >= 4:
                         emit("result", request=data.get("request"), error="MetadataBusy")
                     else:

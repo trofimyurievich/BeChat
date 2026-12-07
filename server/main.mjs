@@ -489,6 +489,37 @@ function matchMaxCard(owner,lead) {
 }
 const presenceByChat=new Map(), presenceRequested=new Map(), mediaRecoveryRequested=new Map();
 const pendingContactPhotos=new Map();
+const telegramSync = new Map(), telegramSyncActive = new Set();
+
+function syncTelegramDeal(u,deal,rows) {
+  if (!deal?.assigned || !personalAllowed(u)) return;
+  const account=accounts.pick(u.login,"Telegram");
+  if (!account || telegramSyncActive.has(account)) return;
+  const telegramRows=rows.filter(row=>row.channel==="Telegram" && row.owner===u.login &&
+    JSON.parse(row.meta).accountId===account);
+  const knownKeys=new Set(telegramRows.flatMap(chatKeys));
+  const emptyPeers=telegramRows.filter(row=>!one("SELECT 1 FROM messages WHERE chat=? LIMIT 1",row.id))
+    .map(row=>JSON.parse(row.meta).remotePeer);
+  const recipients=[...emptyPeers,...[...deal.keys.keys()].flatMap(key=>{
+    if (knownKeys.has(key)) return [];
+    if (key.startsWith("tg:")) return ["@"+key.slice(3)];
+    if (key.startsWith("tgid:")) return [key.slice(5)];
+    if (key.startsWith("+")) return [key];
+    return [];
+  })];
+  const now=Date.now();
+  for (const [key,next] of telegramSync) if (next<=now) telegramSync.delete(key);
+  const peer=recipients.find(value=>value && !telegramSync.has(account+":"+value));
+  if (!peer || telegramSync.size>=2000) return;
+  const key=account+":"+peer;
+  telegramSync.set(key,now+3600000);
+  telegramSyncActive.add(account);
+  void accounts.syncTelegramHistory(account,peer)
+    .then(found=>{if(!found) telegramSync.set(key,Date.now()+300000);})
+    .catch(()=>telegramSync.set(key,Date.now()+60000))
+    .finally(()=>telegramSyncActive.delete(account));
+}
+
 function recoverProviderHistory(row) {
   if(!row || !["Telegram","MAX"].includes(row.channel))return;
   const meta=JSON.parse(row.meta),now=Date.now();
@@ -1452,6 +1483,7 @@ async function route(req, res) {
       const deal=await loadCardFor(u,"leads",lead);
       const staff=deal.responsibleId ? await readStaff() : null;
       const chats=many("SELECT * FROM chats").filter(r=>canSee(u,r,deal));
+      syncTelegramDeal(u,deal,chats);
       updatePeerStates(chats.slice(0,4));
       const byId=new Map(chats.map(r=>[r.id,metadata(r)]));
       const presence=Object.fromEntries(chats.map(row=>[row.id,presenceByChat.get(row.id)||null]));
@@ -1531,6 +1563,14 @@ async function route(req, res) {
         return json(res,{avatars:many("SELECT chat AS id,digest,jpeg FROM avatars WHERE chat IN (SELECT value FROM json_each(?))",JSON.stringify(ids))});
       }
 
+      if (!requestedChannel || requestedChannel==="Telegram") {
+        if (deal) syncTelegramDeal(u,deal,rows.map(({r})=>r));
+        else if (scope==="mine") {
+          const selected=rows.find(({r})=>r.id===requested);
+          if (selected) syncTelegramDeal(u,selected.contextDeal,rows
+            .filter(({contextDeal})=>contextDeal.id===selected.contextDeal.id).map(({r})=>r));
+        }
+      }
       const compact = direct || url.searchParams.get("view")==="inbox", feedOnly = url.searchParams.get("view")==="feed";
       const activeId = rows.find(({m})=>m.id===requested)?.m.id || rows[0]?.m.id;
       const options = deal && !feedOnly && !direct ? accountOptions(u, deal).filter(item=>!requestedChannel || item.channel===requestedChannel) : [];

@@ -100,6 +100,40 @@ class Telegram(Runtime):
         if snapshot:
             self.presence(peer.id, peer.status)
 
+    async def sync_history(self, address):
+        from telethon.errors import UsernameInvalidError, UsernameNotOccupiedError
+        from telethon.tl.types import User
+        value = int(address) if address.isdigit() else address
+        try:
+            peer = await self.client.get_entity(value)
+        except (ValueError, UsernameInvalidError, UsernameNotOccupiedError):
+            return False
+        if not isinstance(peer, User) or peer.bot or peer.is_self or peer.id == 777000:
+            return False
+        if not await self.in_deal(peer.id, peer.phone, peer.username):
+            return False
+        return await self.import_history(peer, repair=True)
+
+    async def import_history(self, peer, repair=False):
+        if peer.id in self.importing:
+            return True
+        self.importing.add(peer.id)
+        try:
+            prior = 0 if repair else self.cursor(peer.id)
+            newest = prior
+            imported = False
+            async for item in self.client.iter_messages(peer, min_id=prior):
+                if not imported:
+                    await self.contact(peer, snapshot=True)
+                await self.process_message(item, peer, True)
+                imported = True
+                newest = max(newest, item.id)
+            if newest > prior:
+                self.advance(peer.id, newest)
+            return imported
+        finally:
+            self.importing.remove(peer.id)
+
     async def recover_media(self, peer, ids):
         messages=await self.client.get_messages(int(peer),ids=[int(value) for value in ids])
         for item in messages:
@@ -157,6 +191,7 @@ class Telegram(Runtime):
                     m.date,historical,file,reply={"remote":str(reply_to)} if reply_to else None,
                     formats=telegram_formats(m),content=cards)
         self.process_message=process
+        self.importing=set()
         @c.on(events.Raw(UpdateUserTyping))
         async def typing_changed(update):
             emit("typing", peer=str(update.user_id), active=isinstance(update.action, SendMessageTypingAction))
@@ -186,13 +221,9 @@ class Telegram(Runtime):
                     continue
                 if not await self.in_deal(peer.id, peer.phone, peer.username):
                     continue
-                await self.contact(peer, snapshot=True)
+                await self.import_history(peer)
                 if dialog.dialog.read_outbox_max_id:
                     emit("receipt", peer=str(peer.id), basis="id", position=dialog.dialog.read_outbox_max_id)
-                last = self.cursor(peer.id)
-                async for m in c.iter_messages(peer, limit=None, min_id=last, reverse=True):
-                    await process(m, peer, True)
-                    self.advance(peer.id, m.id)
         task = asyncio.create_task(self.history_task(collect))
         try:
             await c.run_until_disconnected()

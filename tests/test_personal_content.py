@@ -42,6 +42,58 @@ asyncio.run(test())
         self.assertEqual([e["peer"] for e in events], ["123", "456", "789"])
         self.assertTrue(all(set(e) == {"type","check","peer","phone","username","userId"} for e in events))
 
+    def test_telegram_repairs_missing_history_only_for_confirmed_deal_peers(self):
+        events = self.run_worker_code("""
+import asyncio, sys, tempfile
+from types import SimpleNamespace as N
+sys.modules["attachments"] = N(MAX_DOMAINS=(), MAX_SIZE=0, read_document=None)
+class User:
+    id, phone, username = 123, None, "crm_contact"
+    bot = is_self = False
+sys.modules["telethon.tl.types"] = N(User=User)
+sys.modules["telethon.errors"] = N(UsernameInvalidError=ValueError, UsernameNotOccupiedError=ValueError)
+from clients import Telegram
+from worker import emit
+class Client:
+    async def get_entity(self, value):
+        assert value == "@crm_contact"
+        return User()
+    async def iter_messages(self, peer, min_id):
+        emit("history", min_id=min_id)
+        for id in (8, 7, 6):
+            if id > min_id:
+                yield N(id=id)
+async def test():
+    with tempfile.TemporaryDirectory() as directory:
+        w = Telegram(directory, False)
+        w.client, w.importing = Client(), set()
+        w.advance(123, 7)
+        async def allowed(*args):
+            assert args == (123, None, "crm_contact")
+            return True
+        async def denied(*args):
+            return False
+        async def contact(peer, snapshot):
+            assert snapshot
+        async def process(message, peer, historical):
+            assert historical
+            emit("imported", id=message.id)
+        w.contact, w.process_message = contact, process
+        w.in_deal = denied
+        assert not await w.sync_history("@crm_contact")
+        w.in_deal = allowed
+        assert await w.sync_history("@crm_contact")
+        assert w.cursor(123) == 8
+        assert not await w.import_history(User())
+        w.checkpoints.close()
+asyncio.run(test())
+""")
+        self.assertEqual(events, [
+            {"type":"history", "min_id":0},
+            *[{"type":"imported", "id":i} for i in (8, 7, 6)],
+            {"type":"history", "min_id":8},
+        ])
+
     def test_presence_preserves_exact_time_and_respects_hidden_time(self):
         events = self.run_worker_code("""
 import sys
