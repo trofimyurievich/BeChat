@@ -94,20 +94,21 @@ test("pairing, private messages, revocation and shared-account isolation", async
       child.send({type:"typing",peer:"123",active:false});
       assert.equal(events.at(-1).active,false);
     }
+    const replyRemote = {MAX:"9223372036854771234",Telegram:"123456",WhatsApp:"3EB0123456789ABDEF"}[channel];
     child.send({
       type: "message",
       peer: "123",
       remote: "mid-1",
       outgoing: false,
       text: "hello",
-      reply: { remote: "9223372036854771234", text: "original", author: "Sender" },
+      reply: { remote: replyRemote, text: "original", author: "Sender" },
     });
     const msg = events.at(-1);
     assert.equal(msg.accountId, id);
     assert.equal(msg.owner, own.login);
     assert.equal(msg.peer, id + ":123");
-    assert.deepEqual(msg.reply, channel === "MAX"
-      ? { remote: "9223372036854771234", text: "original", author: "Sender" }
+    assert.deepEqual(msg.reply, replyRemote
+      ? { remote: replyRemote, text: "original", author: "Sender" }
       : undefined);
     assert.equal(a.pick(other.login, channel), null);
     assert.equal(await a.resolvePeer(id, "123"), "123");
@@ -120,9 +121,14 @@ test("pairing, private messages, revocation and shared-account isolation", async
     assert.equal(requests.at(-1).op,"contact_photo");
     assert.equal(requests.at(-1).peer,"123");
     assert.equal(await a.contactPhoto({ ...chat, owner:other.login }),null);
-    assert.equal(await a.send(chat, { text: "reply" }, null, "9223372036854771234"), "remote-reply");
+    const reply = channel==="WhatsApp" ? {id:replyRemote,text:"original",outgoing:false} : replyRemote;
+    assert.equal(await a.send(chat, { text: "reply" }, null, reply), "remote-reply");
     assert.equal(requests.at(-1).text, "reply");
-    assert.equal(requests.at(-1).replyTo, channel === "MAX" ? "9223372036854771234" : undefined);
+    assert.deepEqual(requests.at(-1).replyTo, reply);
+    if(replyRemote){
+      child.send({type:"message_deleted",peer:"123",remote:replyRemote});
+      assert.deepEqual(events.at(-1),{providerDelete:true,channel,owner:own.login,accountId:id,peer:id+":123",remoteId:replyRemote});
+    }
     await assert.rejects(
       a.send({ ...chat, owner: other.login }, { text: "deny" }, null),
     );

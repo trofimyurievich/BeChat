@@ -73,6 +73,7 @@ async function makeProof() {
 }
 function clearIdentity() {
   ++refreshGeneration;
+  pendingSend=undefined;
   recentThreads.clear();
   pendingThreads.clear();
   previousPage=undefined;

@@ -152,6 +152,8 @@ async def run():
                 result = await asyncio.to_thread(worker.profile_picture, picture, 1280, crop=False)
             elif data["op"] == "refresh_reactions":
                 result = await asyncio.wait_for(worker.refresh_reactions(data["peer"],data["ids"]),15)
+            elif data["op"] == "media":
+                result = await worker.media_url(data["peer"],data["messageId"],data["slot"])
             elif data["op"] == "sync_history":
                 result = await asyncio.wait_for(worker.sync_history(data["peer"]), 900)
             else:
@@ -183,7 +185,7 @@ async def run():
                     result = await worker.own_profile()
                 elif op == "identify_max" and worker.active:
                     result = await worker.identify_max(data["peer"])
-                elif op in ("recover_media","presence","contact_photo","sync_history","refresh_reactions") and worker.active:
+                elif op in ("recover_media","presence","contact_photo","sync_history","refresh_reactions","media") and worker.active:
                     if len(background) >= 4:
                         emit("result", request=data.get("request"), error="MetadataBusy")
                     else:
@@ -191,11 +193,9 @@ async def run():
                         background.add(task)
                         task.add_done_callback(background.discard)
                     continue
-                elif op == "media" and worker.active:
-                    result = await worker.media_url(data["peer"],data["messageId"],data["slot"])
                 elif op == "send" and worker.active:
                     options = {"formats": data.get("formats") or []} if kind in ("Telegram","MAX") else {}
-                    if kind=="MAX" and data.get("replyTo"):
+                    if kind in ("Telegram","MAX","WhatsApp") and data.get("replyTo"):
                         options["reply_to"] = data["replyTo"]
                     if kind=="MAX" and data.get("nativeCard"):
                         options["native_card"] = True

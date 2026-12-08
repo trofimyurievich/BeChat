@@ -889,11 +889,14 @@ async function copyMessageLink(button) {
   toast("Ссылка скопирована");
 }
 const deliveryLabel = {sent:"Отправлено",delivered:"Доставлено",read:"Прочитано"};
+let pendingSend;
 function threadHtml(x) {
   if(x.loadingHistory)return '<div class="history-spinner" role="status" aria-label="Загрузка сообщений"></div>';
+  const messages = pendingSend?.chatId===x.id && !x.hasLater && !x.messages.some(message=>message.id===pendingSend.message.id)
+    ? [...x.messages,pendingSend.message] : x.messages;
   let prior = "";
   return (x.hasEarlier ? '<button class="actionlink" data-act="earlier">Загрузить более ранние сообщения</button>' : "") + (
-    x.messages
+    messages
       .map((m,index) => {
         let sep = "";
         const d = dayKey(m.at);
@@ -904,7 +907,7 @@ function threadHtml(x) {
         const same=other=>other && m.side!=="note" && m.side===other.side &&
           (m.authorId||m.author||"")===(other.authorId||other.author||"") &&
           dayKey(other.at)===d && Math.abs(Date.parse(other.at)-Date.parse(m.at))<=5*60000;
-        const before=same(x.messages[index-1]),after=same(x.messages[index+1]);
+        const before=same(messages[index-1]),after=same(messages[index+1]);
         const sender = m.author?.trim();
         const portrait=m.side==="note"?"":m.side==="in"?avatar(x):
           sender || x.accountId ? '<span class="avatar sender-avatar" title="' + esc(sender || "Аккаунт отправителя") + '">' +
@@ -1566,7 +1569,7 @@ async function send() {
     formats,
     ...replyFields(q),
     at: new Date().toISOString(),
-    status: "sent",
+    status: "sending",
     ...(x.channel === "SMS" && !isNote
       ? {
           status: "queued",
@@ -1575,6 +1578,8 @@ async function send() {
         }
       : {}),
   };
+  pendingSend={chatId:x.id,message:{...msg,author:profile.name,authorId:profile.crmUserId}};
+  if(active===x.id && !feedbackOpen && !aroundMessage)render();
   try {
     if(f?.card) msg.card=f.card;
     else if (f) {
@@ -1601,6 +1606,12 @@ async function send() {
       const result=await api("chats/" + encodeURIComponent(x.id) + "/messages", "POST", msg,x);
       if (session!==token) return;
       if (result?.id!==msg.id) throw Error("Сервер не подтвердил сообщение. Проверьте историю.");
+      const chat=state.chats.find(row=>row.id===x.id);
+      if (chat && !chat.hasLater && result.status!=="removed") {
+        chat.messages=chat.messages.filter(message=>message.id!==result.id);
+        chat.messages.push(result);
+      }
+      pendingSend=undefined;
       if(!isNote && active===x.id && ["sent","delivered","read"].includes(result.status))
         playSent(x.channel,result.id);
     }
@@ -1617,16 +1628,14 @@ async function send() {
       attachment = null;
       reply = null;
     }
-    if (draftKey()===key && !feedbackOpen) renderCompose();
-    try {
-      await refresh();
-      if (session===token) render(active===x.id);
-    } catch (error) {
-      if (session===token) toast("Сервер принял сообщение. Историю обновить не удалось. " + error.message);
-    }
+    if(!feedbackOpen)render(active===x.id && !aroundMessage);
     if (session===token && draftKey()===key && !feedbackOpen && !activeModal) $("#draft")?.focus();
   } finally {
     sending = false;
+    if (pendingSend?.message.id===msg.id) {
+      pendingSend=undefined;
+      if (session===token && active===x.id && !feedbackOpen)render(false);
+    }
     if ($("#draft")) $("#draft").contentEditable = "plaintext-only";
   }
 }

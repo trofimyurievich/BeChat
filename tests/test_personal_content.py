@@ -37,6 +37,29 @@ assert asyncio.run(Max.media_url(runtime, 10, 20, 0)) == photo.base_url
 """)
         self.assertEqual(events, [])
 
+    def test_max_reconciles_a_missing_message_with_a_known_control(self):
+        events = self.run_worker_code("""
+import asyncio
+from types import SimpleNamespace as Record
+from clients import Max
+
+class Client:
+    async def get_chat(self, chat):
+        return Record(id=chat, is_dialog=True)
+    async def fetch_history(self, chat, backward):
+        return [Record(id=1, status=None), Record(id=2, status=None)]
+    async def get_messages(self, chat, ids):
+        assert ids == [3, 1]
+        return [Record(id=1, status=None)]
+
+async def process(message, chat, historical):
+    assert message.id in (1, 2) and historical
+
+runtime = Record(client=Client(), process_message=process)
+asyncio.run(Max.recover_media(runtime, "10", ["1", "3"]))
+""")
+        self.assertEqual(events, [{"type":"message_deleted", "peer":"10", "remote":"3"}])
+
     def test_deal_check_matches_replies_and_fails_closed(self):
         events = self.run_worker_code("""
 import asyncio, tempfile, worker

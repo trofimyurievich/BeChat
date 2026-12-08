@@ -112,6 +112,10 @@ const { chromium } = require("playwright"),
       }
       if (f.endsWith("/messages")) {
         const body = r.request().postDataJSON();
+        if (body.text === "Проверка отправки") {
+          await wait(850);
+          return r.fulfill({ json:{...body,status:"sent"} });
+        }
         calls.push([f, body.id]);
         if (calls.length === 2) return r.abort();
         if (batch) batch.rows.find(row => row.id === body.id).status = "sent";
@@ -383,6 +387,12 @@ const { chromium } = require("playwright"),
         await fr.locator('[data-chat="b"]').click({ button: "right" });
         await fr.locator("#row-unread").click();
         assert.equal(await fr.locator(".unread-dot").count(), 1);
+        await fr.locator("#draft").fill("Проверка отправки");
+        await fr.locator("#draft").press("Enter");
+        const sentMessage=fr.locator("#thread .msg").filter({hasText:"Проверка отправки"});
+        await sentMessage.getByText("Отправляется",{exact:false}).waitFor();
+        await sentMessage.getByText("Отправлено",{exact:true}).waitFor();
+        assert.equal(await sentMessage.count(),1);
         await fr.locator('[data-act="broadcast"]').click();
         await fr.locator(".recipient input").nth(0).check();
         await fr.locator(".recipient input").nth(1).check();

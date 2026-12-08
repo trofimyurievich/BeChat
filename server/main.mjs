@@ -77,6 +77,10 @@ db.exec(`PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;
 CREATE TABLE IF NOT EXISTS chats(id TEXT PRIMARY KEY,channel TEXT,peer TEXT,owner TEXT,meta TEXT,UNIQUE(channel,peer));
 CREATE INDEX IF NOT EXISTS chats_owner ON chats(owner);
 CREATE TABLE IF NOT EXISTS messages(id TEXT PRIMARY KEY,chat TEXT REFERENCES chats(id),remote TEXT,body TEXT);
+CREATE TABLE IF NOT EXISTS provider_deletions(
+  account TEXT NOT NULL, peer TEXT NOT NULL, remote TEXT NOT NULL,
+  PRIMARY KEY(account,peer,remote)
+);
 CREATE TABLE IF NOT EXISTS provider_reactions(
   chat TEXT NOT NULL, remote TEXT NOT NULL, actor TEXT NOT NULL, live INTEGER NOT NULL, counts TEXT NOT NULL,
   PRIMARY KEY(chat,remote,actor)
@@ -540,7 +544,7 @@ function recoverProviderHistory(row) {
   const meta=JSON.parse(row.meta),now=Date.now();
   if(!meta.accountId || !meta.remotePeer || (mediaRecoveryRequested.get(row.id)||0)>now)return;
   mediaRecoveryRequested.set(row.id,now+3600000);
-  const ids=many(`SELECT remote FROM messages
+  let ids=many(`SELECT remote FROM messages
     WHERE chat=? AND remote IS NOT NULL AND (
       json_extract(body,'$.text') IN ('[Вложение]','[Событие MAX]','[Вложение MAX]') OR
       EXISTS (SELECT 1 FROM json_each(body,'$.content')
@@ -551,6 +555,11 @@ function recoverProviderHistory(row) {
           AND json_extract(value,'$.durationUnit') IS NULL))
     ) ORDER BY rowid DESC LIMIT 20`,row.id,row.channel)
     .map(record=>record.remote).filter(value=>row.channel==="WhatsApp" ? /^[\w-]{6,120}$/.test(value) : /^-?\d{1,20}$/.test(value));
+  if(row.channel==="MAX"){
+    const recent=many(`SELECT remote FROM messages WHERE chat=? AND remote IS NOT NULL
+      ORDER BY json_extract(body,'$.at') DESC,rowid DESC LIMIT 20`,row.id);
+    ids=[...new Set([...recent.map(item=>item.remote),...ids])].filter(id=>/^-?\d{1,20}$/.test(id)).slice(0,30);
+  }
   if(ids.length || row.channel==="MAX")void accounts.recoverHistory(meta.accountId,meta.remotePeer,ids).catch(()=>mediaRecoveryRequested.set(row.id,Date.now()+60000));
 }
 function normalizedCallContent(channel,items) {
@@ -611,7 +620,24 @@ function refreshMaxReactions(row) {
     ORDER BY json_extract(body,'$.at') DESC LIMIT 100`,row.id).map(item=>item.remote).filter(id=>/^-?\d{1,20}$/.test(id));
   if (ids.length) void accounts.refreshReactions(accountId,remotePeer,ids).catch(()=>{});
 }
+function providerDeleted(account,peer,remote) {
+  return account && one("SELECT 1 FROM provider_deletions WHERE account=? AND peer IN (?, '') AND remote=?",account,peer,remote);
+}
+function removeProviderMessage(event) {
+  transaction(() => {
+    run("INSERT OR IGNORE INTO provider_deletions VALUES(?,?,?)",event.accountId,event.peer,event.remoteId);
+    const matches=many(`SELECT m.id,m.chat FROM messages m JOIN chats c ON c.id=m.chat
+      WHERE m.remote=? AND c.owner=? AND c.channel=? AND json_extract(c.meta,'$.accountId')=?
+        AND (?='' OR c.peer=?)`,event.remoteId,event.owner,event.channel,event.accountId,event.peer,event.peer);
+    for(const {id,chat} of matches) {
+      run("DELETE FROM message_views WHERE message=?",id);
+      run("DELETE FROM messages WHERE id=?",id);
+      signal(chat);
+    }
+  });
+}
 function ingest(v) {
+  if(v.providerDelete) return removeProviderMessage(v);
   if (v.providerReaction) return updateProviderReaction(v);
   if(v.typing || v.presence) {
     const row=one("SELECT id FROM chats WHERE owner=? AND channel=? AND peer=? AND json_extract(meta,'$.accountId')=?",v.owner,v.channel,v.peer,v.accountId);
@@ -676,6 +702,7 @@ function ingest(v) {
     if (row) { setStatus(JSON.parse(row.body), v.status); signal(row.chat); }
     return;
   }
+  if(providerDeleted(v.accountId,v.peer,v.remoteId))return;
   const mid = createHash("sha256")
     .update(JSON.stringify([v.channel, v.peer, v.remoteId]))
     .digest("hex");
@@ -900,16 +927,21 @@ async function sendMessage(u, row, input, amoId = "") {
       (kind==="photo" && ["image/jpeg","image/png","image/webp"].includes(file.mime)) ||
       (kind==="music" && file.mime.startsWith("audio/")) || (kind==="video" && file.mime.startsWith("video/")) ||
       (["gif","sticker"].includes(kind) && file.mime==="image/gif")))) bad(400,"Неверный формат медиа");
-  const nativeMax = !isNote && row.channel === "MAX" && Boolean(JSON.parse(row.meta).accountId);
+  const accountId=JSON.parse(row.meta).accountId;
+  const nativeReply = !isNote && ["MAX","Telegram","WhatsApp"].includes(row.channel);
   let quote = trim(input.quote, 220), quoteAuthor = "", replyRemote = "";
-  if (nativeMax && (input.replyTo || quote)) {
+  let providerReply;
+  if (nativeReply && (input.replyTo || quote)) {
     if (!input.replyTo) bad(409, "Обновите BeChat и заново выберите сообщение для ответа");
     const previous = one("SELECT remote,body FROM messages WHERE id=? AND chat=?", String(input.replyTo), row.id);
     const source = previous && JSON.parse(previous.body);
-    if (!source || source.side === "note" || !/^-?\d{1,20}$/.test(previous.remote || ""))
-      bad(409, "Исходное сообщение ещё не доступно в MAX. Дождитесь синхронизации и повторите ответ.");
+    const validId=row.channel==="WhatsApp" ? /^[\w.=-]{6,220}$/ : /^-?\d{1,20}$/;
+    if (!source || source.side === "note" || !validId.test(previous.remote || ""))
+      bad(409, "Исходное сообщение недоступно для ответа.");
+
     replyRemote = previous.remote;
     quote = trim(source.text || source.file?.name, 220) || "Вложение";
+    providerReply = row.channel==="WhatsApp" && accountId ? {id:replyRemote,text:quote,outgoing:source.side==="out"} : replyRemote;
     quoteAuthor = trim(source.author || (source.side === "out" ? "Вы" : JSON.parse(row.meta).name), 120);
   }
   const m = {
@@ -957,13 +989,20 @@ async function sendMessage(u, row, input, amoId = "") {
       formats:formats.map(range=>({...range,start:range.start+prefix.length,end:range.end+prefix.length}))} : m;
     const outbound=card ? {...quoted,text:cardAnnouncement(card,quoted.text,authSettings.origin,row.channel),formats:[],nativeCard:true} : quoted;
     const providerId = JSON.parse(row.meta).accountId
-      ? await accounts.send(row, outbound, file, replyRemote)
-      : await sendProvider(row, outbound, file);
+      ? await accounts.send(row, outbound, file, providerReply)
+      : await sendProvider(row, outbound, file, undefined, replyRemote);
     if (!(typeof providerId === "string" && providerId.trim()) && !Number.isSafeInteger(providerId))
       throw Error("Провайдер не вернул ID сообщения");
     const remote = String(providerId);
     transaction(() => {
       m.status = "sent";
+      if (providerDeleted(accountId,row.peer,remote)) {
+        run("DELETE FROM message_views WHERE message=?",m.id);
+        run("DELETE FROM messages WHERE id=?",m.id);
+        m.status="removed";
+        signal(row.id);
+        return;
+      }
       update(m, remote);
       const now = one("SELECT * FROM chats WHERE id=?", row.id);
       const meta = JSON.parse(now.meta);

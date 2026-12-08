@@ -44,7 +44,7 @@ const post = (url, data, headers = {}) =>
     headers: { ...headers, "Content-Type": "application/json" },
     body: JSON.stringify(data),
   });
-async function sendProvider(chat, m, file, account = env) {
+async function sendProvider(chat, m, file, account = env, replyRemote = "") {
   const { tg, graph, auth } = endpoint(account);
   if (account === env && !configured[chat.channel])
     throw Object.assign(Error("Канал не настроен"), { definite: true });
@@ -53,6 +53,7 @@ async function sendProvider(chat, m, file, account = env) {
     if (file) {
       const fd = new FormData();
       fd.append("chat_id", chat.peer);
+      if (replyRemote) fd.append("reply_parameters",JSON.stringify({message_id:Number(replyRemote)}));
       fd.append("document", new Blob([file.bytes]), file.name);
       if (m.text) fd.append("caption", m.text);
       if (entities.length) fd.append("caption_entities",JSON.stringify(entities));
@@ -61,6 +62,7 @@ async function sendProvider(chat, m, file, account = env) {
     }
     const response = await post(tg("sendMessage"), {
       chat_id: chat.peer, text: m.text, ...(entities.length ? {entities} : {}),
+      ...(replyRemote ? {reply_parameters:{message_id:Number(replyRemote)}} : {}),
     });
     return response.result?.message_id;
   }
@@ -102,7 +104,7 @@ async function sendProvider(chat, m, file, account = env) {
   return (
     await post(
       graph(account.WA_PHONE_ID + "/messages"),
-      { ...base, ...message },
+      { ...base, ...message, ...(replyRemote ? {context:{message_id:replyRemote}} : {}) },
       auth(),
     )
   ).messages[0].id;

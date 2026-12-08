@@ -226,6 +226,13 @@ class Telegram(Runtime):
         async def read_outbox(event):
             if event.chat_id and event.chat_id > 0:
                 emit("receipt", peer=str(event.chat_id), basis="id", position=event.max_id)
+        @c.on(events.MessageDeleted)
+        async def deleted(event):
+            if event.is_channel:
+                return
+            for remote in event.deleted_ids:
+                emit("message_deleted", remote=str(remote))
+
         @c.on(events.NewMessage)
         async def receive(event):
             if event.is_private:
@@ -259,7 +266,7 @@ class Telegram(Runtime):
         await self.contact(entity, snapshot=True)
         return str(entity.id)
 
-    async def send(self, peer, text, file, *, formats=()):
+    async def send(self, peer, text, file, *, formats=(), reply_to=None):
         from telethon.tl import types
         names={kind:name for name,kind in TG_FORMATS.items() if name!="MessageEntityPre"}
         entities=[getattr(types,names[r["type"]])(r["start"],r["end"]-r["start"],
@@ -281,9 +288,9 @@ class Telegram(Runtime):
                 data = io.BytesIO(converted)
                 data.name = "sticker.webm" if sticker else "animation.mp4"
                 options = {"attributes":[DocumentAttributeSticker(alt="✨",stickerset=InputStickerSetEmpty()) if sticker else DocumentAttributeAnimated()]}
-            reply = await self.client.send_file(peer,data,caption=text,parse_mode=None,formatting_entities=entities,**options)
+            reply = await self.client.send_file(peer,data,caption=text,parse_mode=None,formatting_entities=entities,reply_to=int(reply_to) if reply_to else None,**options)
         else:
-            reply = await self.client.send_message(peer,text,parse_mode=None,formatting_entities=entities,link_preview=False)
+            reply = await self.client.send_message(peer,text,parse_mode=None,formatting_entities=entities,link_preview=False,reply_to=int(reply_to) if reply_to else None)
         return str(reply.id)
 
     async def logout(self):
@@ -405,6 +412,11 @@ class WhatsApp(Runtime):
 
     async def process_message(self, client, peer, remote, name, original, outgoing, when, historical):
         msg,cards=whatsapp_content(original)
+        if msg.HasField("protocolMessage") and msg.protocolMessage.type == 0:
+            remote_id = msg.protocolMessage.key.ID
+            if remote_id:
+                emit("message_deleted", peer=str(peer), remote=remote_id)
+            return
         if msg.HasField("reactionMessage"):
             reaction=msg.reactionMessage
             if reaction.key.ID:
@@ -430,7 +442,7 @@ class WhatsApp(Runtime):
 
     async def start(self):
         from neonize.aioze.client import NewAClient
-        from neonize.aioze.events import ConnectedEv, MessageEv, LoggedOutEv, HistorySyncEv, ReceiptEv, PresenceEv
+        from neonize.aioze.events import ConnectedEv, MessageEv, LoggedOutEv, HistorySyncEv, ReceiptEv, PresenceEv, MessageDeleteForMeEv
         self.checkpoints.execute("CREATE TABLE IF NOT EXISTS wa_pending_media(peer TEXT,remote TEXT,payload BLOB,meta TEXT,at INTEGER,PRIMARY KEY(peer,remote))")
         self.checkpoints.execute("DELETE FROM wa_pending_media WHERE at<?",(int(time.time())-30*86400,))
         c = self.client = NewAClient(str(self.dir/"whatsapp.db"))
@@ -440,10 +452,26 @@ class WhatsApp(Runtime):
         @c.event(ConnectedEv)
         async def connected(client, event):
             info = await client.get_me()
+            self.own_jid = info.JID
             self.ready(info.JID.User, info.PushName or info.JID.User)
         @c.event(LoggedOutEv)
         async def logged_out(client, event):
             emit("revoked")
+        @c.event(MessageDeleteForMeEv)
+        async def deleted_for_me(client, event):
+            await self.connected.wait()
+            chat = event.ChatJID
+            if chat.Server not in ("s.whatsapp.net","lid") or not chat.User or not event.MessageID:
+                return
+            emit("message_deleted", peer=chat.User + ("@lid" if chat.Server == "lid" else ""), remote=event.MessageID)
+            if chat.Server == "lid":
+                try:
+                    pn = await client.get_pn_from_lid(chat)
+                except Exception:
+                    return
+                if pn.User:
+                    emit("message_deleted", peer=pn.User, remote=event.MessageID)
+
         @c.event(MessageEv)
         async def receive(client, item):
             await self.connected.wait()
@@ -541,29 +569,39 @@ class WhatsApp(Runtime):
             raise ValueError("international phone number required")
         return str(peer)
 
-    async def send(self, peer, text, file):
+    async def send(self, peer, text, file, *, reply_to=None):
         from neonize.utils.jid import build_jid
+        from neonize.proto import Neonize_pb2 as models
+        from neonize.proto.waE2E.WAWebProtobufsE2E_pb2 import Message
         user, _, domain = str(peer).partition("@")
         target = build_jid(user,domain or "s.whatsapp.net")
+        options = {}
+        if reply_to:
+            sender = self.own_jid if reply_to["outgoing"] else target
+            options["quoted"] = models.Message(
+                Info=models.MessageInfo(ID=reply_to["id"], MessageSource=models.MessageSource(Chat=target, Sender=sender)),
+                Message=Message(conversation=reply_to["text"]),
+            )
         if file:
             data = base64.b64decode(file["bytes"],validate=True)
             kind = file.get("kind")
             if kind == "audio":
-                res = await self.client.send_audio(target,data,ptt=True)
+                res = await self.client.send_audio(target,data,ptt=True,**options)
             elif kind == "photo":
-                res = await self.client.send_image(target,data,caption=text)
+                res = await self.client.send_image(target,data,caption=text,**options)
             elif kind == "video":
-                res = await self.client.send_video(target,data,caption=text)
+                res = await self.client.send_video(target,data,caption=text,**options)
             elif kind == "music" and not text:
-                res = await self.client.send_audio(target,data,ptt=False)
+                res = await self.client.send_audio(target,data,ptt=False,**options)
             elif kind == "sticker":
-                res = await self.client.send_sticker(target,data,animated_gif=True,packname="Google Noto Emoji")
+                res = await self.client.send_sticker(target,data,animated_gif=True,packname="Google Noto Emoji",**options)
             elif kind == "gif":
-                res = await self.client.send_video(target,await asyncio.to_thread(animation_file,data),caption=text,gifplayback=True)
+                res = await self.client.send_video(target,await asyncio.to_thread(animation_file,data),caption=text,gifplayback=True,**options)
             else:
-                res = await self.client.send_document(target,data,caption=text,filename=file["name"])
+                res = await self.client.send_document(target,data,caption=text,filename=file["name"],**options)
         else:
-            res = await self.client.send_message(target,text,link_preview=False)
+            payload = await self.client.build_reply_message(text, options["quoted"]) if options else text
+            res = await self.client.send_message(target,payload,link_preview=False)
         return res.ID
 
     async def logout(self):
@@ -749,6 +787,9 @@ class Max(Runtime):
         async def process(m, chat, historical):
             if not chat or not chat.is_dialog or m.id is None:
                 return
+            if m.status == "REMOVED":
+                emit("message_deleted", peer=str(chat.id), remote=str(m.id))
+                return
             info=getattr(m,"reaction_info",None)
             if info is not None:
                 publish_reactions(chat.id,m.id,max_reactions(info),actor="history" if historical else "snapshot")
@@ -848,6 +889,11 @@ class Max(Runtime):
                         break
                     marker = oldest - 1
             self.backfill = asyncio.create_task(self.history_task(collect))
+        @c.on_message_delete()
+        async def removed(event, client):
+            for remote in event.message_ids:
+                emit("message_deleted", peer=str(event.chat_id), remote=str(remote))
+
         @c.on_message_read()
         async def read_outbox(event, client):
             if not client.me or event.set_as_unread or not event.mark:
@@ -901,8 +947,16 @@ class Max(Runtime):
         recent = await self.client.fetch_history(chat.id,backward=80)
         seen = {str(msg.id) for msg in recent}
         missing = [int(value) for value in ids if value not in seen]
-        older = await self.client.get_messages(chat.id,missing) if missing else []
-        for msg in [*recent, *older]:
+        # Include a known message to distinguish a missing ID from an empty lookup.
+        control = next((msg.id for msg in recent if msg.id is not None and msg.status != "REMOVED"), None)
+        requested = missing + ([control] if control is not None else [])
+        older = await self.client.get_messages(chat.id,requested) if missing else []
+        returned = {str(msg.id) for msg in older}
+        if control is not None and str(control) in returned:
+            for remote in missing:
+                if str(remote) not in returned:
+                    emit("message_deleted", peer=str(chat.id), remote=str(remote))
+        for msg in [*recent, *(msg for msg in older if str(msg.id) not in seen)]:
             await self.process_message(msg,chat,True)
 
     async def send(self, peer, text, file, *, reply_to=None, formats=(), native_card=False):

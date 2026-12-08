@@ -8,7 +8,7 @@ import messageContent from "../dist/message-content.js";
 
 export const corporateOwner = "bechat:corporate";
 const kinds = ["Telegram", "WhatsApp", "MAX", "ВКонтакте"];
-const replyId={Telegram:/^\d{1,10}$/,MAX:/^-?\d{1,20}$/,WhatsApp:/^[0-9a-f]{20,40}$/i};
+const replyId={Telegram:/^\d{1,10}$/,MAX:/^-?\d{1,20}$/,WhatsApp:/^[\w=-]{6,160}$/};
 const worker = fileURLToPath(new URL("../personal/worker.py", import.meta.url));
 function fail(status, message) {
   throw Object.assign(new Error(message), { http: status, definite: true });
@@ -250,6 +250,10 @@ export function createPersonal(db, onMessage, options = {}) {
         console.warn("BeChat history retry:", a.channel, /^[A-Za-z]{1,60}$/.test(event.reason) ? event.reason : "Error",
           /^[a-z_]+\.py:\d{1,5}$/i.test(event.where) ? event.where : "",
           /^[a-z_][a-z0-9_]{0,40}$/i.test(event.missing) ? event.missing : "");
+      } else if (event.type === "message_deleted" && live.online) {
+        const peer=String(event.peer||""), remote=String(event.remote||"");
+        if (replyId[a.channel]?.test(remote) && (/^-?\d{1,24}(?:@lid)?$/.test(peer) || (!peer && a.channel==="Telegram")))
+          onMessage({providerDelete:true,channel:a.channel,owner:a.owner,accountId:a.id,peer:peer?a.id+":"+peer:"",remoteId:remote});
       } else if (event.type === "reaction_update" && live.online) {
         const peer=String(event.peer||""), remote=String(event.remote||"");
         if (/^-?\d{1,24}(?:@lid)?$/.test(peer) && /^[\w-]{1,120}$/.test(remote))
@@ -532,7 +536,7 @@ export function createPersonal(db, onMessage, options = {}) {
       text: a.channel==="WhatsApp" ? messageContent.whatsApp(m.text,m.formats) : m.text,
       formats: m.formats || [],
       ...(m.nativeCard ? {nativeCard:true} : {}),
-      ...(a.channel === "MAX" && replyRemote ? { replyTo: replyRemote } : {}),
+      ...(replyRemote ? { replyTo: replyRemote } : {}),
       file: file
         ? {
             name: file.name, kind:m.file?.kind, duration:m.file?.duration,
