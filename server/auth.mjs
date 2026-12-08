@@ -166,6 +166,9 @@ async function crmJson(url, opt = {}) {
 export function createAuth(db, cfg, { readBody, json }) {
   db.exec(`CREATE TABLE IF NOT EXISTS amo_staff(uid TEXT PRIMARY KEY,login TEXT NOT NULL UNIQUE,name TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS auth_used(jti TEXT PRIMARY KEY,until INTEGER NOT NULL);
+ CREATE TABLE IF NOT EXISTS auth_popup_results(
+   nonce TEXT PRIMARY KEY, proof TEXT NOT NULL, uid TEXT, error TEXT, until INTEGER NOT NULL
+ );
  CREATE TABLE IF NOT EXISTS widget_assertion_audit(key TEXT PRIMARY KEY,digest TEXT,issued INTEGER,until INTEGER);
  CREATE TABLE IF NOT EXISTS auth_pending(state TEXT PRIMARY KEY, lane TEXT NOT NULL, proof TEXT NOT NULL, browser TEXT NOT NULL, nonce TEXT NOT NULL, until INTEGER NOT NULL);
  CREATE TABLE IF NOT EXISTS auth_tickets(hash TEXT PRIMARY KEY, uid TEXT NOT NULL, lane TEXT NOT NULL, proof TEXT NOT NULL, until INTEGER NOT NULL);
@@ -259,6 +262,7 @@ export function createAuth(db, cfg, { readBody, json }) {
       "widget_assertion_audit",
       "auth_pending",
       "auth_tickets",
+      "auth_popup_results",
       "auth_sessions",
     ])
       q("DELETE FROM " + table + " WHERE until<=?").run(seconds());
@@ -329,12 +333,27 @@ export function createAuth(db, cfg, { readBody, json }) {
       json(res, { ticket: ticket(uid, "widget", challenge) });
       return;
     }
+    if (path === "/auth/popup-result" && method === "POST") {
+      if (req.headers.origin !== cfg.origin) deny(403,"Недопустимый источник входа");
+      const {nonce,verifier}=await read(req);
+      if (!challengeFormat.test(nonce||"") || !verifierFormat.test(verifier||""))
+        deny(400,"Неполная попытка входа");
+      const result=q("DELETE FROM auth_popup_results WHERE nonce=? AND proof=? AND until>? RETURNING uid,error")
+        .get(digest(nonce),digest(verifier),seconds());
+      if (!result) return json(res,{pending:true},202);
+      if (result.error) {
+        const warning = result.error==="account" ? "Выберите корпоративный аккаунт amoCRM."
+          : "amoCRM не подтвердила доступ к BeChat. Повторите вход.";
+        return json(res,{error:warning},403);
+      }
+      return json(res,{ticket:ticket(result.uid,"embed",digest(verifier))});
+    }
     if (path === "/auth/start" && method === "GET") {
       const lane = params.get("client"),
         proof = params.get("challenge"),
         nonce = params.get("nonce");
       if (
-        !["ios", "web"].includes(lane) ||
+        !["ios", "web", "embed"].includes(lane) ||
         !challengeFormat.test(proof || "") ||
         !challengeFormat.test(nonce || "")
       )
@@ -357,7 +376,7 @@ export function createAuth(db, cfg, { readBody, json }) {
       auth.search = new URLSearchParams({
         client_id: cfg.client,
         state,
-        mode: "popup",
+        mode: lane === "embed" ? "post_message" : "popup",
       }).toString();
       redirect(res, auth.href, {
         "Set-Cookie":
@@ -395,7 +414,14 @@ export function createAuth(db, cfg, { readBody, json }) {
         pending.lane === "ios"
           ? new URL("bechat-auth://oauth/complete")
           : new URL(cfg.origin + "/");
-      const finish = (fields) => {
+      const finish = (fields, uid) => {
+        if (pending.lane==="embed") {
+          q("INSERT INTO auth_popup_results VALUES(?,?,?,?,?)")
+            .run(digest(pending.nonce),pending.proof,uid??null,fields.error??null,seconds()+120);
+          res.writeHead(200,{"Content-Type":"text/plain; charset=utf-8","Cache-Control":"no-store","Referrer-Policy":"no-referrer"});
+          res.end(fields.error ? "Вход не завершён. Вернитесь в BeChat." : "Вход подтверждён. Вернитесь в BeChat.");
+          return;
+        }
         const returned = new URLSearchParams({
           ...fields,
           nonce: pending.nonce,
@@ -444,7 +470,8 @@ export function createAuth(db, cfg, { readBody, json }) {
           if (String(self.id) === uid) name = self.name;
         } catch {}
         principal(uid, name);
-        finish({ ticket: ticket(uid, pending.lane, pending.proof) });
+        if(pending.lane==="embed") finish({},uid);
+        else finish({ ticket: ticket(uid, pending.lane, pending.proof) });
       } catch {
         finish({ error: "access" });
       }
@@ -457,7 +484,7 @@ export function createAuth(db, cfg, { readBody, json }) {
       if (
         !challengeFormat.test(code || "") ||
         !verifierFormat.test(verifier || "") ||
-        !["ios", "web", "widget"].includes(client)
+        !["ios", "web", "widget", "embed"].includes(client)
       )
         deny(400, "Неполная попытка входа");
       const token = secret();
@@ -482,7 +509,7 @@ export function createAuth(db, cfg, { readBody, json }) {
         db.exec("ROLLBACK");
         throw e;
       }
-      if (client==="widget") res.setHeader("Set-Cookie","__Host-bechat-embed="+token+"; Path=/; Secure; HttpOnly; SameSite=None; Partitioned; Max-Age="+Math.max(0,until-seconds()));
+      if (client==="widget" || client==="embed") res.setHeader("Set-Cookie","__Host-bechat-embed="+token+"; Path=/; Secure; HttpOnly; SameSite=None; Partitioned; Max-Age="+Math.max(0,until-seconds()));
       json(res, { token, expiresAt: new Date(until * 1000).toISOString() });
       return;
     }

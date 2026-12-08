@@ -429,6 +429,30 @@ test("real HTTP server authenticates CRM employees in widget, web and iOS and is
       404,
     );
   }
+  {
+    const verifier=rand(), nonce=rand();
+    const poll=(proof=verifier, source=origin)=>req("/auth/popup-result","POST",{nonce,verifier:proof},{Origin:source});
+    const start=await req("/auth/start?"+new URLSearchParams({client:"embed",challenge:digest(verifier),nonce}));
+    const authorization=new URL(start.headers.get("location"));
+    assert.equal(authorization.searchParams.get("mode"),"post_message");
+    assert.equal((await poll()).status,202);
+    const callback="/auth/callback?code=crm-code&referer=lcns.amocrm.ru&state="+authorization.searchParams.get("state");
+    const headers={Cookie:start.headers.get("set-cookie").split(";")[0]};
+    assert.equal((await req(callback)).status,401);
+    assert.equal((await req(callback,"GET",undefined,headers)).status,200);
+    assert.equal((await poll(verifier,crm)).status,403);
+    assert.equal((await poll(rand())).status,202);
+    const accepted=await poll();
+    assert.equal(accepted.status,200);
+    const {ticket}=await accepted.json();
+    assert.equal((await poll()).status,202);
+    assert.equal((await exchange(ticket,verifier,"web")).status,401);
+    const redeemed=await exchange(ticket,verifier,"embed");
+    assert.equal(redeemed.status,200);
+    assert.match(redeemed.headers.get("set-cookie"),/Partitioned/);
+    const {token}=await redeemed.json();
+    assert.equal((await ok("/api/state","GET",undefined,auth(token))).profile.crmUserId,"33");
+  }
   for (const lane of ["web", "ios"]) {
     const verifier = rand(),
       nonce = rand(),

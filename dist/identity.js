@@ -39,22 +39,42 @@ function widgetFailure(message) {
 async function openCrmWindow() {
   const child=window.open("about:blank","_blank","popup,width=760,height=740");
   if (!child) return loginProblem("Разрешите всплывающее окно для входа через amoCRM.");
+  fallback?.child.close();
   const proof=await makeProof();
-  fallback={...proof,child};
+  const attempt={...proof,child};
+  fallback=attempt;
   const target=new URL("/auth/start",location.origin);
-  target.search=new URLSearchParams({client:"web",challenge:proof.challenge,nonce:proof.nonce});
+  target.search=new URLSearchParams({client:"embed",challenge:proof.challenge,nonce:proof.nonce});
   child.location.replace(target.href);
   authStatus("Завершите вход в открывшемся окне amoCRM.");
-}
-window.addEventListener("message",async e=>{
-  if (!fallback || e.origin!==location.origin || e.source!==fallback.child || e.data?.type!=="bechat:oauth:done" || e.data.nonce!==fallback.nonce) return;
-  const attempt=fallback; fallback=null;
-  attempt.child.close();
+  const deadline=Date.now()+600000;
   try {
-    if (!e.data.ticket) throw Error("Вход не завершён. Откройте рабочий аккаунт amoCRM.");
-    await redeem(e.data.ticket,attempt.verifier,"web");
-  } catch(error) {loginProblem(error.message);}
-});
+    while (fallback===attempt && !token && Date.now()<deadline) {
+      await new Promise(resolve=>setTimeout(resolve,1500));
+      if (fallback!==attempt || token) return;
+      let response;
+      try {
+        response=await fetch("/auth/popup-result",{
+          method:"POST",signal:AbortSignal.timeout(8000),headers:{"Content-Type":"application/json"},
+          body:JSON.stringify({nonce:proof.nonce,verifier:proof.verifier})
+        });
+      } catch {
+        continue;
+      }
+      if(response.status===202 || response.status>=500)continue;
+      const result=await response.json();
+      if(!response.ok)throw Error(result.error||"Не удалось подтвердить вход.");
+      await redeem(result.ticket,proof.verifier,"embed");
+      child.close();
+      return;
+    }
+    if (fallback===attempt && !token)loginProblem("Время подтверждения истекло. Откройте окно входа ещё раз.");
+  } catch(error) {
+    if (fallback===attempt)loginProblem(error.message);
+  } finally {
+    if (fallback===attempt)fallback=null;
+  }
+}
 
 const enc64 = (bytes) =>
   btoa(String.fromCharCode(...new Uint8Array(bytes)))
@@ -73,6 +93,8 @@ async function makeProof() {
 }
 function clearIdentity() {
   ++refreshGeneration;
+  fallback?.child.close();
+  fallback=null;
   pendingSend=undefined;
   recentThreads.clear();
   pendingThreads.clear();
@@ -328,6 +350,12 @@ async function bootIdentity() {
   if (embeddedCRM) {
     token = "";
     pendingIdentity();
+    const expected=ctx.get("crmUser");
+    let cached;
+    try {cached=sessionStorage.getItem("bechat-widget-session");} catch {}
+    if (expected && cached) {
+      try {await acceptSession(cached);return;} catch {}
+    }
     await beginSignIn().catch(error=>loginProblem(error.message));
     return;
   }
