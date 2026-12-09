@@ -405,6 +405,11 @@ const { chromium } = require("playwright"),
         assert.ok(await glyphs.nth(firstPage).evaluate(el=>el.offsetTop>el.parentElement.firstChild.offsetTop));
         assert.ok(await picker.evaluate(el=>getComputedStyle(el).position==="absolute"));
         assert.ok(await frame.evaluate(async()=>Boolean((await document.fonts.load('23px "BeChat Fluent Color"',"🤝")).length)));
+        await group.getByRole("button",{name:"Недавние",exact:true}).click();
+        await picker.getByRole("heading",{name:"Недавние",exact:true}).waitFor();
+        await picker.getByRole("heading",{name:"Смайлы",exact:true}).waitFor();
+        await picker.locator(".animation-grid").evaluate(el=>{el.scrollTop=el.scrollHeight;});
+        await frame.waitForFunction(()=>document.querySelector('.emoji-groups [data-category="Смайлы"]')?.getAttribute("aria-pressed")==="true");
         await picker.getByRole("button",{name:"Закрыть",exact:true}).click();
         await fr.locator("#draft").fill("Проверка отправки");
         await fr.locator("#draft").press("Enter");

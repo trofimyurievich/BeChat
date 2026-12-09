@@ -188,12 +188,18 @@ const BeChatMedia = (() => {
       const b=document.createElement("button");
       b.type="button";
       b.innerHTML=icon(symbol)+"<span>"+esc(caption)+"</span>";
+      b.dataset.category=label;
       b.setAttribute("aria-pressed",String(label===category));
       b.onclick=()=>{
-        category=label;input.value="";
+        const heading=!input.value.trim() && Array.from(grid.querySelectorAll(".emoji-section"))
+          .find(item=>item.dataset.category===label);
+        showCategory(label);
         clearTimeout(timer);
-        input.placeholder="Эмодзи · "+caption;
-        for(const entry of groups.children)entry.setAttribute("aria-pressed",String(entry===b));
+        if (heading) {
+          grid.scrollTop=heading.offsetTop;
+          return;
+        }
+        input.value="";
         list();
       };
       groups.append(b);
@@ -225,6 +231,22 @@ const BeChatMedia = (() => {
         await refresh();render(active===chat);
       } catch(e){if(host===panel){status.textContent=e.message;button.disabled=false;}}finally{picking=false;}
     }
+    function showCategory(label) {
+      category=label;
+      for (const button of groups.children)
+        button.setAttribute("aria-pressed",String(button.dataset.category===label));
+    }
+    function onEmojiScroll() {
+      if (type!=="emoji" || input.value.trim()) return loadMoreEmoji();
+      const headings=grid.querySelectorAll(".emoji-section");
+      let section=headings[0];
+      for (const heading of headings) {
+        if (heading.offsetTop>grid.scrollTop+16) break;
+        section=heading;
+      }
+      if (section && section.dataset.category!==category)showCategory(section.dataset.category);
+      loadMoreEmoji();
+    }
     function loadMoreEmoji() {
       if (host!==panel || type!=="emoji" || next==null || !grid.clientHeight) return;
       if (grid.scrollHeight-grid.scrollTop-grid.clientHeight < 120) {
@@ -233,7 +255,7 @@ const BeChatMedia = (() => {
         list(true,offset);
       }
     }
-    grid.addEventListener("scroll",loadMoreEmoji,{passive:true});
+    grid.addEventListener("scroll",onEmojiScroll,{passive:true});
     async function list(append=false, page=next) {
       if(host!==panel)return;
       const gen=++generation, q=input.value.trim().toLocaleLowerCase(), offset=append?page:0;
@@ -259,12 +281,29 @@ const BeChatMedia = (() => {
           const all=await emojiCatalogue;
           const fold=value=>value.toLocaleLowerCase("ru").replaceAll("ё","е");
           const words=fold(q).split(/\s+/).filter(Boolean);
-          const items=q ? all.filter(row=>words.every(word=>fold(row.join(" ")).includes(word))) :
-            category==="Недавние" ? recents().map(emoji=>all.find(row=>row[0]===emoji)).filter(Boolean) : all.filter(row=>row[1]===category);
-          result={items:items.slice(offset,offset+84).map(([glyph,,name])=>({glyph,name})),next:offset+84<items.length?offset+84:null};
+          const section=append ? page.category : emojiGroups.findIndex(([label])=>label===category);
+          const start=append ? page.offset : 0;
+          const itemsFor=label=>label==="Недавние"
+            ? recents().map(emoji=>all.find(row=>row[0]===emoji)).filter(Boolean)
+            : all.filter(row=>row[1]===label);
+          const items=q ? all.filter(row=>words.every(word=>fold(row.join(" ")).includes(word))) : itemsFor(emojiGroups[section][0]);
+          const following=section+1<emojiGroups.length ? {category:section+1,offset:0} : null;
+          result={
+            items:items.slice(start,start+84).map(([glyph,,name])=>({glyph,name})),
+            next:start+84<items.length ? {category:section,offset:start+84} : q ? null : following,
+            section:!q && start===0 ? emojiGroups[section] : null,
+          };
           credit="";
         }
         if(gen!==generation || panel!==host)return;
+        if (result.section) {
+          const [label,,caption=label]=result.section;
+          const heading=document.createElement("h3");
+          heading.className="emoji-section";
+          heading.dataset.category=label;
+          heading.textContent=caption;
+          grid.append(heading);
+        }
         for(const item of result.items){
           const b=document.createElement("button");b.type="button";b.title=item.name;b.setAttribute("aria-label",item.name);
           b.textContent=item.glyph||item.name;
@@ -292,7 +331,7 @@ const BeChatMedia = (() => {
       for(const b of host.querySelectorAll("[data-type]"))b.setAttribute("aria-pressed",String(b.dataset.type===type));list();}
     host.querySelector(".dismiss").onclick=()=>closePicker(true);
     for(const b of host.querySelectorAll("[data-type]"))b.onclick=()=>select(b.dataset.type);
-    input.oninput=()=>{generation++;clearTimeout(timer);timer=setTimeout(()=>list(),220);};
+    input.oninput=()=>{generation++;next=null;clearTimeout(timer);timer=setTimeout(()=>list(),220);};
     more.onclick=()=>list(true);select("emoji");
     host.querySelector('[data-type="emoji"]').focus({preventScroll:true});
   }
