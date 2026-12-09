@@ -89,8 +89,9 @@ window.beChatMessageMenu = (() => {
       ["delete", "trash", "Удалить", writable],
       ["select", "select", "Выделить", true],
     ];
+    host.dataset.channel=c()?.channel || "";
     const reaction = (e) =>
-      `<button type="button" data-reaction="${e}" aria-label="Реакция ${e}" aria-pressed="${m.reaction === e}">${e === "❤️‍🔥" ? '<span class="burning-heart" aria-hidden="true">🔥</span>' : e}</button>`;
+      `<button type="button" data-reaction="${e}" aria-label="Реакция ${e}" aria-pressed="${m.reaction === e}">${e === "❤️‍🔥" ? '<span class="burning-heart emoji-glyph" aria-hidden="true">🔥</span>' : emojiText(e)}</button>`;
     const when = dayKey(m.at) === dayKey(Date.now()) ? "сегодня" : date(m.at);
     const reactions = writable ? `<div class="reaction-tray" role="group" aria-label="Реакции BeChat">${quick.map(reaction).join("")}<button type="button" class="more-reactions" data-menu="expand" aria-label="Ещё реакции" aria-expanded="${expanded}">${icon("down")}</button>${expanded ? `<div class="reaction-extra">${extra.map(reaction).join("")}</div>` : ""}</div>` : "";
     host.innerHTML = `${reactions}

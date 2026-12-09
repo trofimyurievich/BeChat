@@ -1,6 +1,13 @@
 "use strict";
 const BeChatMedia = (() => {
   let rec=null, panel=null, pickerChat="", sendingMedia=false, catalogue, emojiCatalogue;
+  const pickerPosition=new ResizeObserver(positionPicker);
+  function positionPicker() {
+    const opener=$("#composer [data-act='emoji']");
+    if (!panel?.parentElement || !opener) return;
+    const inset=panel.parentElement.getBoundingClientRect().right-opener.getBoundingClientRect().right;
+    panel.style.setProperty("--picker-right",Math.max(8,Math.round(inset))+"px");
+  }
   const elapsed=ms=>Math.floor(ms/60000)+":"+String(Math.floor(ms/1000)%60).padStart(2,"0");
   function closePicker(restoreFocus = false) {
     if (!panel) return;
@@ -8,6 +15,7 @@ const BeChatMedia = (() => {
     opener?.setAttribute("aria-expanded", "false");
     opener?.removeAttribute("aria-controls");
     if (restoreFocus && pickerChat === active) opener?.focus({ preventScroll: true });
+    pickerPosition.disconnect();
     panel.remove();
     panel=null;pickerChat="";
   }
@@ -136,7 +144,11 @@ const BeChatMedia = (() => {
     mic.onclick=e=>{if(e.detail===0 && !rec)start(mic);};
     box.append(mic);sync();
   }
-  const emojiGroups=["Недавние","Смайлы","Люди","Животные","Еда","Места","Занятия","Предметы","Символы","Флаги","Компоненты"];
+  const emojiGroups=[
+    ["Недавние","clock"],["Смайлы","smile"],["Люди","user"],["Животные","🐾"],
+    ["Еда","🍴"],["Места","location"],["Занятия","⚽"],["Предметы","brief"],
+    ["Символы","star"],["Флаги","⚑"],["Компоненты","grid"],
+  ];
   function recents() {
     try {const value=JSON.parse(localStorage.getItem("bechat-recent-emoji")||"[]");return Array.isArray(value)?value:[];}
     catch {return [];}
@@ -160,7 +172,11 @@ const BeChatMedia = (() => {
     opener.setAttribute("aria-controls",host.id);
     host.className="animation-picker";host.setAttribute("aria-label","Эмодзи, GIF и стикеры");
     host.innerHTML='<header><button data-type="emoji">Эмодзи</button><button data-type="sticker">Стикеры</button><button data-type="gif">GIF</button><button class="icon dismiss" aria-label="Закрыть">×</button></header><div class="emoji-groups" role="group" aria-label="Категории эмодзи" hidden></div><input type="search" maxlength="100"><div class="animation-grid"></div><footer><span role="status" tabindex="-1"></span><button class="next" hidden>Ещё</button><button class="retry" hidden>Повторить загрузку</button></footer>';
-    $("#dialog .chatbody").append(host);
+    const body=$("#dialog .chatbody");
+    body.append(host);
+    positionPicker();
+    pickerPosition.observe(body);
+    pickerPosition.observe($("#composer"));
     const input=host.querySelector("input"), grid=host.querySelector(".animation-grid"), status=host.querySelector('[role="status"]');
     const more=host.querySelector(".next"), retry=host.querySelector(".retry");
     const groups=host.querySelector(".emoji-groups");
@@ -168,12 +184,18 @@ const BeChatMedia = (() => {
     let type="emoji", generation=0, next=null, timer=0, picking=false, pending=null;
     function rememberCaret(){caret=draftSelection()||caret;}
     if (!allowed()) for (const b of host.querySelectorAll('[data-type]:not([data-type="emoji"])')) b.hidden=true;
-    for (const label of emojiGroups) {
+    for (const [label, symbol] of emojiGroups) {
       const b=document.createElement("button");
-      b.type="button";b.textContent=label;
+      b.type="button";
+      b.title=label;
+      b.setAttribute("aria-label",label);
+      if (/^[a-z]+$/.test(symbol)) b.innerHTML=icon(symbol);
+      else b.textContent=symbol;
       b.setAttribute("aria-pressed",String(label===category));
       b.onclick=()=>{
         category=label;input.value="";
+        clearTimeout(timer);
+        input.placeholder="Эмодзи · "+category;
         for(const entry of groups.children)entry.setAttribute("aria-pressed",String(entry===b));
         list();
       };
@@ -206,13 +228,23 @@ const BeChatMedia = (() => {
         await refresh();render(active===chat);
       } catch(e){if(host===panel){status.textContent=e.message;button.disabled=false;}}finally{picking=false;}
     }
-    async function list(append=false) {
+    function loadMoreEmoji() {
+      if (host!==panel || type!=="emoji" || next==null || !grid.clientHeight) return;
+      if (grid.scrollHeight-grid.scrollTop-grid.clientHeight < 120) {
+        const offset=next;
+        next=null;
+        list(true,offset);
+      }
+    }
+    grid.addEventListener("scroll",loadMoreEmoji,{passive:true});
+    async function list(append=false, page=next) {
       if(host!==panel)return;
-      const gen=++generation, q=input.value.trim().toLocaleLowerCase(), offset=append?next:0;
+      const gen=++generation, q=input.value.trim().toLocaleLowerCase(), offset=append?page:0;
       const restoreFocus = [more,retry].includes(document.activeElement);
       const firstAdded = append ? grid.childElementCount : 0;
       if(restoreFocus)status.focus({preventScroll:true});
-      if(!append)grid.replaceChildren();
+      next=null;
+      if(!append){grid.replaceChildren();grid.scrollTop=0;}
       more.hidden=true;retry.hidden=true;status.textContent="Загружаем…";
       try {
         let result,credit;
@@ -243,14 +275,15 @@ const BeChatMedia = (() => {
           if(item.thumb){const img=new Image();img.loading="lazy";img.alt=item.name;img.referrerPolicy="no-referrer";img.src=item.thumb;b.replaceChildren(img);img.onerror=()=>{b.textContent=item.glyph||item.name;};}
           b.onclick=()=>choose(item,b);grid.append(b);
         }
-        next=result.next;more.hidden=next==null;
+        next=result.next;more.hidden=next==null || type==="emoji";
+        if (type==="emoji") requestAnimationFrame(loadMoreEmoji);
         status.textContent=grid.childElementCount?credit:"Ничего не найдено";
         if(restoreFocus && document.activeElement===status)
           (grid.children[firstAdded] || host.querySelector('[aria-pressed="true"]')).focus({preventScroll:true});
       }catch{
         if(gen!==generation || host!==panel)return;
         status.textContent="Не удалось загрузить библиотеку";
-        retry.onclick=()=>list(append);
+        retry.onclick=()=>list(append,offset);
         retry.hidden=false;
         if(restoreFocus && document.activeElement===status)retry.focus({preventScroll:true});
       }
