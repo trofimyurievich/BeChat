@@ -145,9 +145,9 @@ const BeChatMedia = (() => {
     box.append(mic);sync();
   }
   const emojiGroups=[
-    ["Недавние","clock"],["Смайлы","smile"],["Люди","user"],["Животные","🐾"],
-    ["Еда","🍴"],["Места","location"],["Занятия","⚽"],["Предметы","brief"],
-    ["Символы","star"],["Флаги","⚑"],["Компоненты","grid"],
+    ["Недавние","clock"],["Смайлы","smile"],["Люди","user"],["Животные","paw"],
+    ["Еда","utensils"],["Места","location"],["Занятия","ball"],["Предметы","brief"],
+    ["Символы","star"],["Флаги","flag"],["Компоненты","grid","Тоны и волосы"],
   ];
   function recents() {
     try {const value=JSON.parse(localStorage.getItem("bechat-recent-emoji")||"[]");return Array.isArray(value)?value:[];}
@@ -184,18 +184,15 @@ const BeChatMedia = (() => {
     let type="emoji", generation=0, next=null, timer=0, picking=false, pending=null;
     function rememberCaret(){caret=draftSelection()||caret;}
     if (!allowed()) for (const b of host.querySelectorAll('[data-type]:not([data-type="emoji"])')) b.hidden=true;
-    for (const [label, symbol] of emojiGroups) {
+    for (const [label, symbol, caption=label] of emojiGroups) {
       const b=document.createElement("button");
       b.type="button";
-      b.title=label;
-      b.setAttribute("aria-label",label);
-      if (/^[a-z]+$/.test(symbol)) b.innerHTML=icon(symbol);
-      else b.textContent=symbol;
+      b.innerHTML=icon(symbol)+"<span>"+esc(caption)+"</span>";
       b.setAttribute("aria-pressed",String(label===category));
       b.onclick=()=>{
         category=label;input.value="";
         clearTimeout(timer);
-        input.placeholder="Эмодзи · "+category;
+        input.placeholder="Эмодзи · "+caption;
         for(const entry of groups.children)entry.setAttribute("aria-pressed",String(entry===b));
         list();
       };

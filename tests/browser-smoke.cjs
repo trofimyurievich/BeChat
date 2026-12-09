@@ -391,6 +391,7 @@ const { chromium } = require("playwright"),
         const picker=fr.locator("#composer-media-picker");
         const group=picker.getByRole("group",{name:"Категории эмодзи"});
         assert.equal(await group.getByRole("button").count(),11);
+        assert.equal(await group.locator("button:has(> svg):has(> span)").count(),11);
         assert.ok(await group.evaluate(el=>el.scrollWidth===el.clientWidth));
         await group.getByRole("button",{name:"Люди",exact:true}).click();
         const glyphs=picker.locator(".animation-grid .emoji-glyph");
