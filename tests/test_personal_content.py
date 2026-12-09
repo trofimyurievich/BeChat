@@ -60,6 +60,21 @@ asyncio.run(Max.recover_media(runtime, "10", ["1", "3"]))
 """)
         self.assertEqual(events, [{"type":"message_deleted", "peer":"10", "remote":"3"}])
 
+    def test_telegram_reactions_restore_emoji_and_confirm_the_participant(self):
+        events = self.run_worker_code("""
+from types import SimpleNamespace as Record
+from clients import telegram_reactions
+emoji = Record(emoticon="🤝")
+custom = Record(document_id=456)
+info = Record(results=[Record(reaction=emoji,count=1), Record(reaction=custom,count=2)],
+              recent_reactions=[Record(reaction=emoji,peer_id=Record(user_id=24))])
+assert telegram_reactions(info,24,{456:"👍"}) == [
+    {"emoji":"🤝","count":1,"peerReacted":True}, {"emoji":"👍","count":2}]
+assert telegram_reactions(info,25)[0] == {"emoji":"🤝","count":1}
+assert telegram_reactions(None,24) == []
+""")
+        self.assertEqual(events, [])
+
     def test_deal_check_matches_replies_and_fails_closed(self):
         events = self.run_worker_code("""
 import asyncio, tempfile, worker

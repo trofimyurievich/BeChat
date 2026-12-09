@@ -602,28 +602,37 @@ function updateProviderReaction(event) {
   const row=one("SELECT id FROM chats WHERE channel=? AND peer=? AND owner=?",event.channel,event.peer,event.owner);
   if (!row || !Array.isArray(event.reactions)) return;
   const counts=event.reactions.slice(0,20).filter(({emoji,count})=>typeof emoji==="string" &&
-    emoji.length<=32 && /\p{Extended_Pictographic}/u.test(emoji) && Number.isSafeInteger(count) && count>0 && count<=100000);
+    emoji.length<=32 && /[\p{Extended_Pictographic}\p{Regional_Indicator}\u20e3]/u.test(emoji) &&
+    Number.isSafeInteger(count) && count>0 && count<=100000).map(({emoji,count,peerReacted})=>({
+      emoji,count,...(peerReacted===true || event.actor==="peer"?{peerReacted:true}:{}),
+    }));
   const actor=["self","peer"].includes(event.actor)?event.actor:"snapshot";
   const live=event.actor==="history"?0:Date.now();
+  if (!live && !counts.length && !storedReactions.get(row.id,event.remoteId)) return;
   if (recordReaction.run(row.id,event.remoteId,actor,live,JSON.stringify(counts)).changes) signal(row.id);
 }
 function displayProviderReactions(chat,remote) {
   if (!remote) return [];
   const sum=new Map();
   for(const {counts} of storedReactions.all(chat,remote)){
-    for(const {emoji,count} of JSON.parse(counts)) sum.set(emoji,(sum.get(emoji)||0)+count);
+    for(const {emoji,count,peerReacted} of JSON.parse(counts)){
+      const previous=sum.get(emoji);
+      sum.set(emoji,{emoji,count:(previous?.count||0)+count,
+        ...(peerReacted || previous?.peerReacted?{peerReacted:true}:{})});
+    }
   }
-  return [...sum].map(([emoji,count])=>({emoji,count}));
+  return [...sum.values()];
 }
 const reactionPoll=new Map();
-function refreshMaxReactions(row) {
-  if (row?.channel!=="MAX") return;
+function refreshProviderReactions(row) {
+  if (!row || !["MAX","Telegram"].includes(row.channel)) return;
   const {accountId,remotePeer}=JSON.parse(row.meta);
   if (!accountId || !remotePeer || (reactionPoll.get(row.id)||0)>Date.now()) return;
   if (reactionPoll.size>=1000) reactionPoll.delete(reactionPoll.keys().next().value);
   reactionPoll.set(row.id,Date.now()+60000);
   const ids=many(`SELECT remote FROM messages WHERE chat=? AND remote IS NOT NULL
-    ORDER BY json_extract(body,'$.at') DESC LIMIT 100`,row.id).map(item=>item.remote).filter(id=>/^-?\d{1,20}$/.test(id));
+    ORDER BY json_extract(body,'$.at') DESC LIMIT ?`,row.id,row.channel==="Telegram"?200:100).map(item=>item.remote)
+    .filter(id=>row.channel==="Telegram" ? /^[1-9]\d{0,9}$/.test(id) : /^-?\d{1,20}$/.test(id));
   if (ids.length) void accounts.refreshReactions(accountId,remotePeer,ids).catch(()=>{});
 }
 function providerDeleted(account,peer,remote) {
@@ -1705,7 +1714,7 @@ async function route(req, res) {
         const selected=rows.find(({m})=>m.id===activeId)?.r;
         updatePeerStates([selected]);
         recoverProviderHistory(selected);
-        refreshMaxReactions(selected);
+        refreshProviderReactions(selected);
       }
       if (deal && !feedOnly && !threadIds) {
         const relatedByContact=new Map();

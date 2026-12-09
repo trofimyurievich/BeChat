@@ -746,12 +746,15 @@ function fileIcon(file) {
   return '<span class="type-icon" aria-hidden="true"><span class="type-generic">'+esc(/^[a-z0-9]{1,5}$/.test(ext)?ext.toUpperCase():"ФАЙЛ")+'</span>'+
     (type?'<img data-badge hidden src="'+assetUrl('/assets/file-types/'+type+'.svg')+'" alt="" width="27" height="30">':"")+'</span>';
 }
-function reactionRow(message) {
+function reactionRow(message, chat) {
   const values = message.providerReactions || [];
   const local = message.reaction && !values.some(item => item.emoji === message.reaction);
   if (!values.length && !local) return "";
-  const chips = values.map(({ emoji, count }) =>
-    `<span class="reaction-chip provider-reaction" title="${esc(emoji)} · ${count}">${emojiText(emoji)}${count > 1 ? `<small>${count}</small>` : ""}</span>`).join("");
+  const chips = values.map(({ emoji, count, peerReacted }) => {
+    const portrait = chat.channel==="Telegram" && peerReacted && chat.avatarVersion
+      ? `<span class="reaction-portrait">${avatar(chat)}</span>` : "";
+    return `<span class="reaction-chip provider-reaction" title="${esc(emoji)} · ${count}"${portrait ? ` aria-label="${esc(emoji)} · ${esc(chat.name)}"` : ""}>${emojiText(emoji)}${portrait}${count > 1 ? `<small>${count}</small>` : ""}</span>`;
+  }).join("");
   const ownChip = local
     ? `<button type="button" class="reaction-chip message-reaction" title="Снять реакцию в BeChat" aria-label="Снять реакцию ${esc(message.reaction)}">${emojiText(message.reaction)}</button>` : "";
   return `<span class="message-reactions" role="group" aria-label="Реакции">${chips}${ownChip}</span>`;
@@ -933,7 +936,7 @@ function threadHtml(x) {
         const attachmentClass=hasPictures ? "filebubble picture-bubble"+photoLayout : m.file?"filebubble":"";
         const smsStatus = m.status === "queued" && x.smsOnline === false
           ? "Рабочий телефон или SIM недоступны" : BeChatSms.labels[m.status] || m.status;
-        return `${sep}<div class="msg ${esc(m.side)}${before?" continues":""}${after?" grouped":""}" data-mid="${esc(m.id)}">${m.side!=="note"?'<div class="message-portrait">'+(after?"":portrait)+'</div>':""}<div tabindex="0" role="group" aria-haspopup="dialog" aria-keyshortcuts="Enter Shift+F10" class="bubble ${attachmentClass} ${m.id===matchId ? "hit" : ""}">${m.side === "note" ? "<small>Внутренняя заметка</small><br>" : ""}${m.quote ? `<div class="replyquote">${m.quoteAuthor ? '<strong>'+esc(m.quoteAuthor)+'</strong>' : ""}${esc(m.quote)}</div>` : ""}${forwardLabel(m)}${messageContent(m)}<div class="message-footer">${reactionRow(m)}<span class="meta">${x.channel === "SMS" && m.side === "out" ? esc(smsStatus) + " · " : ""}${m.edited ? "изменено · " : ""}${time(m.at)} ${m.side === "out" ? (deliveryLabel[m.status] && x.channel !== "SMS" ? '<span class="delivery-state '+esc(m.status)+'">'+deliveryLabel[m.status]+'</span>' : "") + (deliveryIcon(m.status, true) || icon(["sending", "queued", "scheduled", "unknown", "demo"].includes(m.status) ? "clock" : ["failed", "cancelled", "expired"].includes(m.status) ? "close" : "clock")) : ""}${x.channel !== "SMS" && ["failed", "unknown", "sending"].includes(m.status) ? { failed: "Ошибка", unknown: "Статус уточняется", sending: "Отправляется" }[m.status] : ""}</span></div></div></div>`;
+        return `${sep}<div class="msg ${esc(m.side)}${before?" continues":""}${after?" grouped":""}" data-mid="${esc(m.id)}">${m.side!=="note"?'<div class="message-portrait">'+(after?"":portrait)+'</div>':""}<div tabindex="0" role="group" aria-haspopup="dialog" aria-keyshortcuts="Enter Shift+F10" class="bubble ${attachmentClass} ${m.id===matchId ? "hit" : ""}">${m.side === "note" ? "<small>Внутренняя заметка</small><br>" : ""}${m.quote ? `<div class="replyquote">${m.quoteAuthor ? '<strong>'+esc(m.quoteAuthor)+'</strong>' : ""}${esc(m.quote)}</div>` : ""}${forwardLabel(m)}${messageContent(m)}<div class="message-footer">${reactionRow(m,x)}<span class="meta">${x.channel === "SMS" && m.side === "out" ? esc(smsStatus) + " · " : ""}${m.edited ? "изменено · " : ""}${time(m.at)} ${m.side === "out" ? (deliveryLabel[m.status] && x.channel !== "SMS" ? '<span class="delivery-state '+esc(m.status)+'">'+deliveryLabel[m.status]+'</span>' : "") + (deliveryIcon(m.status, true) || icon(["sending", "queued", "scheduled", "unknown", "demo"].includes(m.status) ? "clock" : ["failed", "cancelled", "expired"].includes(m.status) ? "close" : "clock")) : ""}${x.channel !== "SMS" && ["failed", "unknown", "sending"].includes(m.status) ? { failed: "Ошибка", unknown: "Статус уточняется", sending: "Отправляется" }[m.status] : ""}</span></div></div></div>`;
       })
       .join("") || '<p class="quickempty">Здесь появятся сообщения диалога</p>'
   ) + (x.hasLater ? '<button class="actionlink history-latest" data-act="latest">К последним сообщениям</button>' : "");

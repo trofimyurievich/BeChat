@@ -519,6 +519,48 @@ button:is([aria-label^="Закрыть"],[data-act="close"],[data-act="clearatta
 .reaction-chip small { font-size:11px; }
 .reaction-chip.message-reaction { cursor:pointer; }
 .reaction-chip.message-reaction:hover { background:var(--button); }
+#dialog[data-channel="Telegram"] .reaction-chip {
+  border-color:transparent;
+  background:color-mix(in srgb,var(--accent) 15%,transparent);
+  min-inline-size:26px;
+}
+.reaction-portrait { display:inline-flex; margin-inline-end:-3px; }
+.reaction-portrait .avatar {
+  inline-size:16px;
+  block-size:16px;
+  min-inline-size:0;
+  border-radius:50%;
+  border:1px solid var(--line);
+  overflow:hidden;
+}
+#dialog[data-channel="MAX"] .reaction-chip {
+  border-color:transparent;
+  background:color-mix(in srgb,#337ef6 35%,var(--nav));
+  color:var(--ink);
+  padding-inline:8px;
+}
+#dialog[data-channel="WhatsApp"] .message-footer:has(.message-reactions) {
+  display:block;
+  margin-block-start:1px;
+  margin-block-end:6px;
+}
+#dialog[data-channel="WhatsApp"] .message-reactions {
+  position:absolute;
+  z-index:1;
+  inset-inline-start:5px;
+  inset-block-end:-12px;
+}
+#dialog[data-channel="WhatsApp"] .out .message-reactions {
+  inset-inline-start:auto;
+  inset-inline-end:5px;
+}
+#dialog[data-channel="WhatsApp"] .bubble:has(.message-reactions) { margin-block-end:10px; }
+#dialog[data-channel="WhatsApp"] .reaction-chip {
+  background:var(--nav);
+  color:var(--accent);
+  border-color:var(--line);
+  box-shadow:0 2px 6px rgb(0 0 0 / 15%);
+}
 @media (prefers-reduced-motion:no-preference) {
   body:not(.no-motion) dialog[data-context-open][open] {
     animation: bechat-pop-in 170ms cubic-bezier(.2,.8,.2,1) both;

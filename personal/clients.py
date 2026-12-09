@@ -48,9 +48,23 @@ def max_reactions(info):
     return [{"emoji":r.reaction,"count":r.count} for r in info.counters or []] or (
         [{"emoji":info.your_reaction,"count":1}] if info.your_reaction else [])
 
-def telegram_reactions(info):
-    return [{"emoji":r.reaction.emoticon,"count":r.count}
-            for r in info.results if getattr(r.reaction,"emoticon",None)]
+def telegram_reactions(info, peer, custom=None):
+    if not info:
+        return []
+    custom = custom or {}
+    entries = []
+    for result in info.results:
+        reaction = result.reaction
+        emoji = getattr(reaction,"emoticon",None) or custom.get(getattr(reaction,"document_id",None))
+        if not emoji:
+            continue
+        reacted = any(item.reaction == reaction and getattr(item.peer_id,"user_id",None) == int(peer)
+                      for item in (info.recent_reactions or []))
+        entry = {"emoji":emoji,"count":result.count}
+        if reacted:
+            entry["peerReacted"] = True
+        entries.append(entry)
+    return entries
 
 class Telegram(Runtime):
     async def contact_photo(self, peer):
@@ -146,6 +160,28 @@ class Telegram(Runtime):
         finally:
             self.importing.remove(peer.id)
 
+    async def refresh_reactions(self, peer, ids, actor="history"):
+        from telethon.tl.functions.messages import GetCustomEmojiDocumentsRequest
+        target = int(peer)
+        messages = await self.client.get_messages(target,ids=[int(value) for value in ids])
+        nearby = [item for item in messages if item and getattr(item.peer_id,"user_id",None) == target]
+        custom_ids = {
+            result.reaction.document_id for item in nearby if getattr(item,"reactions",None)
+            for result in item.reactions.results if getattr(result.reaction,"document_id",None)
+        }
+        custom = {}
+        if custom_ids:
+            try:
+                documents = await self.client(GetCustomEmojiDocumentsRequest(list(custom_ids)[:100]))
+                for doc in documents:
+                    alt = next((attr.alt for attr in doc.attributes if getattr(attr,"alt",None)),None)
+                    if alt:
+                        custom[doc.id] = alt
+            except Exception:
+                pass
+        for item in nearby:
+            publish_reactions(target,item.id,telegram_reactions(getattr(item,"reactions",None),target,custom),actor=actor)
+
     async def recover_media(self, peer, ids):
         messages=await self.client.get_messages(int(peer),ids=[int(value) for value in ids])
         for item in messages:
@@ -186,8 +222,6 @@ class Telegram(Runtime):
             if not isinstance(peer, User) or peer.bot or peer.is_self or peer.id == 777000:
                 return
             reactions=getattr(m,"reactions",None)
-            if reactions is not None:
-                publish_reactions(peer.id,m.id,telegram_reactions(reactions),actor="history" if historical else "snapshot")
             file = None
             if m.file and 0 < (m.file.size or 0) <= 8 * 1024 * 1024:
                 try:
@@ -205,13 +239,19 @@ class Telegram(Runtime):
             message(peer.id,m.id," ".join(x for x in [peer.first_name,peer.last_name] if x),m.raw_text,m.out,
                     m.date,historical,file,reply={"remote":str(reply_to)} if reply_to else None,
                     formats=telegram_formats(m),content=cards)
+            if reactions is not None:
+                publish_reactions(peer.id,m.id,telegram_reactions(reactions,peer.id),actor="history" if historical else "snapshot")
         self.process_message=process
         self.importing=set()
         @c.on(events.Raw(UpdateMessageReactions))
         async def reaction_changed(update):
             peer=getattr(update.peer,"user_id",None)
             if peer:
-                publish_reactions(peer,update.msg_id,telegram_reactions(update.reactions))
+                values = telegram_reactions(update.reactions,peer)
+                if len(values) != len(update.reactions.results):
+                    await self.refresh_reactions(str(peer),[str(update.msg_id)],actor="snapshot")
+                else:
+                    publish_reactions(peer,update.msg_id,values)
 
         @c.on(events.Raw(UpdateUserTyping))
         async def typing_changed(update):
