@@ -375,23 +375,36 @@ async function api(path, method = "GET", data, chat) {
     throw Error("Требуется вход через amoCRM");
   }
   const requestToken=token;
-  const res = await fetch(scopedPath("/api/" + path,chat), {
+  const request = (value) => fetch(scopedPath("/api/" + path,chat), {
     method,
     ...(method==="POST" && path.endsWith("/messages") ? {signal:AbortSignal.timeout(120000)} :
       path==="feedback" || path==="my-polls" || path.startsWith("broadcasts") || path.startsWith("state?") || path==="deal-channels" || path==="deal-open"
         ? {signal:AbortSignal.timeout(30000)} : {}),
     headers: {
       "Content-Type": "application/json",
-      Authorization: "Bearer " + token,
+      Authorization: "Bearer " + value,
     },
     body: data === undefined ? undefined : JSON.stringify(data),
   });
+  let attemptToken=requestToken;
+  let res=await request(attemptToken);
+  if (res.status===401 && embeddedCRM) {
+    const restored=token===requestToken ? await restoreBrowserSession(requestToken) : token;
+    if (restored && token) {
+      if (token===requestToken) {
+        token=restored;
+        try {sessionStorage.setItem("bechat-widget-session",restored);} catch {}
+      }
+      attemptToken=token;
+      res=await request(attemptToken);
+    }
+  }
   if (!res.ok) {
     const val = await res.json().catch(() => null);
-    if (res.status === 401 && token===requestToken) {
+    if (res.status === 401 && token===attemptToken) {
       clearIdentity();
       showAmoLogin("Сессия завершена. Подтверждаем вход.");
-      if(embeddedCRM) {widgetRetries=0;beginSignIn().catch(e=>loginProblem(e.message));}
+      if(embeddedCRM) {widgetRetries=0;connectEmbedded().catch(e=>loginProblem(e.message));}
       nativeApp()?.postMessage({ type: "expired" });
     }
     throw Object.assign(Error(val?.error || "Сервис временно недоступен"), { http: res.status });

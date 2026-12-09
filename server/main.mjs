@@ -138,7 +138,13 @@ const trim = (s, n = 400) =>
   String(s ?? "")
     .trim()
     .slice(0, n);
-const auth = createAuth(db, authSettings, { readBody, json });
+const auth = createAuth(db, authSettings, {
+  readBody, json,
+  browserStaffStatus: async uid => {
+    const roster=await readStaff();
+    return roster ? roster.some(person=>person.uid===uid && person.eligible) : null;
+  },
+});
 const feedbackConfigured=/^\d+:[A-Za-z0-9_-]+$/.test(env.BECHAT_FEEDBACK_BOT_TOKEN||"") &&
   /^-?\d+$/.test(env.BECHAT_FEEDBACK_CHAT_ID||"");
 let feedbackSending=false;
@@ -1531,7 +1537,7 @@ async function route(req, res) {
       bad(403,"Привязка возможна только через контакт сделки в amoCRM.");
     }
     if (path === "/api/logout" && method === "POST") {
-      auth.logout(req);
+      auth.logout(req,res);
       return json(res, { ok: true });
     }
     if (path === "/api/accounts") {

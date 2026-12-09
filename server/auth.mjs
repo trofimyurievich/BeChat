@@ -163,7 +163,7 @@ async function crmJson(url, opt = {}) {
     );
   return r.json();
 }
-export function createAuth(db, cfg, { readBody, json }) {
+export function createAuth(db, cfg, { readBody, json, browserStaffStatus = async () => null }) {
   db.exec(`CREATE TABLE IF NOT EXISTS amo_staff(uid TEXT PRIMARY KEY,login TEXT NOT NULL UNIQUE,name TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS auth_used(jti TEXT PRIMARY KEY,until INTEGER NOT NULL);
  CREATE TABLE IF NOT EXISTS auth_popup_results(
@@ -173,10 +173,29 @@ export function createAuth(db, cfg, { readBody, json }) {
  CREATE TABLE IF NOT EXISTS auth_pending(state TEXT PRIMARY KEY, lane TEXT NOT NULL, proof TEXT NOT NULL, browser TEXT NOT NULL, nonce TEXT NOT NULL, until INTEGER NOT NULL);
  CREATE TABLE IF NOT EXISTS auth_tickets(hash TEXT PRIMARY KEY, uid TEXT NOT NULL, lane TEXT NOT NULL, proof TEXT NOT NULL, until INTEGER NOT NULL);
  CREATE TABLE IF NOT EXISTS auth_sessions(hash TEXT PRIMARY KEY, uid TEXT NOT NULL, until INTEGER NOT NULL);
+ CREATE TABLE IF NOT EXISTS auth_browsers(hash TEXT PRIMARY KEY, uid TEXT NOT NULL, until INTEGER NOT NULL);
  CREATE INDEX IF NOT EXISTS auth_sessions_exp ON auth_sessions(until);`);
   if(!db.prepare("PRAGMA table_info(auth_tickets)").all().some(x=>x.name==="session_until"))
     db.exec("ALTER TABLE auth_tickets ADD COLUMN session_until INTEGER");
+  if(!db.prepare("PRAGMA table_info(auth_sessions)").all().some(x=>x.name==="browser"))
+    db.exec("ALTER TABLE auth_sessions ADD COLUMN browser TEXT");
+  db.exec("CREATE INDEX IF NOT EXISTS auth_sessions_browser ON auth_sessions(browser)");
   const q = (sql) => db.prepare(sql);
+  const browserLifetime=180*86400;
+  const browserCookieName="__Host-bechat-remember";
+  function embedCookie(name,value,maxAge) {
+    return name+"="+value+"; Path=/; Secure; HttpOnly; SameSite=None; Partitioned; Max-Age="+maxAge;
+  }
+  function rememberBrowser(req,res,uid) {
+    const saved=browserCookie(req,browserCookieName);
+    const valid=challengeFormat.test(saved) && q("SELECT 1 FROM auth_browsers WHERE hash=? AND uid=? AND until>?").get(digest(saved),uid,seconds());
+    const key=valid?saved:secret();
+    const browser=digest(key);
+    q("INSERT INTO auth_browsers VALUES(?,?,?) ON CONFLICT(hash) DO UPDATE SET until=excluded.until")
+      .run(browser,uid,seconds()+browserLifetime);
+    res.appendHeader("Set-Cookie",embedCookie(browserCookieName,key,browserLifetime));
+    return browser;
+  }
   const loginFor = (id) =>
     Object.hasOwn(cfg.aliases, String(id))
       ? cfg.aliases[String(id)]
@@ -252,9 +271,18 @@ export function createAuth(db, cfg, { readBody, json }) {
         ?.slice(name.length + 1) || ""
     );
   }
-  function closeSession(req) {
+  function closeSession(req,res) {
     const bearer = (req.headers.authorization || "").slice(7);
-    if (bearer) q("DELETE FROM auth_sessions WHERE hash=?").run(digest(bearer));
+    if (bearer) {
+      const session=q("SELECT browser FROM auth_sessions WHERE hash=?").get(digest(bearer));
+      if (session?.browser) {
+        q("DELETE FROM auth_browsers WHERE hash=?").run(session.browser);
+        q("DELETE FROM auth_sessions WHERE browser=?").run(session.browser);
+      } else {
+        q("DELETE FROM auth_sessions WHERE hash=?").run(digest(bearer));
+      }
+    }
+    res.setHeader("Set-Cookie",[embedCookie(browserCookieName,"",0),embedCookie("__Host-bechat-embed","",0)]);
   }
   function sweep() {
     for (const table of [
@@ -263,15 +291,48 @@ export function createAuth(db, cfg, { readBody, json }) {
       "auth_pending",
       "auth_tickets",
       "auth_popup_results",
-      "auth_sessions",
+      "auth_browsers",
     ])
       q("DELETE FROM " + table + " WHERE until<=?").run(seconds());
+    q("DELETE FROM auth_sessions WHERE until<=? OR (browser IS NULL AND until<=?)")
+      .run(seconds()-browserLifetime,seconds());
   }
   const timer = scheduleDatabaseTask("sessions", 60000, sweep);
   async function route(req, res, url) {
     const path = url.pathname,
       method = req.method,
       params = url.searchParams;
+    if (path === "/auth/browser-session" && method==="POST") {
+      if (req.headers.origin!==cfg.origin) deny(403,"Недопустимый источник входа");
+      const {uid}=await read(req);
+      if (!numberId(uid)) deny(400,"Не определён сотрудник amoCRM");
+      const key=browserCookie(req,browserCookieName);
+      const remembered=challengeFormat.test(key) &&
+        q("SELECT uid FROM auth_browsers WHERE hash=? AND until>?").get(digest(key),seconds());
+      const legacy=browserCookie(req,"__Host-bechat-embed");
+      const bearer=/^Bearer ([\w-]{43})$/.exec(req.headers.authorization||"")?.[1];
+      const saved=bearer || legacy;
+      const session=challengeFormat.test(saved) &&
+        q("SELECT uid,until,browser FROM auth_sessions WHERE hash=?").get(digest(saved));
+      if (remembered ? remembered.uid!==String(uid)
+        : !session || session.browser || session.until<=seconds() || session.uid!==String(uid))
+        deny(401,"Требуется вход через amoCRM");
+      const status=await browserStaffStatus(String(uid));
+      if (status===null) deny(503,"Не удалось проверить доступ сотрудника. Повторяем подключение.");
+      if (!status) deny(403,"У сотрудника нет доступа к BeChat.");
+      if (remembered && !q("SELECT 1 FROM auth_browsers WHERE hash=? AND until>?").get(digest(key),seconds()))
+        deny(401,"Сессия BeChat завершена");
+      if (!remembered && !q("SELECT 1 FROM auth_sessions WHERE hash=? AND until>? AND browser IS NULL").get(digest(saved),seconds()))
+        deny(401,"Сессия BeChat завершена");
+      const browser=rememberBrowser(req,res,String(uid));
+      const reuse=session?.uid===String(uid) && (session.browser===browser || !remembered);
+      const token=reuse?saved:secret();
+      const until=seconds()+8*3600;
+      q("INSERT INTO auth_sessions(hash,uid,until,browser) VALUES(?,?,?,?) ON CONFLICT(hash) DO UPDATE SET until=excluded.until,browser=excluded.browser")
+        .run(digest(token),String(uid),until,browser);
+      res.appendHeader("Set-Cookie",embedCookie("__Host-bechat-embed",token,8*3600));
+      return json(res,{token,expiresAt:new Date(until*1000).toISOString()});
+    }
     if (path === "/auth/widget-resume" && method==="POST") {
       if (req.headers.origin !== cfg.origin) deny(403,"Недопустимый источник входа");
       const {assertion,challenge}=await read(req);
@@ -499,17 +560,14 @@ export function createAuth(db, cfg, { readBody, json }) {
           until=Math.min(until,row.session_until);
           if(until<=seconds()) deny(401,"Сессия amoCRM истекла");
         }
-        q("INSERT INTO auth_sessions VALUES(?,?,?)").run(
-          digest(token),
-          row.uid,
-          until,
-        );
+        const browser=(client==="widget" || client==="embed") ? rememberBrowser(req,res,row.uid) : null;
+        q("INSERT INTO auth_sessions(hash,uid,until,browser) VALUES(?,?,?,?)").run(digest(token),row.uid,until,browser);
         db.exec("COMMIT");
       } catch (e) {
         db.exec("ROLLBACK");
         throw e;
       }
-      if (client==="widget" || client==="embed") res.setHeader("Set-Cookie","__Host-bechat-embed="+token+"; Path=/; Secure; HttpOnly; SameSite=None; Partitioned; Max-Age="+Math.max(0,until-seconds()));
+      if (client==="widget" || client==="embed") res.appendHeader("Set-Cookie",embedCookie("__Host-bechat-embed",token,Math.max(0,until-seconds())));
       json(res, { token, expiresAt: new Date(until * 1000).toISOString() });
       return;
     }

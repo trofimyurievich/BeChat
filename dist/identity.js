@@ -345,18 +345,48 @@ window.beChatNativeSession = async function (value) {
 window.beChatNativeStatus = (message) => {
   if (nativeApp()) authStatus(message);
 };
+let browserSessionRequest;
+function restoreBrowserSession(previous) {
+  const uid=ctx.get("crmUser") || profile.crmUserId;
+  if (!embeddedCRM || !uid) return Promise.resolve("");
+  if (browserSessionRequest) return browserSessionRequest;
+  browserSessionRequest=(async()=>{
+    const result=await fetch("/auth/browser-session",{
+      method:"POST",credentials:"include",signal:AbortSignal.timeout(10000),
+      headers:{"Content-Type":"application/json",...(previous?{Authorization:"Bearer "+previous}:{})},
+      body:JSON.stringify({uid})
+    });
+    if ([401,403].includes(result.status)) return "";
+    if (!result.ok) throw Error("Не удалось восстановить сессию BeChat. Повторите подключение.");
+    const {token:value}=await result.json();
+    if (!/^[\w-]{43}$/.test(value||"")) throw Error("Не удалось подтвердить сессию BeChat.");
+    return value;
+  })().finally(()=>{browserSessionRequest=undefined;});
+  return browserSessionRequest;
+}
+async function connectEmbedded() {
+  let cached;
+  try {cached=sessionStorage.getItem("bechat-widget-session");} catch {}
+  try {
+    const resumed=await restoreBrowserSession(cached);
+    if (resumed) {
+      await acceptSession(resumed);
+      return;
+    }
+  } catch(error) {
+    // Successful amoCRM SSO can still open the widget while the staff API is unavailable.
+    if (cached) {
+      try {await acceptSession(cached);return;} catch {}
+    }
+  }
+  await beginSignIn().catch(error=>loginProblem(error.message));
+}
 async function bootIdentity() {
   render();
   if (embeddedCRM) {
     token = "";
     pendingIdentity();
-    const expected=ctx.get("crmUser");
-    let cached;
-    try {cached=sessionStorage.getItem("bechat-widget-session");} catch {}
-    if (expected && cached) {
-      try {await acceptSession(cached);return;} catch {}
-    }
-    await beginSignIn().catch(error=>loginProblem(error.message));
+    await connectEmbedded();
     return;
   }
   const result = new URLSearchParams(location.hash.slice(1));

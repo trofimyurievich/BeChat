@@ -10,7 +10,7 @@ const login = uid => "amo:" + tenant + ":" + uid;
 function session(uid) {
   const token = randomBytes(32).toString("base64url");
   db.prepare("INSERT INTO amo_staff VALUES(?,?,?)").run(uid, login(uid), "QA " + uid);
-  db.prepare("INSERT INTO auth_sessions VALUES(?,?,?)").run(
+  db.prepare("INSERT INTO auth_sessions(hash,uid,until) VALUES(?,?,?)").run(
     createHash("sha256").update(token).digest("base64url"), uid, Math.floor(Date.now()/1000) + 600,
   );
   return "Bearer " + token;

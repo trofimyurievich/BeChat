@@ -452,6 +452,26 @@ test("real HTTP server authenticates CRM employees in widget, web and iOS and is
     assert.match(redeemed.headers.get("set-cookie"),/Partitioned/);
     const {token}=await redeemed.json();
     assert.equal((await ok("/api/state","GET",undefined,auth(token))).profile.crmUserId,"33");
+    const remember=redeemed.headers.getSetCookie().find(value=>value.startsWith("__Host-bechat-remember="));
+    assert.match(remember,/HttpOnly; SameSite=None; Partitioned/);
+    const cookie=remember.split(";")[0];
+    const restore=(uid,extra={})=>req("/auth/browser-session","POST",{uid},{Origin:origin,Cookie:cookie,...extra});
+    assert.equal((await restore("31")).status,401);
+    assert.equal((await restore("33",{Origin:crm})).status,403);
+    const fixture=new DatabaseSync(join(dir,"test.db"));
+    fixture.prepare("UPDATE auth_sessions SET until=unixepoch()-1 WHERE hash=?")
+      .run(createHash("sha256").update(token).digest("base64url"));
+    fixture.close();
+    assert.equal((await req("/api/state","GET",undefined,auth(token))).status,401);
+    assert.equal((await (await restore("33",{...auth(token)})).json()).token,token);
+    const fresh=(await (await restore("33")).json()).token;
+    assert.notEqual(fresh,token);
+    assert.equal((await ok("/api/state","GET",undefined,auth(fresh))).profile.crmUserId,"33");
+    const logout=await req("/api/logout","POST",{},auth(fresh));
+    assert.equal(logout.status,200);
+    assert.match(logout.headers.get("set-cookie"),/Max-Age=0/);
+    assert.equal((await restore("33")).status,401);
+    assert.equal((await req("/api/state","GET",undefined,auth(token))).status,401);
   }
   for (const lane of ["web", "ios"]) {
     const verifier = rand(),
