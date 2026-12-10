@@ -54,7 +54,12 @@ async function checkTaskNavigation(page) {
           ${native?'<li class="nav__menu__item" data-entity="widget_bechat"><a href="/widget_page/bechat/"><span class="nav__menu__item__title">BeChat</span></a></li>':""}</ul>
           <a id="task-deal" href="/leads/detail/42">Сделка по задаче</a><p id="task-route-result"></p>
           <div id=actions></div><div class="card-cf-actions-tip"><button class="js-cf-actions-item" data-type="phone" data-widget="bechat" data-value="+12025550101">Написать через BeChat</button></div>
-          <div class="js-card-feed"><div class="notes-wrapper__scroller-inner"></div></div>
+          <div class="js-card-feed"><div class="notes-wrapper__scroller" style="height:240px;overflow-y:auto;overflow-anchor:none">
+            <div class="notes-wrapper__scroller-inner" style="overflow:auto"><div class="notes-wrapper__notes js-notes">
+              <div class="feed-note-wrapper" id="older-note" style="height:200px"><span class="js-feed-note__date">03.12.2026 10:00</span></div>
+              <div class="feed-note-wrapper" id="latest-note" style="height:220px"><span class="js-feed-note__date">03.12.2026 12:00</span></div>
+            </div></div></div>
+          </div>
           <div id="list_page_holder"></div><div id="work-area-test"></div>`});
       });
       await p.goto("https://crm.test/leads/detail/42");
@@ -62,6 +67,9 @@ async function checkTaskNavigation(page) {
       await p.evaluate(()=>{window.AMOCRM={constant:key=>key==="user"?{id:1}:{}};
         window.define=(_,factory)=>{const Widget=factory(window.jQuery);window.widget=new Widget();};});
       await p.addScriptTag({path:path.resolve(folder,"script.js")});
+      const scroller=p.locator(".notes-wrapper__scroller");
+      const bottomGap=()=>scroller.evaluate(el=>el.scrollHeight-el.clientHeight-el.scrollTop);
+      await scroller.evaluate(el=>{el.scrollTop=el.scrollHeight;});
       await p.evaluate(()=>{
         window.service="https://chat.test";
         widget.get_settings=()=>({service_url:window.service,widget_code:"test"});
@@ -69,6 +77,26 @@ async function checkTaskNavigation(page) {
         widget.add_action=(_,fn)=>document.querySelector("[data-widget]").onclick=()=>fn({value:"+12025550101"});
         widget.callbacks.render();widget.callbacks.init();widget.callbacks.bind_actions();
       });
+      assert.equal(await bottomGap(),0,"Mounting the BeChat iframe preserves the bottom of the deal");
+      const inline=await (await p.locator(".js-card-feed iframe").elementHandle()).contentFrame();
+      const history=async items=>{
+        await inline.evaluate(items=>parent.postMessage({type:"bechat:feed:history",lead:"42",items},"https://crm.test"),items);
+        await p.locator(".bechat-history p").filter({hasText:items.at(-1).text}).waitFor();
+      };
+      const message=(id,text,hour)=>({id,text,at:`2026-12-03T${hour}:00:00+03:00`,side:"in",chat:"fixture",channel:"Telegram",name:"Тестовый контакт"});
+      const first=message("one","Первое сообщение",11);
+      await history([first]);
+      assert.equal(await bottomGap(),0,"Loading BeChat history preserves the bottom of the deal");
+      await inline.evaluate(()=>parent.postMessage({type:"bechat:feed:size",height:126},"https://crm.test"));
+      await p.waitForFunction(()=>document.querySelector(".js-card-feed iframe").style.height==="126px");
+      assert.equal(await bottomGap(),0,"Resizing the iframe preserves the bottom of the deal");
+      const note=p.locator("#older-note");
+      await scroller.evaluate(el=>{el.scrollTop=50;});
+      const noteTop=()=>note.evaluate(el=>el.getBoundingClientRect().top);
+      const previousTop=await noteTop();
+      const earlier=message("earlier","Более раннее сообщение","09");
+      await history([earlier]);
+      assert.ok(Math.abs((await noteTop())-previousTop)<1,"A reader stays on the same native event");
       const panel=p.locator("#bechat-panel"), frame=panel.locator("iframe");
       const params=async()=>new URL(await frame.getAttribute("src")).searchParams;
       await p.locator(".bechat-open").press("Enter");
