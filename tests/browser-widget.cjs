@@ -53,7 +53,7 @@ async function checkTaskNavigation(page) {
           <ul id=left_menu><li class="nav__menu__item" data-entity="leads"><a href="/leads/">Deals</a></li>
           ${native?'<li class="nav__menu__item" data-entity="widget_bechat"><a href="/widget_page/bechat/"><span class="nav__menu__item__title">BeChat</span></a></li>':""}</ul>
           <a id="task-deal" href="/leads/detail/42">Сделка по задаче</a><p id="task-route-result"></p>
-          <div id=actions></div><div class="card-cf-actions-tip"><button class="js-cf-actions-item" data-type="phone" data-widget="bechat" data-value="+12025550101">Написать через BeChat</button></div>
+          <div id=actions></div><div class="card-cf-actions-tip"><button style="padding:4px 19px;border:0;display:flex" class="js-cf-actions-item" data-type="phone" data-widget="bechat" data-value="+12025550101"><span class="tips-icon-container"></span>Написать через BeChat</button></div>
           <div class="js-card-feed"><div class="notes-wrapper__scroller" style="height:240px;overflow-y:auto;overflow-anchor:none">
             <div class="notes-wrapper__scroller-inner" style="overflow:auto"><div class="notes-wrapper__notes js-notes">
               <div class="feed-note-wrapper" id="older-note" style="height:200px"><span class="js-feed-note__date">03.12.2026 10:00</span></div>
@@ -112,6 +112,23 @@ async function checkTaskNavigation(page) {
       assert.equal((await params()).get("phone"),"+12025550101");
       await p.keyboard.press("Escape");
       const choices=p.locator(".bechat-phone-choice");
+      const menu=p.locator(".card-cf-actions-tip");
+      await menu.evaluate(el=>{
+        el.style.cssText="height:100px;overflow:auto;width:260px";
+        const tail=document.createElement("div");
+        tail.style.height="250px";
+        el.append(tail);
+      });
+      const logo=choices.first().locator(".bechat-channel");
+      await logo.hover();
+      await p.mouse.wheel(0,80);
+      await p.waitForFunction(()=>document.querySelector(".card-cf-actions-tip").scrollTop>0);
+      await menu.evaluate(el=>{el.scrollTop=0;});
+      const markBox=await menu.locator(".bechat-phone-mark").boundingBox();
+      const logoBox=await logo.boundingBox();
+      assert.ok(Math.abs(markBox.x-logoBox.x)<1,"Channel icons align with the BeChat action");
+      assert.equal((await choices.first().locator("span").last().boundingBox()).x,markBox.x+24);
+      await menu.evaluate(el=>{el.style.height="auto";el.lastElementChild.remove();});
       for(const i of [0,1,0]){
         await choices.nth(i).click();
         assert.equal((await params()).get("account"),["one","two"][i]);

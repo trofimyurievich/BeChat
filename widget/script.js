@@ -56,8 +56,8 @@ define(["jquery"], function ($) {
 .bechat-sidebar .nav__menu__item__icon {display:grid;place-items:center}
 .bechat-sidebar svg {display:block;width:24px;height:24px}
 .bechat-sidebar:focus-visible {outline:1px solid currentColor;outline-offset:-2px}
-.bechat-phone-choices {max-height: min(45vh, 280px);overflow:auto;overscroll-behavior:contain}
-.bechat-phone-choice.tips-item {width:100%;min-height:36px;display:flex;align-items:center;gap:2px;padding:4px 8px;text-align:left;border:0;background:transparent;color:inherit;cursor:pointer;font:inherit}
+.bechat-phone-choices .bechat-channel {width:18px;height:18px}
+.bechat-phone-choices .bechat-phone-choice.tips-item {box-sizing:border-box;width:100%;min-height:36px;display:flex;align-items:center;gap:6px;padding:4px 8px 4px var(--bechat-action-inset,16px);text-align:left;border:0;background:transparent;color:inherit;cursor:pointer;font:inherit}
 .bechat-phone-choice span:last-child {display:grid;min-width:0;gap:1px}
 .bechat-phone-choice small {font-size:11px;opacity:.82;overflow:hidden;text-overflow:ellipsis}
 .bechat-phone-message {display:block;max-width:230px;padding:5px 8px;font-size:12px;white-space:normal}
@@ -127,7 +127,14 @@ define(["jquery"], function ($) {
           menuGroups.set(menu,group);
         }
         const reopened=!group.isConnected || group.previousElementSibling!==action;
-        if (reopened) action.after(group);
+        if (reopened) {
+          action.after(group);
+          const mark = action.querySelector(".bechat-phone-mark");
+          if (mark && mark.offsetWidth) {
+            const inset = mark.getBoundingClientRect().left - group.getBoundingClientRect().left;
+            group.style.setProperty("--bechat-action-inset", Math.max(0,inset)+"px");
+          }
+        }
         let request = menuRequests.get(key);
         if (!request || ((reopened || group.bechatRequest !== request) && request.until < Date.now())) {
           request = startMenuRequest(key,phone);
