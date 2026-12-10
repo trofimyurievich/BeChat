@@ -1383,6 +1383,7 @@ async function entry(browser) {
   const browser = channel === "webkit" ? await webkit.launch() : await chromium.launch({ channel, args });
   try {
     console.log("browser", channel, browser.version());
+    if (process.env.BECHAT_UX_ENTRY_ONLY === "1") return await entry(browser);
     if (process.env.BECHAT_UX_PHOTO_ONLY === "1") return await photoCaptionMatrix(browser);
     if (process.env.BECHAT_UX_PROFILE_COMPOSER_ONLY === "1") return await profileAndComposer(browser);
     await entry(browser);

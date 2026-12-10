@@ -392,8 +392,10 @@ define(["jquery"], function ($) {
             .map(m=>({...m,presence:message.presence?.[m.chat],when:civil(Date.parse(m.at))})).sort((a,b)=>a.when-b.when);
           scheduleHistory();
         }
-        if (message?.type === "bechat:feed:size" && Number.isFinite(message.height))
-          feed.style.height = Math.min(540, Math.max(64, Math.ceil(message.height))) + "px";
+        if (message?.type === "bechat:feed:size" && Number.isFinite(message.height)) {
+          const height = Math.min(540, Math.max(64, Math.ceil(message.height))) + "px";
+          if (feed.style.height !== height) keepFeedPosition(feed.parentElement, () => { feed.style.height = height; });
+        }
         if (message?.type === "bechat:feed:open") show();
         if (message?.type === "bechat:contacts:ready") requestPhotos(true);
         if (message?.type === "bechat:contacts:photos" && Array.isArray(message.items)) {
@@ -583,7 +585,40 @@ define(["jquery"], function ($) {
       }finally{readingTimes=false;if(timeQueue.size && current!==feed)fetchTimes();}
     }
     function scheduleHistory() {
-      if (!layoutFrame)layoutFrame=requestAnimationFrame(()=>{layoutFrame=0;placeHistory();});
+      if (!layoutFrame)layoutFrame=requestAnimationFrame(()=>{
+        layoutFrame=0;
+        keepFeedPosition(feed?.parentElement, placeHistory);
+      });
+    }
+    function keepFeedPosition(inner, update) {
+      if (!inner?.isConnected) return update();
+      const card = inner.closest(".js-card-feed");
+      let scroller = inner;
+      while (scroller && card?.contains(scroller) &&
+             !/^(auto|scroll|overlay)$/.test(getComputedStyle(scroller).overflowY)) {
+        scroller = scroller.parentElement;
+      }
+      if (!scroller || !card?.contains(scroller) || !scroller.clientHeight) return update();
+      const top = scroller.scrollTop;
+      const atEnd = scroller.scrollHeight - scroller.clientHeight - top <= 2;
+      let anchor;
+      if (!atEnd) {
+        const viewportTop = scroller.getBoundingClientRect().top + scroller.clientTop;
+        const viewportBottom = viewportTop + scroller.clientHeight;
+        const notes = inner.querySelector(".notes-wrapper__notes.js-notes");
+        anchor = Array.from(notes?.children || []).find(node => {
+          if (node.classList.contains("bechat-history")) return false;
+          const rect = node.getBoundingClientRect();
+          return rect.height > 0 && rect.bottom > viewportTop && rect.top < viewportBottom;
+        });
+      }
+      const anchorTop = anchor?.getBoundingClientRect().top;
+      update();
+      if (atEnd) scroller.scrollTop = scroller.scrollHeight - scroller.clientHeight;
+      else if (anchor?.isConnected) {
+        const change = anchor.getBoundingClientRect().top - anchorTop;
+        if (Math.abs(change) >= 1) scroller.scrollTop += change;
+      }
     }
     function resetHistory() {
       for(const b of blocks.values())b.node.remove();
@@ -714,7 +749,7 @@ define(["jquery"], function ($) {
       feed = frame(true, true)[0];
       feed.dataset.lead = match[1];
       feed.style.cssText = "display:block;width:100%;height:72px;border:0;margin:8px 0;color-scheme:dark";
-      parent.insertBefore(feed, parent.querySelector(":scope > .notes-wrapper__online"));
+      keepFeedPosition(parent, () => parent.insertBefore(feed, parent.querySelector(":scope > .notes-wrapper__online")));
     }
     function clearMenuRequests() {
       for (const request of menuRequests.values()) clearTimeout(request.timer);

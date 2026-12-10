@@ -15,7 +15,6 @@
   contain: strict;
   background: #fff;
   color: #142345;
-  animation: brand-intro-opening 1170ms step-end both;
 }
 .brand-intro-lockup {
   display: flex;
@@ -44,9 +43,6 @@
   font-style: normal;
   animation: brand-intro-letter 640ms calc(290ms + var(--i) * 62ms) cubic-bezier(.17,.78,.18,1) both;
 }
-@keyframes brand-intro-opening {
-  from, to { opacity: 1; }
-}
 @keyframes brand-intro-frame {
   from { transform: translateX(.62em) scale(1.16); }
   to { transform: none; }
@@ -66,25 +62,11 @@
   from { opacity: 0; transform: translate(.24em, .9em) rotate(6deg); }
   to { opacity: 1; transform: none; }
 }
-@keyframes brand-intro-clear {
-  from { opacity: 1; visibility: visible; }
-  to { opacity: 0; visibility: hidden; }
-}
-@keyframes brand-intro-signoff {
-  from { opacity: 1; transform: none; }
-  to { opacity: 0; transform: translateY(-.14em) scale(.98); }
-}
 @media (prefers-reduced-motion: reduce) {
-  .brand-intro { animation: brand-intro-opening 180ms step-end both; }
   .brand-intro * { animation: none !important; }
   .brand-intro-guides { visibility: hidden; }
 }
 @media print { .brand-intro { display: none !important; } }
 
-.brand-intro.finish { animation: brand-intro-clear 440ms 170ms both; }
-.brand-intro.finish .brand-intro-lockup { animation: brand-intro-signoff 320ms cubic-bezier(.5,0,.8,.45) both; }
 #bechat-loading-step { position:absolute;top:calc(50% + 70px);left:0;right:0;text-align:center;color:#506484;font:600 13px Mulish,sans-serif }
-@media (prefers-reduced-motion: reduce) {
-  .brand-intro.finish { animation: brand-intro-clear 1ms both; }
-}
 .deal-feed .brand-intro {display:none!important}
