@@ -55,12 +55,16 @@ async function fixture(browser, touch, theme = "dark", signedIn = true, origin =
     localStorage.setItem("bechat-theme", theme);
     if (signedIn) sessionStorage.setItem("bechat-session-v2", "t".repeat(43));
   }, { theme, signedIn });
-  await page.route("**/*", route => {
+  await page.route("**/*", async route => {
     const url = new URL(route.request().url());
     if (url.protocol === "blob:") return route.continue();
     const routePath = url.pathname;
     if (url.origin !== origin) return route.abort();
     if (["/test-workbook", "/api/files/test-workbook"].includes(routePath) || routePath.startsWith("/test-media/")) return route.continue();
+    if (routePath === "/api/state" && controls.history) {
+      const result = await controls.history(url);
+      if (result) return route.fulfill(result);
+    }
     if (routePath === "/api/state") return route.fulfill({
       json: {
         selected: url.searchParams.get("active") || "0", revision: "ux-fixture",
@@ -1378,11 +1382,72 @@ async function entry(browser) {
   console.log("entry", survey ? JSON.stringify(elapsed) : "ready without an animation gate");
 }
 
+async function historyRetry(browser) {
+  for (const touch of [false,true]) {
+    const {page,chats,controls,errors}=await fixture(browser,touch);
+    try {
+      if(touch) await page.setViewportSize({width:390,height:844});
+      const all=Array.from({length:470},(_,i)=>({...chats[0].messages[0],id:"record-"+i,text:"Record "+i}));
+      const requests=[];
+      let release;
+      controls.history=async url=>{
+        const limit=Number(url.searchParams.get("limit"));
+        if(url.searchParams.has("threads"))return {json:{chats:[]}};
+        if(limit>200) {
+          requests.push(limit);
+          if(requests.length===1)return {status:503,json:{error:"Temporary failure"}};
+          if(requests.length===3) {
+            await new Promise(resolve=>{release=resolve;});
+            return {status:503,json:{error:"Late failure"}};
+          }
+        }
+        chats[0].messages=all.slice(-limit);
+        chats[0].hasEarlier=true;
+      };
+      await loaded(page);
+      if(touch) await page.locator('[data-chat="0"]').tap();
+      const thread=page.locator("#thread");
+      const count=()=>thread.locator(".msg").count();
+      await page.waitForFunction(()=>document.querySelectorAll("#thread .msg").length===200);
+      const top=()=>thread.evaluate(el=>el.scrollTop);
+      await thread.evaluate(el=>{el.scrollTop=0;});
+      const retry=thread.locator('[data-act="earlier"]');
+      await page.waitForFunction(()=>!document.querySelector(".chatrow") || document.querySelector('[data-act="earlier"]')?.dataset.retry);
+      assert.equal(await count(),200);
+      assert.ok(await page.locator(".chatrow").count()>1);
+      assert.equal(await top(),0);
+      const anchor=thread.locator('[data-mid="record-270"]');
+      const y=(await anchor.boundingBox()).y;
+      await use(retry,touch);
+      await page.waitForFunction(()=>document.querySelectorAll("#thread .msg").length===400);
+      assert.deepEqual(requests,[400,400]);
+      assert.ok(Math.abs((await anchor.boundingBox()).y-y)<1);
+      const pending=page.waitForRequest(r=>new URL(r.url()).searchParams.get("limit")==="600");
+      assert.equal(await retry.getAttribute("data-retry"),null);
+      await thread.evaluate(el=>{el.scrollTop=0;});
+      await pending;
+      if(touch) await act(page,"back").click();
+      await use(page.locator('[data-chat="1"]'),touch);
+      await thread.locator('[data-mid="1-0"]').waitFor();
+      const done=page.waitForResponse(r=>r.status()===503);
+      release();
+      await done;
+      await page.waitForLoadState("domcontentloaded");
+      await thread.locator('[data-mid="1-0"]').waitFor();
+      assert.equal(await retry.count(),0);
+      assert.deepEqual(errors,[]);
+      console.log("history retry and chat switch",page.viewportSize());
+    } finally {await page.close();}
+  }
+}
+
 (async () => {
   const args = channel === "chrome" ? ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"] : [];
   const browser = channel === "webkit" ? await webkit.launch() : await chromium.launch({ channel, args });
   try {
     console.log("browser", channel, browser.version());
+    if (process.env.BECHAT_HISTORY_ONLY === "1") return await historyRetry(browser);
+    await historyRetry(browser);
     if (process.env.BECHAT_UX_PHOTO_ONLY === "1") return await photoCaptionMatrix(browser);
     if (process.env.BECHAT_UX_PROFILE_COMPOSER_ONLY === "1") return await profileAndComposer(browser);
     await entry(browser);

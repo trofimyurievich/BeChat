@@ -489,16 +489,29 @@ function scheduleWarmup() {
   warmTimer=setTimeout(warmVisibleThreads,60);
 }
 $("#chatlist").addEventListener("scroll",scheduleWarmup,{passive:true});
-async function refresh() {
+async function refresh(earlier) {
   const generation = ++refreshGeneration, session=token;
   const params=stateParams();
-  if (active && aroundMessage) params.set("around",aroundMessage);
+  if (earlier) params.set("limit",String(earlier.limit));
+  const around=earlier ? earlier.around : aroundMessage;
+  if (active && around) params.set("around",around);
   if (dealFeedMode && feedParams.get("timeline")==="1") params.set("timeline","1");
   if (query.trim()) params.set("q",query.trim());
   let s;
   try {
     s = await api("state?"+params);
   } catch (error) {
+    if (earlier && error.http===503) {
+      if (generation===refreshGeneration && token===session && active===earlier.id) {
+        const button=$('#thread [data-act="earlier"]');
+        if (button) {
+          button.dataset.retry="true";
+          button.textContent="Не удалось загрузить. Повторить";
+        }
+        toast("Не удалось загрузить более ранние сообщения");
+      }
+      return false;
+    }
     if (generation===refreshGeneration && token===session && [403,404,503].includes(error.http)) {
       recentThreads.clear();
       state={...state,chats:[],options:[]};
@@ -509,7 +522,12 @@ async function refresh() {
     }
     throw error;
   }
-  if (generation !== refreshGeneration || token!==session) return;
+  if (generation !== refreshGeneration || token!==session) return false;
+  if (earlier) {
+    if (active!==earlier.id) return false;
+    historyLimit=earlier.limit;
+    aroundMessage=earlier.around;
+  }
   for(const chat of s.chats)if(chat.typingMs>0)chat.typingUntil=Date.now()+chat.typingMs;
   const loadedBuild=document.documentElement.dataset.build;
   if (loadedBuild && s.uiBuild && loadedBuild!==s.uiBuild && !activeModal && !sending && !attachment &&
@@ -1381,7 +1399,7 @@ let loadingEarlier=false;
 $("#thread").addEventListener("scroll",event=>{
   readVisibleChat();
   const el=event.currentTarget;
-  if(!loadingEarlier && !feedbackOpen && !aroundMessage && c()?.hasEarlier && !c().loadingHistory &&
+  if(!loadingEarlier && !el.querySelector('[data-act="earlier"][data-retry]') && !feedbackOpen && !aroundMessage && c()?.hasEarlier && !c().loadingHistory &&
      el.scrollTop<el.clientHeight && el.scrollHeight>el.clientHeight*2 && historyLimit<2000)
     guarded(()=>handle("earlier"));
 },{passive:true});
@@ -1729,13 +1747,14 @@ async function handle(act, trigger) {
         historyLimit=300;
         previousPage=undefined;
       } else {
-        if(historyLimit>=2000) {
-          aroundMessage=c().messages[0].id;
-          historyLimit=initialHistorySize;
-        } else historyLimit=Math.min(2000,historyLimit+200);
-        await refresh();
+        const pageRequest=historyLimit>=2000
+          ? {id,around:c().messages[0].id,limit:initialHistorySize}
+          : {id,around:aroundMessage,limit:Math.min(2000,historyLimit+200)};
+        if (await refresh(pageRequest)===false) return;
       }
       if(active!==id || feedbackOpen)return;
+      const retry=el.querySelector('[data-act="earlier"][data-retry]');
+      if (retry) threadItems.delete(retry);
       const height=el.scrollHeight, top=el.scrollTop;
       render(false);
       el.scrollTop=top+el.scrollHeight-height;
