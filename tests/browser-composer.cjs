@@ -9,7 +9,7 @@ const { chromium } = require("playwright");
     const p = await browser.newPage({viewport:{width:1280,height:820},reducedMotion:"reduce"});
     p.setDefaultTimeout(5000);
     const errors=[], posts=[], times=[];
-    let changes, uploads=0, channel="Telegram", visible=["a","b"], failRefresh=false, loseReply=false;
+    let changes, uploads=0, channel="Telegram", visible=["a","b"], stateRequests=0, loseReply=false;
     p.on("pageerror", e=>errors.push(e.message));
     await p.addInitScript(()=>sessionStorage.setItem("bechat-session-v2","t".repeat(43)));
     await p.route("**/*", async r=>{
@@ -18,7 +18,7 @@ const { chromium } = require("playwright");
       if(f==="api/changes"){changes=r;return;}
       if(f==="api/wa-templates")return r.fulfill({json:[{name:"fixture_template"}]});
       if(f==="api/state"){
-        if(failRefresh){failRefresh=false;return r.fulfill({status:503,json:{error:"Сбой обновления"}});}
+        stateRequests++;
         return r.fulfill({json:{revision:"1",selected:visible[0],profile:{name:"QA",role:"Менеджер",crmUserId:"1"},
           channels:[],options:[],templates:[],chats:visible.map(id=>({id,name:"User "+id,channel,
             messages:[{id:"m"+id,text:"History "+id,side:"in",at:"2026-01-01T00:00:00Z"}]}))}});
@@ -31,7 +31,7 @@ const { chromium } = require("playwright");
         const data=r.request().postDataJSON();
         posts.push([f,data]);
         if(loseReply){loseReply=false;return r.abort();}
-        return r.fulfill({json:{id:data.id,status:"sent"}});
+        return r.fulfill({json:{...data,status:"sent"}});
       }
       if(f.startsWith("api/"))return r.fulfill({json:{}});
       const file=path.resolve(process.argv[2]||"dist",f||"index.html");
@@ -117,13 +117,14 @@ const { chromium } = require("playwright");
     await draft.press("Enter");
     await p.waitForFunction(()=>!sending);
     assert.equal(await draft.textContent(),"Retry test");
-    failRefresh=true;
+    const requestsBeforeRetry=stateRequests;
     await draft.press("Enter");
     await p.waitForFunction(()=>!sending);
     assert.equal(posts.length,2);
     assert.equal(posts[0][1].id,posts[1][1].id);
     assert.equal(posts[1][1].replyTo,undefined);
-    assert.equal(await draft.textContent(),"","Acknowledged text left in composer after GET failure");
+    assert.equal(await draft.textContent(),"","Acknowledged text left in composer");
+    assert.equal(stateRequests,requestsBeforeRetry,"Acknowledgement should not require another state request");
     for(let i=0;i<12;i++){
       await draft.fill("Message "+i);
       const t=performance.now();
@@ -183,6 +184,6 @@ const { chromium } = require("playwright");
     assert.equal(posts[17][1].template,"fixture_template");
     assert.equal(await p.locator("#modal").isVisible(),false);
     assert.deepEqual(errors,[]);
-    console.log("Composer, notes, replies, recipient change, lost ACK, refresh failure, send-to-clear ms",times);
+    console.log("Composer, notes, replies, recipient change, lost ACK, send-to-clear ms",times);
   } finally {await browser.close();}
 })();
