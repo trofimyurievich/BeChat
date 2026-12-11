@@ -1098,7 +1098,7 @@ function parse(raw) {
   }
 }
 function geminiModel() {
-  const model = env.GEMINI_MODEL || "gemini-2.5-flash-lite";
+  const model = env.GEMINI_MODEL || "gemini-3.1-flash-lite";
   if (!/^[a-z0-9.-]+$/.test(model)) bad(503,"Проверьте модель Gemini на сервере");
   return model;
 }

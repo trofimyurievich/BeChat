@@ -14,7 +14,7 @@ export async function httpFixture(root = new URL("../",import.meta.url), {deals=
   const events = join(dir,"events.log"), stub = join(dir,"provider.mjs");
   writeFileSync(stub,`import { appendFileSync } from "node:fs";
     globalThis.fetch = async (url,options) => {
-      if (process.env.BECHAT_GEMINI_TEST_MODE && String(url).startsWith("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-lite")) {
+      if (process.env.BECHAT_GEMINI_TEST_MODE && String(url).startsWith("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-lite")) {
         const key = new Headers(options.headers).get("x-goog-api-key");
         if (key !== "synthetic-gemini-key-for-ci") return Response.json({}, {status:403});
         if (!options.method) return Response.json({supportedGenerationMethods:["generateContent"]});
