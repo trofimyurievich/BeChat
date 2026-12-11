@@ -11,7 +11,7 @@ import { makeCard, cardPages, cardAnnouncement } from "./cards.mjs";
 import { searchGifs, getAnimation, normalizeVoice, voiceText } from "./media.mjs";
 import { createReadReceipts } from "./receipts.mjs";
 import { createAuth, authConfig } from "./auth.mjs";
-import { legacyMedia } from "./accounts.mjs";
+import { legacyMedia, seal, unseal } from "./accounts.mjs";
 import { createPersonal, corporateOwner } from "./personal.mjs";
 import { createSmsService } from "./sms.mjs";
 import { corporateAccess } from "./corporate-access.mjs";
@@ -77,6 +77,7 @@ db.function("chat_fold", { deterministic:true }, value=>String(value??"").toLoca
 db.exec(`PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;
 CREATE TABLE IF NOT EXISTS chats(id TEXT PRIMARY KEY,channel TEXT,peer TEXT,owner TEXT,meta TEXT,UNIQUE(channel,peer));
 CREATE INDEX IF NOT EXISTS chats_owner ON chats(owner);
+CREATE TABLE IF NOT EXISTS gemini_credentials(slot INTEGER PRIMARY KEY CHECK(slot=1), encrypted TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS messages(id TEXT PRIMARY KEY,chat TEXT REFERENCES chats(id),remote TEXT,body TEXT);
 CREATE TABLE IF NOT EXISTS provider_deletions(
   account TEXT NOT NULL, peer TEXT NOT NULL, remote TEXT NOT NULL,
@@ -1096,6 +1097,11 @@ function parse(raw) {
     bad(400, "Некорректный JSON");
   }
 }
+function geminiModel() {
+  const model = env.GEMINI_MODEL || "gemini-2.5-flash-lite";
+  if (!/^[a-z0-9.-]+$/.test(model)) bad(503,"Проверьте модель Gemini на сервере");
+  return model;
+}
 function json(res, data, status = 200) {
   res.writeHead(status, {
     "Content-Type": "application/json; charset=utf-8",
@@ -1314,6 +1320,33 @@ async function route(req, res) {
       feedback:many("SELECT kind,count(*) AS count FROM feedback WHERE at>=? GROUP BY kind",since),
       connections:many("SELECT a.channel,a.status,s.name FROM direct_accounts a JOIN amo_staff s ON s.login=a.owner WHERE a.status IN ('online','offline') ORDER BY s.name,a.channel"),
     });
+  }
+  if (path === "/internal/gemini") {
+    const secret = env.BECHAT_ANALYTICS_TOKEN;
+    const key = secret && createHmac("sha256", secret).update("bechat:gemini-settings:v1").digest("hex");
+    if (!equal(key, req.headers.authorization?.replace(/^Bearer /, ""))) bad(404, "Страница недоступна");
+    res.setHeader("Cache-Control", "no-store");
+    if (method === "GET") return json(res,{configured:Boolean(one("SELECT slot FROM gemini_credentials"))});
+    if (method === "DELETE") {
+      run("DELETE FROM gemini_credentials");
+      return json(res,{configured:false});
+    }
+    if (method !== "PUT") bad(405,"Метод недоступен");
+    const {apiKey} = parse(await readBody(req,2048)) || {};
+    if (typeof apiKey!=="string" || !/^[A-Za-z0-9._-]{20,500}$/.test(apiKey)) bad(400,"Проверьте ключ Gemini");
+    const response = await fetch("https://generativelanguage.googleapis.com/v1beta/models/"+geminiModel(), {
+      headers:{"x-goog-api-key":apiKey},
+      signal:AbortSignal.timeout(10000),
+    }).catch(()=>null);
+    if (!response?.ok) {
+      if ([400,401,403].includes(response?.status)) bad(422,"Google отклонил ключ или доступ к модели");
+      if (response?.status===429) bad(429,"Лимит Gemini исчерпан");
+      bad(502,"Не удалось проверить Gemini");
+    }
+    const model = await response.json().catch(()=>null);
+    if (!model?.supportedGenerationMethods?.includes("generateContent")) bad(422,"Модель Gemini не поддерживает генерацию ответов");
+    run("INSERT OR REPLACE INTO gemini_credentials VALUES (1,?)",seal(Buffer.from(env.BECHAT_ACCOUNT_KEY,"base64"),{apiKey}));
+    return json(res,{configured:true});
   }
   if (path === "/internal/corporate-channels") {
     const secret = env.BECHAT_ANALYTICS_TOKEN;
@@ -1822,6 +1855,7 @@ async function route(req, res) {
           name: u.name,
           role: roleName[u.role],
           founder: u.role === "founder",
+          geminiDrafts: env.BECHAT_GEMINI_TEST_MODE==="1" && u.role!=="observer" && Boolean(one("SELECT slot FROM gemini_credentials")),
         },
         crm: true,
         crmOrigin,
@@ -1916,13 +1950,15 @@ async function route(req, res) {
     }
     const aiRoute = path.match(/^\/api\/chats\/([^/]+)\/draft-suggestion$/);
     if (aiRoute && method === "POST") {
+      if (env.BECHAT_GEMINI_TEST_MODE!=="1") bad(404,"Черновики Gemini доступны на тестовом стенде");
       const row = await scopedChat(aiRoute[1]);
       if (u.role === "observer" || (row.owner === corporateOwner
           ? !canSendCorporate(u,row,await card())
           : JSON.parse(row.meta).accountId && !personalAllowed(u))) bad(403,"Нет права писать в этот диалог");
-      const key = process.env.GEMINI_API_KEY;
-      const model = process.env.GEMINI_MODEL;
-      if (!key || !model || !/^[a-z0-9.-]+$/.test(model)) bad(503,"Администратору нужно подключить Gemini");
+      const credentials = one("SELECT encrypted FROM gemini_credentials WHERE slot=1");
+      if (!credentials) bad(503,"Администратору нужно подключить Gemini");
+      const {apiKey:key} = unseal(Buffer.from(env.BECHAT_ACCOUNT_KEY,"base64"),credentials.encrypted);
+      const model = geminiModel();
       const rows = many(`SELECT m.body,v.edited_text FROM messages m
         LEFT JOIN message_views v ON v.message=m.id AND v.login=?
         WHERE m.chat=? AND COALESCE(v.hidden,0)=0
@@ -1937,7 +1973,8 @@ async function route(req, res) {
       const response = await fetch("https://generativelanguage.googleapis.com/v1beta/models/"+model+":generateContent",{
         method:"POST",headers:{"Content-Type":"application/json","x-goog-api-key":key},
         body:JSON.stringify(draftRequest(history)),signal:AbortSignal.timeout(30000),
-      });
+      }).catch(()=>null);
+      if (!response) bad(502,"Не удалось связаться с Gemini");
       if (!response.ok) bad(response.status===429?429:502,response.status===429?"Лимит Gemini исчерпан. Попробуйте позже":"Gemini временно недоступен");
       const result = await response.json();
       await scopedChat(row.id);
