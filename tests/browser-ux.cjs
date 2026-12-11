@@ -245,7 +245,7 @@ async function messageActionsTouch(browser, mobileInput) {
     const reply = panel.getByRole("button", { name: "Ответить", exact: true });
     assert.ok(await reply.evaluate(button => button === document.activeElement), "Touch release must preserve the initial menu focus");
     const forward = panel.getByRole("button", { name: "Переслать", exact: true });
-    await page.waitForFunction(() => document.querySelector('#message-menu [data-menu="forward"]')?.matches(":hover"));
+    assert.equal(await panel.locator("button:hover:not(:focus-visible)").evaluateAll(buttons => buttons.some(button => getComputedStyle(button).backgroundColor !== "rgba(0, 0, 0, 0)")), false, "Touch release leaves no command highlighted");
     const forwardBackground = () => forward.evaluate(async button => {
       await Promise.allSettled(button.getAnimations().map(animation => animation.finished));
       return getComputedStyle(button).backgroundColor;
@@ -599,7 +599,32 @@ async function documentPreview(browser, touch) {
   const { page, errors, chats } = await fixture(browser, touch, touch ? "ocean" : "dark", true, origin);
   try {
     if (touch) await page.setViewportSize({ width: 320, height: 568 });
-    chats[0].messages.at(-1).files = [file];
+    const other = { id: "other-workbook", name: "Другая книга.xlsx" };
+    chats[0].messages.at(-1).files = [file, other];
+    let attempts = 0;
+    let delayPreview = false;
+    let release, complete;
+    const finished = new Promise(resolve => { complete = resolve; });
+    const resume = new Promise(resolve => { release = resolve; });
+    await page.route("**/api/workbook/test-workbook*", async route => {
+      attempts++;
+      if (attempts === 1) return route.fulfill({ status: 503, json: { error: "Предпросмотр занят" } });
+      if (attempts === 2) return route.fulfill({ status: 503, contentType: "text/html", body: "<html>Unavailable</html>" });
+      if (delayPreview) {
+        await resume;
+        await route.fulfill({ status: 503, json: { error: "Запоздалый ответ" } }).catch(() => {});
+        complete();
+        return;
+      }
+      return route.fallback();
+    });
+    await page.route("**/api/workbook/other-workbook*", route => route.fulfill({
+        path: path.join(__dirname, "fixtures/workbook-preview.pdf"),
+        headers: {
+          "Content-Type": "application/pdf",
+          "X-Workbook-Sheets": Buffer.from(JSON.stringify(["Другой первый лист", "Другой второй лист"])).toString("base64url"),
+        },
+    }));
     await loaded(page, origin);
     if (touch) await page.locator(".chatrow").first().tap();
     const attachment = page.locator('[data-file="test-workbook"]');
@@ -608,6 +633,24 @@ async function documentPreview(browser, touch) {
     assert.equal(await page.getByRole("dialog", { name: "Действия с сообщением" }).isVisible(), false);
     const header = page.locator("#file-preview header");
     const viewer = page.getByRole("dialog", { name: /Поступления за декабрь/ });
+    const retry = viewer.getByRole("button", { name: "Повторить загрузку" });
+    const downloadAction = header.getByRole("button", { name: "Скачать файл" });
+    for (const attempt of [1, 2]) {
+      await retry.waitFor();
+      assert.equal(attempts, attempt);
+      assert.equal(await viewer.getByText("Предпросмотр таблицы временно недоступен.").isVisible(), true);
+      assert.equal(await downloadAction.isVisible(), true);
+      assert.equal(await downloadAction.isEnabled(), true);
+      if (attempt === 2) {
+        await shot(page, touch ? "workbook-retry-mobile" : "workbook-retry-desktop");
+        if (!touch) {
+          const [originalDownload] = await Promise.all([page.waitForEvent("download"), downloadAction.click()]);
+          assert.deepEqual(fs.readFileSync(await originalDownload.path()), original);
+          assert.equal(await retry.isVisible(), true);
+        }
+      }
+      await use(retry, touch);
+    }
     const picker = viewer.getByRole("combobox", { name: "Лист книги" });
     const query = viewer.getByRole("searchbox", { name: "Поиск по листу" });
     const search = viewer.getByRole("button", { name: "Найти" });
@@ -615,6 +658,7 @@ async function documentPreview(browser, touch) {
     const canvas = viewer.locator(".workbook-page canvas");
     const readable = viewer.getByRole("region", { name: "Листы таблицы" }).locator(".viewer-readable-text");
     await readable.filter({ hasText: "Invoice 100" }).waitFor({ state: "attached" });
+    assert.equal(attempts, 3, "Retry requests the same workbook");
     await canvas.waitFor();
     await page.waitForFunction(() => document.querySelector("#viewer-total").textContent === "/ 2");
     await query.fill("Invoice");
@@ -667,6 +711,8 @@ async function documentPreview(browser, touch) {
       await shot(page, "workbook-landscape-844x390");
       await use(header.getByRole("button", { name: "Закрыть предпросмотр" }), touch);
     } else {
+      await picker.selectOption("2");
+      await readable.filter({ hasText: "Receipt 200" }).waitFor({ state: "attached" });
       await viewer.evaluate(dialog => {
         dialog.addEventListener("keydown", event => {
           dialog.dataset.viewerKeyConsumed = String(event.defaultPrevented);
@@ -704,6 +750,20 @@ async function documentPreview(browser, touch) {
       await page.keyboard.press("Escape");
     }
     await viewer.waitFor({ state: "hidden" });
+    delayPreview = true;
+    const pending = page.waitForRequest(request => new URL(request.url()).pathname === "/api/workbook/test-workbook");
+    await use(attachment, touch);
+    await pending;
+    await use(header.getByRole("button", { name: "Закрыть предпросмотр" }), touch);
+    await use(page.locator('[data-file="other-workbook"]'), touch);
+    const nextViewer = page.getByRole("dialog", { name: other.name });
+    await nextViewer.getByRole("option", { name: "Другой второй лист" }).waitFor({ state: "attached" });
+    release();
+    await finished;
+    assert.equal(await nextViewer.getByRole("button", { name: "Повторить загрузку" }).isVisible(), false);
+    await nextViewer.getByRole("combobox", { name: "Лист книги" }).selectOption("2");
+    await nextViewer.locator(".viewer-readable-text").filter({ hasText: "Receipt 200" }).waitFor({ state: "attached" });
+    await use(header.getByRole("button", { name: "Закрыть предпросмотр" }), touch);
     assert.deepEqual(errors, []);
     console.log("workbook", touch ? "touch layout, search and sheet selection" : "keyboard focus and download", "OK");
   } finally {
@@ -790,7 +850,7 @@ async function photoCaptions(browser, mode) {
     const row = id => scope.locator('#thread [data-mid="' + id + '"]');
     for (const { id } of pictures) {
       const bubble = row(id).locator(".bubble");
-      const image = bubble.locator(".picture-open img");
+      const image = bubble.locator(".picture-open");
       await image.scrollIntoViewIfNeeded();
       const loadedImage = bubble.locator(".picture-open img[src]");
       await loadedImage.evaluate(el => {
@@ -809,7 +869,7 @@ async function photoCaptions(browser, mode) {
         const style = getComputedStyle(el);
         return {
           bubble: el.getBoundingClientRect().toJSON(),
-          frame: get(".picture-open"),
+          frame: get(".picture-open"), viewportHeight: innerHeight,
           image: { width: photo.naturalWidth * scale, height: photo.naturalHeight * scale, fit: getComputedStyle(photo).objectFit },
           caption: get(".message-caption"),
           meta: get(".meta"),
@@ -830,13 +890,23 @@ async function photoCaptions(browser, mode) {
     for (const picture of pictures) {
       const rect = metrics.get(picture.id);
       assert.equal(rect.image.fit, "contain");
-      assert.ok(near(rect.image.width, rect.bubble.width - rect.inset), picture.id + ": visible photo fills bubble");
-      assert.ok(near(rect.image.width, rect.frame.width) && near(rect.image.height, rect.frame.height), picture.id + ": no letterbox");
-      assert.ok(Math.abs(rect.frame.width / rect.frame.height - picture.width / picture.height) < .02, picture.id + ": original ratio");
+      assert.ok(Math.abs(rect.image.width / rect.image.height - picture.width / picture.height) < .02,
+        picture.id + ": displayed photo keeps its original ratio");
+      assert.ok(near(rect.frame.width, rect.bubble.width - rect.inset),
+        picture.id + ": photo frame fills the inner bubble");
+      assert.ok(rect.image.width <= rect.frame.width + 1 && rect.image.height <= rect.frame.height + 1,
+        picture.id + ": displayed photo fits without crop");
       if (rect.caption) {
-        assert.ok(near(rect.caption.x, rect.frame.x) && near(rect.caption.width, rect.frame.width), picture.id + ": caption shares photo width");
+        const heightLimit = Math.min(430, rect.viewportHeight * .54);
+        const scale = Math.min(rect.frame.width / picture.width, heightLimit / picture.height);
+        assert.ok(near(rect.image.width, picture.width * scale) && near(rect.image.height, picture.height * scale),
+          picture.id + ": captioned photo uses the available width up to the preview height cap");
+        assert.ok(near(rect.caption.x, rect.frame.x) && near(rect.caption.width, rect.frame.width), picture.id + ": caption shares frame width");
         assert.ok(near(rect.caption.top, rect.frame.bottom), picture.id + ": caption follows photo");
         assert.ok(rect.meta.top >= rect.caption.bottom, picture.id + ": metadata follows caption");
+      } else {
+        assert.ok(near(rect.image.width, rect.frame.width) && near(rect.image.height, rect.frame.height),
+          picture.id + ": uncaptioned photo has no letterbox");
       }
       assert.ok(rect.meta.right <= rect.bubble.right && rect.meta.bottom <= rect.bubble.bottom);
     }
@@ -859,11 +929,11 @@ async function photoCaptions(browser, mode) {
     const viewer = scope.getByRole("dialog", { name: "portrait.png" });
     await viewer.locator("img").waitFor();
     assert.equal(await viewer.locator("img").evaluate(el => el.naturalWidth), 600);
+    const download = page.waitForEvent("download");
+    await use(viewer.getByRole("link", { name: "Скачать фото", exact: true }), touch);
+    assert.deepEqual(await fs.promises.readFile(await (await download).path()), bytes.portrait);
     await viewer.getByRole("button", { name: "Закрыть фото", exact: true }).press("Enter");
     await viewer.waitFor({state:"hidden"});
-    const download = page.waitForEvent("download");
-    await use(portrait.getByRole("button", { name: "Скачать portrait.png" }), touch);
-    assert.deepEqual(await fs.promises.readFile(await (await download).path()), bytes.portrait);
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 }
@@ -1172,10 +1242,11 @@ async function composerLibrary(browser, touch) {
     const unavailable = library.getByRole("status").getByText("Не удалось загрузить библиотеку");
     const first = library.getByRole("button", { name: "Первая GIF" });
     const second = library.getByRole("button", { name: "Вторая GIF" });
-    await use(library.getByRole("button", {name:"GIF",exact:true}),touch);
+    const gif = library.getByRole("button", { name: "GIF", exact: true });
+    if (touch) await gif.tap();
+    else await gif.press("Enter");
     await unavailable.waitFor();
-    assert.ok(await library.getByRole("button", { name: "GIF", exact: true })
-      .evaluate(el => document.activeElement === el));
+    if (!touch) assert.ok(await gif.evaluate(el => document.activeElement === el));
     assert.equal(await more.isVisible(), false);
     assert.ok(await inside(retry));
     await shot(page, `composer-library-error-${touch ? "320" : "desktop"}`);
@@ -1312,15 +1383,14 @@ async function libraryPlacement(browser) {
     const library = page.getByRole("region", { name: "Эмодзи, GIF и стикеры" });
     const dismiss = library.getByRole("button", { name: "Закрыть" });
     await library.getByRole("button", {name:"GIF",exact:true}).tap();
-    const position = () => library.evaluate(el => getComputedStyle(el).position);
     const input = library.getByRole("searchbox", { name: "Поиск GIF" });
     await library.getByRole("button", { name: "GIF 0", exact: true }).waitFor();
-    assert.equal(await position(), "static");
+    assert.ok(await inside(dismiss));
     const query = page.waitForResponse(res => new URL(res.url()).searchParams.get("q") === "тест");
     await input.fill("Тест");
     await (await query).finished();
     await page.setViewportSize({ width: 390, height: 844 });
-    assert.equal(await position(), "absolute");
+    assert.ok(await inside(dismiss));
     assert.equal(await input.inputValue(), "Тест");
     assert.ok(await input.evaluate(el => document.activeElement === el));
     assert.ok(await page.locator(".composebox").evaluate(el => el.clientWidth > 320));
@@ -1332,26 +1402,10 @@ async function libraryPlacement(browser) {
     await page.setViewportSize({ width: 320, height: 320 });
     assert.ok(await inside(dismiss));
     assert.ok(await inside(input));
-    if (channel === "chrome" && !await inside(more)) {
-      const { x, y, height } = await library.boundingBox();
-      const cdp = await page.context().newCDPSession(page);
-      await library.evaluate(el => {
-        el.addEventListener("scrollend", () => { el.dataset.swipeFinished = "true"; }, { once: true });
-      });
-      await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x:x+6, y:y+height-12 }] });
-      for (let i=1;i<=8;i++) {
-        await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x:x+6, y:y+height-12-i*7 }] });
-      }
-      await cdp.send("Input.dispatchTouchEvent", { type:"touchEnd", touchPoints:[] });
-      await page.locator('#composer-media-picker[data-swipe-finished="true"]').waitFor();
-      await page.waitForFunction(() => {
-        const el = document.querySelector(".animation-picker .next");
-        const rect = el.getBoundingClientRect();
-        return el.contains(document.elementFromPoint(rect.x+rect.width/2, rect.y+rect.height/2));
-      });
-      const box = await more.boundingBox();
-      await page.touchscreen.tap(box.x+box.width/2, box.y+box.height/2);
-    } else await more.tap();
+    assert.ok(await inside(more));
+    const grid = library.locator(".animation-grid");
+    assert.ok(await grid.evaluate(el => el.clientHeight >= 32 && el.scrollHeight > el.clientHeight));
+    await more.tap();
     await library.getByRole("button", { name: "GIF 18", exact: true }).waitFor();
     await shot(page, "composer-library-320x320");
     await page.keyboard.press("Escape");
@@ -1446,7 +1500,20 @@ async function historyRetry(browser) {
   const browser = channel === "webkit" ? await webkit.launch() : await chromium.launch({ channel, args });
   try {
     console.log("browser", channel, browser.version());
+    if (process.env.BECHAT_UX_WORKBOOK_ONLY === "1") {
+      await documentPreview(browser, false);
+      await documentPreview(browser, true);
+      return;
+    }
+    const checkContactCard = () => require("./browser-contact-card.cjs")(browser,{fixture,loaded,use});
+    if (process.env.BECHAT_CONTACT_CARD_ONLY === "1") return await checkContactCard();
+
     if (process.env.BECHAT_HISTORY_ONLY === "1") return await historyRetry(browser);
+    const archiveRecovery = () => require("./browser-archive-recovery.cjs")(browser,{fixture,loaded,use,shot});
+    if (process.env.BECHAT_ARCHIVE_ONLY === "1") return await archiveRecovery();
+
+    await archiveRecovery();
+    await checkContactCard();
     await historyRetry(browser);
     if (process.env.BECHAT_UX_PHOTO_ONLY === "1") return await photoCaptionMatrix(browser);
     if (process.env.BECHAT_UX_PROFILE_COMPOSER_ONLY === "1") return await profileAndComposer(browser);

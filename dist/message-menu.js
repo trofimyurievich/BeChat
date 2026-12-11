@@ -108,7 +108,7 @@ window.beChatMessageMenu = (() => {
     attachmentTarget = fileId;
     host.dataset.chat = active;
     host.toggleAttribute("data-touch", fromTouch);
-    anchor = { x, y };
+    anchor = { x, y, scrollTop: thread.scrollTop };
     host.style.left = "0px";
     host.style.top = "0px";
     host.hidden = false;
@@ -464,7 +464,7 @@ window.beChatMessageMenu = (() => {
     "scroll",
     () => {
       cancelHold();
-      if (!host.hidden) close();
+      if (!host.hidden && anchor.scrollTop !== thread.scrollTop) close();
     },
     { passive: true },
   );

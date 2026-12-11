@@ -12,14 +12,14 @@
 .recording .voice-mic {position:relative;z-index:3}
 .dialog {container:conversation / inline-size}
 .chatbody {position:relative;display:flex;flex:1;min-height:0}
-.animation-picker {position:absolute;z-index:8;inset:auto clamp(8px,var(--picker-right,8px),max(8px,100% - 363px)) 8px auto;display:flex;flex-direction:column;width:min(347px,calc(100% - 16px));max-height:calc(100% - 16px);overflow:auto;padding:10px;border-radius:16px;background:var(--surface);color:var(--ink);border:1px solid var(--line);box-shadow:0 6px 28px #0004}
+.animation-picker {position:absolute;z-index:8;inset:auto clamp(8px,var(--picker-right,8px),max(8px,100% - 363px)) var(--picker-bottom,8px) auto;display:flex;flex-direction:column;width:min(347px,calc(100% - 16px));max-height:calc(100% - var(--picker-bottom,8px) - 8px);overflow:auto;padding:10px;border-radius:16px;background:var(--surface);color:var(--ink);border:1px solid var(--line);box-shadow:0 6px 28px #0004}
 .animation-picker header,.animation-picker footer {display:flex;flex:none;gap:5px;align-items:center}
 .animation-picker button {color:inherit}
 .animation-picker header button,.animation-picker footer button {border:0;border-radius:8px;padding:6px 9px;min-height:32px;background:transparent}
 .animation-picker header button[aria-pressed=true],.animation-picker button:hover {background:var(--button)}
 .animation-picker .dismiss,.animation-picker footer button {margin-left:auto}
 .animation-picker input {width:100%;flex:none;margin:4px 0;padding:8px;background:var(--shade);color:var(--ink);border:1px solid var(--line);border-radius:8px}
-.animation-grid {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px;max-height:min(39dvh,290px);min-height:48px;overflow:auto;scrollbar-width:thin;scrollbar-color:var(--button) transparent}
+.animation-grid {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px;max-height:min(39dvh,290px);min-height:0;overflow:auto;scrollbar-width:thin;scrollbar-color:var(--button) transparent}
 .animation-grid button {border:0;overflow:hidden;aspect-ratio:1.3;padding:0;background:var(--shade);border-radius:8px}
 .animation-grid img {display:block;width:100%;height:100%;object-fit:contain}
 .animation-picker footer {min-height:25px;font-size:11px;color:var(--muted)}

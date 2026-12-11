@@ -3,7 +3,6 @@ import base64
 import ssl
 from pathlib import Path
 from urllib.parse import urlsplit
-from aiohttp import ClientError, ClientSession, ClientTimeout
 
 MAX_SIZE = 8 * 1024 * 1024
 VK_DOMAINS = ("vk.com", "vk.ru", "userapi.com", "vkuser.net", "vk-cdn.net")
@@ -23,6 +22,8 @@ def allowed(url, domains):
 async def read_document(url, name, domains):
     if not allowed(url, domains):
         return None
+    from aiohttp import ClientError, ClientSession, ClientTimeout
+
     try:
         async with ClientSession(timeout=ClientTimeout(total=18)) as session:
             tls = True

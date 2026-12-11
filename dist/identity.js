@@ -433,28 +433,13 @@ async function bootIdentity() {
   }
   showAmoLogin();
 }
-let brandFinish;
 const loadingStep=setTimeout(()=>{
   const step=document.getElementById("bechat-loading-step");
   if(step && !dealFeedMode)step.hidden=false;
 },5000);
-function finishBrandLoading() {
-  if(brandFinish)return brandFinish;
+async function finishBrandLoading() {
   clearTimeout(loadingStep);
-  const loader=document.getElementById("bechat-loading");
-  if(!loader)return Promise.resolve();
-  if(dealFeedMode){loader.remove();return Promise.resolve();}
-  brandFinish=(async()=>{
-    const waitFor=async name=>{
-      const animation=loader.getAnimations().find(value=>value.animationName===name);
-      if(animation)await animation.finished.catch(()=>{});
-    };
-    await waitFor("brand-intro-opening");
-    loader.classList.add("finish");
-    await waitFor("brand-intro-clear");
-    loader.remove();
-  })();
-  return brandFinish;
+  document.getElementById("bechat-loading")?.remove();
 }
 
 window.addEventListener("message",event=>{

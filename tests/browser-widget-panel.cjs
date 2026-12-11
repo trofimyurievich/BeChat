@@ -53,9 +53,9 @@ module.exports = async function checkDealPanel(browser, widgetFolder) {
         case "/api/chats/fixture/messages":
           assert.equal(request.method(), "POST");
           assert.equal(request.headers().authorization, "Bearer " + "a".repeat(43));
-          const message = request.postDataJSON();
+          const message = { ...request.postDataJSON(), status: "sent" };
           sent.push(message);
-          return route.fulfill({ json: { id: message.id, status: "sent" } });
+          return route.fulfill({ json: message });
         case "/api/changes":
           return; // Hold the long poll on the fixture.
       }
