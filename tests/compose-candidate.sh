@@ -18,6 +18,10 @@ cat > "$workspace/isolated.yaml" <<'YAML'
 services:
   app:
     ports: !reset []
+    environment:
+      NODE_OPTIONS: --import=/qa/compose-amo-fixture.mjs
+    volumes:
+      - ./tests/compose-amo-fixture.mjs:/qa/compose-amo-fixture.mjs:ro
 networks:
   default:
     internal: true
@@ -45,6 +49,7 @@ AMO_SUBDOMAIN=fixture
 AMO_TENANT_ID=101
 AMO_CLIENT_ID=00000000-0000-4000-8000-000000000001
 AMO_CLIENT_SECRET=compose-fixture
+AMO_TOKEN=compose-workbook-fixture
 BECHAT_FOUNDER_ID=21
 ENV
 printf 'BECHAT_ACCOUNT_KEY=%s\n' "$(openssl rand -base64 32)" >> "$workspace/first/.env"
