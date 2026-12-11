@@ -1097,6 +1097,9 @@ function parse(raw) {
     bad(400, "Некорректный JSON");
   }
 }
+function geminiEnabled() {
+  return ["synthetic","paid"].includes(env.BECHAT_GEMINI_MODE);
+}
 function geminiModel() {
   const model = env.GEMINI_MODEL || "gemini-3.5-flash-lite";
   if (!/^[a-z0-9.-]+$/.test(model)) bad(503,"Проверьте модель Gemini на сервере");
@@ -1855,7 +1858,7 @@ async function route(req, res) {
           name: u.name,
           role: roleName[u.role],
           founder: u.role === "founder",
-          geminiDrafts: env.BECHAT_GEMINI_TEST_MODE==="1" && u.role!=="observer" && Boolean(one("SELECT slot FROM gemini_credentials")),
+          geminiDrafts: geminiEnabled() && u.role!=="observer" && Boolean(one("SELECT slot FROM gemini_credentials")),
         },
         crm: true,
         crmOrigin,
@@ -1950,7 +1953,7 @@ async function route(req, res) {
     }
     const aiRoute = path.match(/^\/api\/chats\/([^/]+)\/draft-suggestion$/);
     if (aiRoute && method === "POST") {
-      if (env.BECHAT_GEMINI_TEST_MODE!=="1") bad(404,"Черновики Gemini доступны на тестовом стенде");
+      if (!geminiEnabled()) bad(404,"Черновики Gemini отключены");
       const row = await scopedChat(aiRoute[1]);
       if (u.role === "observer" || (row.owner === corporateOwner
           ? !canSendCorporate(u,row,await card())

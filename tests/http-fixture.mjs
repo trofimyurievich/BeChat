@@ -14,7 +14,7 @@ export async function httpFixture(root = new URL("../",import.meta.url), {deals=
   const events = join(dir,"events.log"), stub = join(dir,"provider.mjs");
   writeFileSync(stub,`import { appendFileSync } from "node:fs";
     globalThis.fetch = async (url,options) => {
-      if (process.env.BECHAT_GEMINI_TEST_MODE && String(url).startsWith("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite")) {
+      if (process.env.BECHAT_GEMINI_MODE && String(url).startsWith("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite")) {
         const key = new Headers(options.headers).get("x-goog-api-key");
         if (key !== "synthetic-gemini-key-for-ci") return Response.json({}, {status:403});
         if (!options.method) return Response.json({supportedGenerationMethods:["generateContent"]});
@@ -51,7 +51,7 @@ export async function httpFixture(root = new URL("../",import.meta.url), {deals=
     AMO_CLIENT_SECRET:randomUUID(), BECHAT_FOUNDER_ID:"31", BECHAT_ADMIN_IDS:"32", BECHAT_OBSERVER_IDS:"34",
     BECHAT_ACCOUNT_KEY:randomBytes(32).toString("base64"), PUBLIC_ORIGIN:"https://chat.invalid",
     TG_TOKEN:"fixture", TG_WEBHOOK_SECRET:"fixture",
-    ...(gemini ? {BECHAT_GEMINI_TEST_MODE:"1",BECHAT_ANALYTICS_TOKEN:randomUUID()} : {}),
+    ...(gemini ? {BECHAT_GEMINI_MODE:"synthetic",BECHAT_ANALYTICS_TOKEN:randomUUID()} : {}),
     ...(deals ? {AMO_TOKEN:"fixture"} : {}),
     ...(feedback ? { BECHAT_FEEDBACK_BOT_TOKEN:"123:fixture", BECHAT_FEEDBACK_CHAT_ID:"-101" } : {}),
     ...(whatsapp ? { WA_VERSION:"fixture", WA_TOKEN:"fixture", WA_PHONE_ID:"office",
