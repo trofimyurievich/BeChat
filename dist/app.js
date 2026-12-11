@@ -1745,33 +1745,32 @@ async function showFeedback(kind="") {
 async function handle(act, trigger) {
   if (act === "ai-draft") {
     const chat = c(), id = active;
-    if (!chat || !editable() || note || !profile.aiDrafts) return;
-    modal("Предложить ответ",'<div role="status">Готовим черновик ответа…</div>',"ai-draft");
-    const panel = $("#modalbody").firstElementChild;
-    const current = ()=>panel.isConnected && activeModal==="ai-draft" && active===id && !note && editable();
+    const input = $("#draft"), button = $("#composer .ai-draft");
+    if (!input || !button || !chat || !editable() || note || !profile.aiDrafts || button.disabled) return;
+    const original = draftValue(input);
+    const status = document.createElement("span");
+    status.className = "draft-thinking";
+    status.setAttribute("role", "status");
+    status.textContent = "Думаю";
+    button.before(status);
+    button.disabled = true;
+    const changed = () => { status.remove(); button.disabled = false; };
+    input.addEventListener("input", changed, {once:true});
+    const current = () => status.isConnected && input === $("#draft") && active === id && !note && editable();
     try {
       const result = await api("chats/"+encodeURIComponent(id)+"/draft-suggestion","POST",{},chat);
-      if (!current()) return;
-      panel.removeAttribute("role");
-      panel.innerHTML='<label class="formfield">Черновик ответа<textarea rows="5"></textarea></label><button class="primary" type="button">Вставить в сообщение</button>';
-      const editor=panel.querySelector("textarea");
-      editor.value=result.text;
-      editor.focus();
-      panel.querySelector("button").onclick=()=>{
-        if (!current() || !editor.value.trim()) return;
-        const text=editor.value.trim();
-        closeModal();
-        const input=$("#draft"), value=draftValue();
-        const combined=value?value+"\n"+text:text;
-        syncDraft(input,combined,{start:combined.length,end:combined.length},true);
-        input.focus();
-      };
+      if (!current() || draftValue(input) !== original) return;
+      const text = original ? original+"\n"+result.text : result.text;
+      if (text.length > 4000) return toast("Черновик не помещается в сообщение. Сократите текст и повторите.");
+      const focus = document.activeElement;
+      const restoreFocus = focus === button || focus === input || focus === document.body;
+      syncDraft(input,text,restoreFocus ? {start:text.length,end:text.length} : null,true);
+      if (restoreFocus) input.focus({preventScroll:true});
     } catch (error) {
-      if (!current()) return;
-      panel.textContent=error.message+" ";
-      const retry=document.createElement("button");
-      retry.type="button";retry.dataset.act="ai-draft";retry.className="actionlink";retry.textContent="Повторить";
-      panel.append(retry);
+      if (current()) toast(error.message);
+    } finally {
+      input.removeEventListener("input", changed);
+      if (status.isConnected) changed();
     }
     return;
   }

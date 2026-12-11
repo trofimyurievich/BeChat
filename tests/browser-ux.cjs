@@ -1461,8 +1461,11 @@ async function aiDraftPreview(browser) {
       chats[0].messages=messages;
       try {
         if(touch) await page.setViewportSize({width:390,height:844});
+        let release;
+        const pending = new Promise(resolve => { release = resolve; });
         await page.route("**/api/chats/0/draft-suggestion*",async route=>{
           assert.deepEqual(route.request().postDataJSON(),{});
+          await pending;
           const result=await api("chats/0/draft-suggestion?lead=102",{});
           return route.fulfill({json:result});
         });
@@ -1471,16 +1474,28 @@ async function aiDraftPreview(browser) {
         const lightning = page.getByRole("button", { name: "Предложить ответ" });
         assert.ok(await inside(lightning));
         await use(lightning,touch);
-        const editor=page.locator("#modalbody textarea");
-        await editor.waitFor();
-        assert.equal(await editor.inputValue(),"Есть новости по договору?)");
-        assert.equal(await page.locator("#draft").textContent(),"");
-        await editor.fill("Как прошло согласование?)");
-        await shot(page,"ai-draft-preview-"+(touch?"mobile":"desktop"));
-        await use(page.getByRole("button",{name:"Вставить в сообщение"}),touch);
-        assert.equal(await page.locator("#draft").textContent(),"Как прошло согласование?)");
-        assert.ok(await page.locator("#draft").evaluate(el => el === document.activeElement));
-        console.log("AI draft preview with 50-message Cloudflare request",page.viewportSize());
+        await page.getByText("Думаю",{exact:true}).waitFor();
+        assert.ok(await lightning.isDisabled());
+        await shot(page,"thinking-"+(touch?"mobile":"desktop"));
+        release();
+        await page.waitForFunction(()=>document.querySelector("#draft")?.textContent==="Есть новости по договору?)");
+        assert.equal(await page.locator(".draft-thinking").count(),0);
+        assert.equal(await page.locator("#modalbody textarea").count(),0);
+        await shot(page,"ai-draft-inline-"+(touch?"mobile":"desktop"));
+        let finishLate;
+        const delayed = new Promise(resolve => { finishLate = resolve; });
+        await page.route("**/api/chats/0/draft-suggestion*",async route=>{
+          await delayed;
+          await route.fulfill({json:{text:"Устаревшее предложение"}});
+        });
+        await use(lightning,touch);
+        await page.locator(".draft-thinking").waitFor();
+        await page.locator("#draft").fill("Пишу свой ответ");
+        const response = page.waitForResponse(r=>r.url().includes("/draft-suggestion"));
+        finishLate();
+        await response;
+        assert.equal(await page.locator("#draft").textContent(),"Пишу свой ответ");
+        assert.ok(await lightning.isEnabled());
       } finally {await page.close();}
     }
     const requests=fs.readFileSync(server.events,"utf8").trim().split("\n").map(line=>JSON.parse(line));

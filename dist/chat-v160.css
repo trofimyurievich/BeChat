@@ -592,3 +592,16 @@ button:is([aria-label^="Закрыть"],[data-act="close"],[data-act="clearatta
 }
 .archive-refresh button {min-height:32px}
 @media (min-width:641px) {.inbox .archive-refresh {display:none}}
+
+.draft-thinking { flex: none; align-self: center; color: var(--muted); font-size: .875rem; }
+@media (prefers-reduced-motion: no-preference) {
+  @supports (background-clip: text) {
+    .draft-thinking {
+      background: linear-gradient(105deg, var(--muted) 32%, var(--ink) 50%, var(--muted) 68%) 100% 0 / 240% 100%;
+      background-clip: text;
+      color: transparent;
+      animation: draft-thinking-shimmer 1.65s ease-in-out infinite;
+    }
+  }
+}
+@keyframes draft-thinking-shimmer { to { background-position: -65% 0; } }
