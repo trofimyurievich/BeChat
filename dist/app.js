@@ -1113,7 +1113,7 @@ function renderCompose() {
   if (BeChatMedia.preserve(active,note) || BeChatAttachments.preserve(active,note)) return;
   const draft = draftBag()[active] || "";
   const markup=
-    `<div class="composewrap${note?" note-compose":""}"><div class="composeactions"><button class="actionlink ${!note ? "sel" : ""}" data-act="message" aria-pressed="${!note}">${icon("chat")}Сообщение</button><button class="actionlink ${note ? "sel" : ""}" data-act="note" aria-pressed="${note}">${icon("lock")}Заметка</button><button class="actionlink last" data-act="templates">${icon("bolt")}Шаблоны</button></div>${attachment || reply ? `<div class="attached">${icon(attachment ? "attach" : "reply")}${reply && !attachment ? `${reply.photo?`<img alt="" data-photo="${esc(reply.photo)}">`:""}<span><strong>${esc(reply.author)}</strong>${esc(reply.text)}</span>` : esc(attachment?.name)}${btn("clearattach", "close", "Убрать")}</div>` : ""}<div class="format-tools" role="toolbar" aria-label="Форматирование текста" hidden></div><div class="composebox">${c().channel === "SMS" && !note ? btn("sms-time", "clock", "Запланировать SMS") : btn("attach", "attach", "Прикрепить файл")}<div id="draft" class="draft-input" role="textbox" aria-multiline="true" aria-label="${note ? "Текст заметки" : "Текст сообщения"}" contenteditable="plaintext-only" data-placeholder="${note ? "Заметка для коллег…" : "Сообщение…"}"></div>${btn("emoji", "smile", "Эмодзи")}${note?'<button class="primary save-note" data-act="send">Сохранить заметку</button>':btn("send","send","Отправить","icon send")}</div>${c().channel === "SMS" && !note ? '<div class="sms-meter" id="sms-meter"></div>' : ""}</div>`;
+    `<div class="composewrap${note?" note-compose":""}"><div class="composeactions"><button class="actionlink ${!note ? "sel" : ""}" data-act="message" aria-pressed="${!note}">${icon("chat")}Сообщение</button><button class="actionlink ${note ? "sel" : ""}" data-act="note" aria-pressed="${note}">${icon("lock")}Заметка</button><button class="actionlink last" data-act="templates">${icon("bolt")}Шаблоны</button></div>${attachment || reply ? `<div class="attached">${icon(attachment ? "attach" : "reply")}${reply && !attachment ? `${reply.photo?`<img alt="" data-photo="${esc(reply.photo)}">`:""}<span><strong>${esc(reply.author)}</strong>${esc(reply.text)}</span>` : esc(attachment?.name)}${btn("clearattach", "close", "Убрать")}</div>` : ""}<div class="format-tools" role="toolbar" aria-label="Форматирование текста" hidden></div><div class="composebox">${c().channel === "SMS" && !note ? btn("sms-time", "clock", "Запланировать SMS") : btn("attach", "attach", "Прикрепить файл")}<div id="draft" class="draft-input" role="textbox" aria-multiline="true" aria-label="${note ? "Текст заметки" : "Текст сообщения"}" contenteditable="plaintext-only" data-placeholder="${note ? "Заметка для коллег…" : "Сообщение…"}"></div>${!note ? btn("gemini","bolt","Предложить ответ с Gemini","icon gemini-draft") : ""}${btn("emoji", "smile", "Эмодзи")}${note?'<button class="primary save-note" data-act="send">Сохранить заметку</button>':btn("send","send","Отправить","icon send")}</div>${c().channel === "SMS" && !note ? '<div class="sms-meter" id="sms-meter"></div>' : ""}</div>`;
   const previous=$("#draft"), sameDraft=previous?.dataset.key===draftKey();
   if (sameDraft && composerLayout===markup) {
     if (draft!==draftValue()) writeDraft(previous,draft);
@@ -1716,6 +1716,38 @@ async function showFeedback(kind="") {
   el.scrollTop=el.scrollHeight;
 }
 async function handle(act, trigger) {
+  if (act === "gemini") {
+    const chat = c(), id = active;
+    if (!chat || !editable() || note) return;
+    modal("Предложить ответ",'<p role="status">Gemini читает переписку…</p>',"gemini");
+    const panel = $("#modalbody").firstElementChild;
+    const current = ()=>panel.isConnected && activeModal==="gemini" && active===id && !note && editable();
+    try {
+      const result = await api("chats/"+encodeURIComponent(id)+"/draft-suggestion","POST",{},chat);
+      if (!current()) return;
+      panel.removeAttribute("role");
+      panel.innerHTML='<label class="formfield">Черновик ответа<textarea rows="5"></textarea></label><button class="primary" type="button">Вставить в сообщение</button>';
+      const editor=panel.querySelector("textarea");
+      editor.value=result.text;
+      editor.focus();
+      panel.querySelector("button").onclick=()=>{
+        if (!current() || !editor.value.trim()) return;
+        const text=editor.value.trim();
+        closeModal();
+        const input=$("#draft"), value=draftValue();
+        const combined=value?value+"\n"+text:text;
+        syncDraft(input,combined,{start:combined.length,end:combined.length},true);
+        input.focus();
+      };
+    } catch (error) {
+      if (!current()) return;
+      panel.textContent=error.message+" ";
+      const retry=document.createElement("button");
+      retry.type="button";retry.dataset.act="gemini";retry.className="actionlink";retry.textContent="Повторить";
+      panel.append(retry);
+    }
+    return;
+  }
   if(act==="broadcast")return openBroadcast();
   if(act==="feedback")return showFeedback();
   if(act==="feedback-back"){feedbackOpen=false;document.body.classList.remove("chat-open");render();return;}

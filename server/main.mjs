@@ -1,3 +1,4 @@
+import { draftRequest, readDraft } from "./gemini-draft.mjs";
 import { openDealTasks } from "./open-deal-tasks.mjs";
 import { companyPeerReader } from "./peer-access.mjs";
 import release from "../package.json" with { type: "json" };
@@ -1912,6 +1913,36 @@ async function route(req, res) {
       if (!tid || !title || !text) bad(400, "Заполните шаблон");
       run("INSERT OR REPLACE INTO templates VALUES(?,?,?)", tid, title, text);
       return json(res, { ok: true });
+    }
+    const aiRoute = path.match(/^\/api\/chats\/([^/]+)\/draft-suggestion$/);
+    if (aiRoute && method === "POST") {
+      const row = await scopedChat(aiRoute[1]);
+      if (u.role === "observer" || (row.owner === corporateOwner
+          ? !canSendCorporate(u,row,await card())
+          : JSON.parse(row.meta).accountId && !personalAllowed(u))) bad(403,"Нет права писать в этот диалог");
+      const key = process.env.GEMINI_API_KEY;
+      const model = process.env.GEMINI_MODEL;
+      if (!key || !model || !/^[a-z0-9.-]+$/.test(model)) bad(503,"Администратору нужно подключить Gemini");
+      const rows = many(`SELECT m.body,v.edited_text FROM messages m
+        LEFT JOIN message_views v ON v.message=m.id AND v.login=?
+        WHERE m.chat=? AND COALESCE(v.hidden,0)=0
+          AND json_extract(m.body,'$.side') IN ('in','out')
+          AND COALESCE(json_extract(m.body,'$.status'),'') NOT IN ('failed','scheduled','queued','sending')
+        ORDER BY json_extract(m.body,'$.at') DESC,m.rowid DESC LIMIT 50`,u.login,row.id);
+      if (!rows.length) bad(409,"В переписке пока нет сообщений");
+      const history = rows.reverse().map(({body,edited_text})=>{
+        const m=JSON.parse(body);
+        return {...m,text:edited_text ?? m.text};
+      });
+      const response = await fetch("https://generativelanguage.googleapis.com/v1beta/models/"+model+":generateContent",{
+        method:"POST",headers:{"Content-Type":"application/json","x-goog-api-key":key},
+        body:JSON.stringify(draftRequest(history)),signal:AbortSignal.timeout(30000),
+      });
+      if (!response.ok) bad(response.status===429?429:502,response.status===429?"Лимит Gemini исчерпан. Попробуйте позже":"Gemini временно недоступен");
+      const result = await response.json();
+      await scopedChat(row.id);
+      try { return json(res,{text:readDraft(result)}); }
+      catch { bad(502,"Попробуйте ещё раз: Gemini вернул неподходящий текст"); }
     }
     const readRoute=path.match(/^\/api\/chats\/([^/]+)\/read$/);
     if (readRoute && method==="POST") {

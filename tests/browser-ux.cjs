@@ -1382,6 +1382,26 @@ async function entry(browser) {
   console.log("entry", survey ? JSON.stringify(elapsed) : "ready without an animation gate");
 }
 
+async function geminiPreview(browser) {
+  for (const touch of [false,true]) {
+    const {page}=await fixture(browser,touch);
+    try {
+      if(touch) await page.setViewportSize({width:390,height:844});
+      await page.route("**/api/chats/*/draft-suggestion*",route=>route.fulfill({json:{text:"По договору есть новости?)"}}));
+      await loaded(page);
+      await use(page.locator('[data-chat="0"]'),touch);
+      await use(act(page,"gemini"),touch);
+      const editor=page.locator("#modalbody textarea");
+      await editor.waitFor();
+      assert.equal(await editor.inputValue(),"По договору есть новости?)");
+      assert.equal(await page.locator("#draft").textContent(),"");
+      await editor.fill("Как прошло согласование?)");
+      await use(page.getByRole("button",{name:"Вставить в сообщение"}),touch);
+      assert.equal(await page.locator("#draft").textContent(),"Как прошло согласование?)");
+      console.log("Gemini editable preview",page.viewportSize());
+    } finally {await page.close();}
+  }
+}
 async function historyRetry(browser) {
   for (const touch of [false,true]) {
     const {page,chats,controls,errors}=await fixture(browser,touch);
@@ -1446,6 +1466,8 @@ async function historyRetry(browser) {
   const browser = channel === "webkit" ? await webkit.launch() : await chromium.launch({ channel, args });
   try {
     console.log("browser", channel, browser.version());
+    if (process.env.BECHAT_GEMINI_ONLY === "1") return await geminiPreview(browser);
+    await geminiPreview(browser);
     if (process.env.BECHAT_HISTORY_ONLY === "1") return await historyRetry(browser);
     await historyRetry(browser);
     if (process.env.BECHAT_UX_PHOTO_ONLY === "1") return await photoCaptionMatrix(browser);

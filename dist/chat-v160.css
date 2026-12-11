@@ -577,3 +577,4 @@ button:is([aria-label^="Закрыть"],[data-act="close"],[data-act="clearatta
   animation: history-spin .75s linear infinite;
 }
 @keyframes history-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion:no-preference){.gemini-draft:is(:hover,:focus-visible) svg{animation:gemini-glint .55s ease-out}} @keyframes gemini-glint{50%{fill:currentColor}}
