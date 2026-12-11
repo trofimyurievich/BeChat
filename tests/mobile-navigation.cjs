@@ -129,7 +129,7 @@ async function portrait(browser, observer) {
     await viewport(p, width, height);
     await screenshot(p, (observer ? "observer-" : "") + width + "x" + height);
     await checkNavigation(p, observer);
-    assert.equal(await p.locator('[data-act="new"]').isVisible(), !observer);
+    assert.equal(await p.locator('[data-act="new"]').isVisible(), false, "Workspace dialogs start from an authorized deal");
     await act("archive");
     assert.equal(await p.locator("#listtitle").innerText(), "Архив");
     assert.equal(await p.locator(".chatrow").count(), 1);

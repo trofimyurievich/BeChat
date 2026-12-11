@@ -98,6 +98,7 @@ export async function normalizeVoice(input) {
 
 let transcribing=false;
 const transcripts=new Map();
+export const cachedVoiceText = file => transcripts.get(file)?.text;
 export async function voiceText(file, load) {
   if (transcripts.has(file)) return transcripts.get(file);
   if (transcribing) fail(429,"Распознаётся другая запись. Попробуйте через несколько секунд");

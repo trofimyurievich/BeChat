@@ -378,6 +378,7 @@ async function api(path, method = "GET", data, chat) {
   const request = (value) => fetch(scopedPath("/api/" + path,chat), {
     method,
     ...(method==="POST" && path.endsWith("/messages") ? {signal:AbortSignal.timeout(120000)} :
+      path.endsWith("/draft-suggestion") ? {signal:AbortSignal.timeout(35000)} :
       path==="feedback" || path==="my-polls" || path.startsWith("broadcasts") || path.startsWith("state?") || path==="deal-channels" || path==="deal-open"
         ? {signal:AbortSignal.timeout(30000)} : {}),
     headers: {
@@ -1719,7 +1720,7 @@ async function handle(act, trigger) {
   if (act === "gemini") {
     const chat = c(), id = active;
     if (!chat || !editable() || note || !profile.geminiDrafts) return;
-    modal("Предложить ответ",'<p role="status">Gemini читает переписку…</p>',"gemini");
+    modal("Предложить ответ",'<div role="status">Gemini читает переписку…</div>',"gemini");
     const panel = $("#modalbody").firstElementChild;
     const current = ()=>panel.isConnected && activeModal==="gemini" && active===id && !note && editable();
     try {

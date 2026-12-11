@@ -8,7 +8,7 @@ import { createBroadcasts } from "./broadcasts.mjs";
 import { crmId, dealReader, workspaceReader, relatedDealReader, matchesDeal, phoneNumber, recipientChoices } from "./deal-access.mjs";
 import { restoreMaxChats } from "./max-reconnect.mjs";
 import { makeCard, cardPages, cardAnnouncement } from "./cards.mjs";
-import { searchGifs, getAnimation, normalizeVoice, voiceText } from "./media.mjs";
+import { searchGifs, getAnimation, normalizeVoice, voiceText, cachedVoiceText } from "./media.mjs";
 import { createReadReceipts } from "./receipts.mjs";
 import { createAuth, authConfig } from "./auth.mjs";
 import { legacyMedia, seal, unseal } from "./accounts.mjs";
@@ -1968,7 +1968,7 @@ async function route(req, res) {
       if (!rows.length) bad(409,"В переписке пока нет сообщений");
       const history = rows.reverse().map(({body,edited_text})=>{
         const m=JSON.parse(body);
-        return {...m,text:edited_text ?? m.text};
+        return {...m,text:edited_text ?? m.text,transcript:m.transcript || cachedVoiceText(m.file?.id)};
       });
       const response = await fetch("https://generativelanguage.googleapis.com/v1beta/models/"+model+":generateContent",{
         method:"POST",headers:{"Content-Type":"application/json","x-goog-api-key":key},

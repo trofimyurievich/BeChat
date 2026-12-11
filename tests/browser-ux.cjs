@@ -245,7 +245,7 @@ async function messageActionsTouch(browser, mobileInput) {
     const reply = panel.getByRole("button", { name: "Ответить", exact: true });
     assert.ok(await reply.evaluate(button => button === document.activeElement), "Touch release must preserve the initial menu focus");
     const forward = panel.getByRole("button", { name: "Переслать", exact: true });
-    await page.waitForFunction(() => document.querySelector('#message-menu [data-menu="forward"]')?.matches(":hover"));
+    assert.equal(await panel.locator("button:hover:not(:focus-visible)").evaluateAll(buttons => buttons.some(button => getComputedStyle(button).backgroundColor !== "rgba(0, 0, 0, 0)")), false, "Touch release leaves no command highlighted");
     const forwardBackground = () => forward.evaluate(async button => {
       await Promise.allSettled(button.getAnimations().map(animation => animation.finished));
       return getComputedStyle(button).backgroundColor;
@@ -790,7 +790,7 @@ async function photoCaptions(browser, mode) {
     const row = id => scope.locator('#thread [data-mid="' + id + '"]');
     for (const { id } of pictures) {
       const bubble = row(id).locator(".bubble");
-      const image = bubble.locator(".picture-open img");
+      const image = bubble.locator(".picture-open");
       await image.scrollIntoViewIfNeeded();
       const loadedImage = bubble.locator(".picture-open img[src]");
       await loadedImage.evaluate(el => {
@@ -809,7 +809,7 @@ async function photoCaptions(browser, mode) {
         const style = getComputedStyle(el);
         return {
           bubble: el.getBoundingClientRect().toJSON(),
-          frame: get(".picture-open"),
+          frame: get(".picture-open"), viewportHeight: innerHeight,
           image: { width: photo.naturalWidth * scale, height: photo.naturalHeight * scale, fit: getComputedStyle(photo).objectFit },
           caption: get(".message-caption"),
           meta: get(".meta"),
@@ -830,13 +830,23 @@ async function photoCaptions(browser, mode) {
     for (const picture of pictures) {
       const rect = metrics.get(picture.id);
       assert.equal(rect.image.fit, "contain");
-      assert.ok(near(rect.image.width, rect.bubble.width - rect.inset), picture.id + ": visible photo fills bubble");
-      assert.ok(near(rect.image.width, rect.frame.width) && near(rect.image.height, rect.frame.height), picture.id + ": no letterbox");
-      assert.ok(Math.abs(rect.frame.width / rect.frame.height - picture.width / picture.height) < .02, picture.id + ": original ratio");
+      assert.ok(Math.abs(rect.image.width / rect.image.height - picture.width / picture.height) < .02,
+        picture.id + ": displayed photo keeps its original ratio");
+      assert.ok(near(rect.frame.width, rect.bubble.width - rect.inset),
+        picture.id + ": photo frame fills the inner bubble");
+      assert.ok(rect.image.width <= rect.frame.width + 1 && rect.image.height <= rect.frame.height + 1,
+        picture.id + ": displayed photo fits without crop");
       if (rect.caption) {
-        assert.ok(near(rect.caption.x, rect.frame.x) && near(rect.caption.width, rect.frame.width), picture.id + ": caption shares photo width");
+        const heightLimit = Math.min(430, rect.viewportHeight * .54);
+        const scale = Math.min(rect.frame.width / picture.width, heightLimit / picture.height);
+        assert.ok(near(rect.image.width, picture.width * scale) && near(rect.image.height, picture.height * scale),
+          picture.id + ": captioned photo uses the available width up to the preview height cap");
+        assert.ok(near(rect.caption.x, rect.frame.x) && near(rect.caption.width, rect.frame.width), picture.id + ": caption shares frame width");
         assert.ok(near(rect.caption.top, rect.frame.bottom), picture.id + ": caption follows photo");
         assert.ok(rect.meta.top >= rect.caption.bottom, picture.id + ": metadata follows caption");
+      } else {
+        assert.ok(near(rect.image.width, rect.frame.width) && near(rect.image.height, rect.frame.height),
+          picture.id + ": uncaptioned photo has no letterbox");
       }
       assert.ok(rect.meta.right <= rect.bubble.right && rect.meta.bottom <= rect.bubble.bottom);
     }
@@ -859,11 +869,11 @@ async function photoCaptions(browser, mode) {
     const viewer = scope.getByRole("dialog", { name: "portrait.png" });
     await viewer.locator("img").waitFor();
     assert.equal(await viewer.locator("img").evaluate(el => el.naturalWidth), 600);
+    const download = page.waitForEvent("download");
+    await use(viewer.getByRole("link", { name: "Скачать фото", exact: true }), touch);
+    assert.deepEqual(await fs.promises.readFile(await (await download).path()), bytes.portrait);
     await viewer.getByRole("button", { name: "Закрыть фото", exact: true }).press("Enter");
     await viewer.waitFor({state:"hidden"});
-    const download = page.waitForEvent("download");
-    await use(portrait.getByRole("button", { name: "Скачать portrait.png" }), touch);
-    assert.deepEqual(await fs.promises.readFile(await (await download).path()), bytes.portrait);
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 }
@@ -1312,15 +1322,14 @@ async function libraryPlacement(browser) {
     const library = page.getByRole("region", { name: "Эмодзи, GIF и стикеры" });
     const dismiss = library.getByRole("button", { name: "Закрыть" });
     await library.getByRole("button", {name:"GIF",exact:true}).tap();
-    const position = () => library.evaluate(el => getComputedStyle(el).position);
     const input = library.getByRole("searchbox", { name: "Поиск GIF" });
     await library.getByRole("button", { name: "GIF 0", exact: true }).waitFor();
-    assert.equal(await position(), "static");
+    assert.ok(await inside(dismiss));
     const query = page.waitForResponse(res => new URL(res.url()).searchParams.get("q") === "тест");
     await input.fill("Тест");
     await (await query).finished();
     await page.setViewportSize({ width: 390, height: 844 });
-    assert.equal(await position(), "absolute");
+    assert.ok(await inside(dismiss));
     assert.equal(await input.inputValue(), "Тест");
     assert.ok(await input.evaluate(el => document.activeElement === el));
     assert.ok(await page.locator(".composebox").evaluate(el => el.clientWidth > 320));
@@ -1332,26 +1341,10 @@ async function libraryPlacement(browser) {
     await page.setViewportSize({ width: 320, height: 320 });
     assert.ok(await inside(dismiss));
     assert.ok(await inside(input));
-    if (channel === "chrome" && !await inside(more)) {
-      const { x, y, height } = await library.boundingBox();
-      const cdp = await page.context().newCDPSession(page);
-      await library.evaluate(el => {
-        el.addEventListener("scrollend", () => { el.dataset.swipeFinished = "true"; }, { once: true });
-      });
-      await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x:x+6, y:y+height-12 }] });
-      for (let i=1;i<=8;i++) {
-        await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x:x+6, y:y+height-12-i*7 }] });
-      }
-      await cdp.send("Input.dispatchTouchEvent", { type:"touchEnd", touchPoints:[] });
-      await page.locator('#composer-media-picker[data-swipe-finished="true"]').waitFor();
-      await page.waitForFunction(() => {
-        const el = document.querySelector(".animation-picker .next");
-        const rect = el.getBoundingClientRect();
-        return el.contains(document.elementFromPoint(rect.x+rect.width/2, rect.y+rect.height/2));
-      });
-      const box = await more.boundingBox();
-      await page.touchscreen.tap(box.x+box.width/2, box.y+box.height/2);
-    } else await more.tap();
+    assert.ok(await inside(more));
+    const grid = library.locator(".animation-grid");
+    assert.ok(await grid.evaluate(el => el.clientHeight >= 32 && el.scrollHeight > el.clientHeight));
+    await more.tap();
     await library.getByRole("button", { name: "GIF 18", exact: true }).waitFor();
     await shot(page, "composer-library-320x320");
     await page.keyboard.press("Escape");
@@ -1383,25 +1376,53 @@ async function entry(browser) {
 }
 
 async function geminiPreview(browser) {
-  for (const touch of [false,true]) {
-    const {page}=await fixture(browser,touch);
-    try {
-      if(touch) await page.setViewportSize({width:390,height:844});
-      await page.route("**/api/chats/*/draft-suggestion*",route=>route.fulfill({json:{text:"По договору есть новости?)"}}));
-      await loaded(page);
-      await use(page.locator('[data-chat="0"]'),touch);
-      await use(act(page,"gemini"),touch);
-      const editor=page.locator("#modalbody textarea");
-      await editor.waitFor();
-      assert.equal(await editor.inputValue(),"По договору есть новости?)");
-      assert.equal(await page.locator("#draft").textContent(),"");
-      await editor.fill("Как прошло согласование?)");
-      await use(page.getByRole("button",{name:"Вставить в сообщение"}),touch);
-      assert.equal(await page.locator("#draft").textContent(),"Как прошло согласование?)");
-      console.log("Gemini editable preview",page.viewportSize());
-    } finally {await page.close();}
-  }
+  const {httpFixture}=await import("./http-fixture.mjs");
+  const server=await httpFixture(undefined,{deals:true,gemini:true});
+  try {
+    const key=await server.internalGemini("PUT",{apiKey:"synthetic-gemini-key-for-ci"});
+    assert.equal(key.status,200);
+    const api=await server.login(33);
+    const messages=Array.from({length:50},(_,i)=>({
+      id:"gemini-"+i,at:new Date(Date.UTC(2026,11,4,10,i)).toISOString(),
+      side:i%2?"out":"in",status:"sent",text:i===48?"Договор проверят через неделю.":"Обсуждение договора "+i,
+    }));
+    server.db.prepare("INSERT INTO chats VALUES(?,?,?,?,?)").run(
+      "0","Telegram","qa","amo:501:33",JSON.stringify({name:"QA",phone:"+79990000001"}),
+    );
+    const insert=server.db.prepare("INSERT INTO messages VALUES(?,?,?,?)");
+    for(const message of messages)insert.run(message.id,"0",null,JSON.stringify(message));
+
+    for (const touch of [false,true]) {
+      const {page,controls,chats}=await fixture(browser,touch);
+      controls.profile={geminiDrafts:true};
+      chats[0].messages=messages;
+      try {
+        if(touch) await page.setViewportSize({width:390,height:844});
+        await page.route("**/api/chats/0/draft-suggestion*",async route=>{
+          assert.deepEqual(route.request().postDataJSON(),{});
+          const result=await api("chats/0/draft-suggestion?lead=102",{});
+          return route.fulfill({json:result});
+        });
+        await loaded(page);
+        await use(page.locator('[data-chat="0"]'),touch);
+        await use(act(page,"gemini"),touch);
+        const editor=page.locator("#modalbody textarea");
+        await editor.waitFor();
+        assert.equal(await editor.inputValue(),"Есть новости по договору?)");
+        assert.equal(await page.locator("#draft").textContent(),"");
+        await editor.fill("Как прошло согласование?)");
+        await shot(page,"gemini-preview-"+(touch?"mobile":"desktop"));
+        await use(page.getByRole("button",{name:"Вставить в сообщение"}),touch);
+        assert.equal(await page.locator("#draft").textContent(),"Как прошло согласование?)");
+        console.log("Gemini editable preview with 50-message server request",page.viewportSize());
+      } finally {await page.close();}
+    }
+    const requests=fs.readFileSync(server.events,"utf8").trim().split("\n").map(line=>JSON.parse(line));
+    assert.equal(requests.length,2);
+    for(const {history} of requests)assert.deepEqual(history.map(entry=>entry.text),messages.map(message=>message.text));
+  } finally {await server.close();}
 }
+
 async function historyRetry(browser) {
   for (const touch of [false,true]) {
     const {page,chats,controls,errors}=await fixture(browser,touch);

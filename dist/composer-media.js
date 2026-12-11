@@ -5,7 +5,10 @@ const BeChatMedia = (() => {
   function positionPicker() {
     const opener=$("#composer [data-act='emoji']");
     if (!panel?.parentElement || !opener) return;
-    const inset=panel.parentElement.getBoundingClientRect().right-opener.getBoundingClientRect().right;
+    const dialog=panel.parentElement.getBoundingClientRect();
+    const composer=$("#composer").getBoundingClientRect();
+    const inset=dialog.right-opener.getBoundingClientRect().right;
+    panel.style.setProperty("--picker-bottom",Math.max(8,Math.round(dialog.bottom-composer.top)+8)+"px");
     panel.style.setProperty("--picker-right",Math.max(8,Math.round(inset))+"px");
   }
   const elapsed=ms=>Math.floor(ms/60000)+":"+String(Math.floor(ms/1000)%60).padStart(2,"0");
@@ -173,7 +176,7 @@ const BeChatMedia = (() => {
     host.className="animation-picker";host.setAttribute("aria-label","Эмодзи, GIF и стикеры");
     host.innerHTML='<header><button data-type="emoji">Эмодзи</button><button data-type="sticker">Стикеры</button><button data-type="gif">GIF</button><button class="icon dismiss" aria-label="Закрыть">×</button></header><div class="emoji-groups" role="group" aria-label="Категории эмодзи" hidden></div><input type="search" maxlength="100"><div class="animation-grid"></div><footer><span role="status" tabindex="-1"></span><button class="next" hidden>Ещё</button><button class="retry" hidden>Повторить загрузку</button></footer>';
     const body=$("#dialog .chatbody");
-    body.append(host);
+    body.parentElement.append(host);
     positionPicker();
     pickerPosition.observe(body);
     pickerPosition.observe($("#composer"));
