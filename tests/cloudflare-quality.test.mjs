@@ -38,7 +38,7 @@ for (const item of cases) {
     const text=readDraft(await response.json());
     assert.match(text,item.topic);
     assert.equal(text.includes("?"),item.question,text);
-    if (!item.question) assert.doesNotMatch(text,/подскажите|прояснил[ао]сь ли|есть ли новости/i);
+    if (!item.question) assert.doesNotMatch(text,/уже уточнил|уже проверил|подскажите|прояснил[ао]сь ли|есть ли новости/i);
   });
 }
 
