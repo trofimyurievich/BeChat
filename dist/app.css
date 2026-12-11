@@ -768,6 +768,7 @@ a.dealbox:hover {border-color:var(--accent)}
 .dealbox strong {
   display: block;
   font-size: 14px;
+  overflow-wrap: anywhere;
 }
 .stages {
   display: flex;
@@ -814,6 +815,11 @@ a.dealbox:hover {border-color:var(--accent)}
   border: 1px solid var(--line);
   color: var(--accent);
   padding: 3px 9px;
+}
+.pillset .chip {
+  max-inline-size: 100%;
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 .detailsection .fmrow .sectioncap {
   margin: 0;

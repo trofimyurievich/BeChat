@@ -490,6 +490,11 @@ function scheduleWarmup() {
   warmTimer=setTimeout(warmVisibleThreads,60);
 }
 $("#chatlist").addEventListener("scroll",scheduleWarmup,{passive:true});
+let archiveRefreshSession = "", archiveRefreshFailed = false;
+function showArchiveRefreshError(failed) {
+  archiveRefreshFailed = failed;
+  for (const notice of document.querySelectorAll(".archive-refresh")) notice.hidden = !failed;
+}
 async function refresh(earlier) {
   const generation = ++refreshGeneration, session=token;
   const params=stateParams();
@@ -513,7 +518,14 @@ async function refresh(earlier) {
       }
       return false;
     }
+    if (archiveRefreshSession && archiveRefreshSession===session &&
+        [undefined,429,500,502,503,504].includes(error.http)) {
+      if (generation===refreshGeneration && token===session) showArchiveRefreshError(true);
+      return false;
+    }
     if (generation===refreshGeneration && token===session && [403,404,503].includes(error.http)) {
+      archiveRefreshSession="";
+      showArchiveRefreshError(false);
       recentThreads.clear();
       state={...state,chats:[],options:[]};
       if (active) selectDraft("");
@@ -524,6 +536,10 @@ async function refresh(earlier) {
     throw error;
   }
   if (generation !== refreshGeneration || token!==session) return false;
+  if (!earlier && archiveRefreshSession===session) {
+    archiveRefreshSession="";
+    showArchiveRefreshError(false);
+  }
   if (earlier) {
     if (active!==earlier.id) return false;
     historyLimit=earlier.limit;
@@ -1287,7 +1303,7 @@ function crmTaskList(chat) {
       const title=chat.linkedLeadNames?.[task.lead] || "Сделка №"+task.lead;
       const href=esc(crmOrigin)+"/leads/detail/"+esc(task.lead);
       const deadline=taskDeadline.format(task.deadline*1000);
-      return '<li><a class="crm-task" href="'+href+'" target="_blank" rel="noopener noreferrer">'+
+      return '<li><a class="crm-task" data-crm-task="'+esc(task.id)+'" href="'+href+'" target="_blank" rel="noopener noreferrer">'+
         '<strong>'+esc(task.title||"Задача без описания")+'</strong><span class="crm-task-meta">'+
         '<time datetime="'+new Date(task.deadline*1000).toISOString()+'">'+esc(deadline)+'</time>'+
         '<span class="crm-task-deal">'+esc(title)+'</span></span></a></li>';
@@ -1322,8 +1338,13 @@ function renderDetails() {
     (!detailsOpen ? " closed" : innerWidth <= 1180 ? " overlay" : "");
   if (!x || !detailsOpen) {
     d.innerHTML = "";
+    delete d.dataset.chat;
     return;
   }
+  const focused = d.dataset.chat === x.id && d.contains(document.activeElement) ? document.activeElement : null;
+  const taskId = focused?.dataset.crmTask;
+  const action = focused?.dataset.act;
+  d.dataset.chat = x.id;
   const sections=new Set([...d.querySelectorAll("details[open]")].map(item=>item.querySelector("summary")?.textContent));
   d.innerHTML = `<div class="detailshead"><b>Карточка контакта</b>${btn("detailsclose", "close", "Закрыть карточку")}</div><div class="problock">${avatarButton(x)}<h2>${esc(x.name)}</h2><small class="chantext">${channelBadge(x.channel)}${esc(x.channel)}</small></div><section class="detailsection"><div class="sectioncap">${icon("brief")}Сделка</div>${dealCards(x)}<div class="fielditem"><label>Ответственный</label><span>${esc(x.responsibleName || "—")}</span></div></section><section class="detailsection">${modalBtn("media","attach","Файлы и медиа")}${[
     ["Контакт", x.username ? "@" + x.username : x.phone || x.smsNumber || "—"],
@@ -1336,6 +1357,10 @@ function renderDetails() {
       "",
     )}${editable() && x.channel !== "SMS" && (x.phone || (x.channel === "WhatsApp" && x.peer)) && chatChannels().includes("SMS") ? modalBtn("contact-sms", "mail", "Написать SMS") : ""}</section><details class="detailsection"><summary>Теги</summary>${editable() ? btn("tags", "plus", "Изменить теги") : ""}<div class="pillset">${(x.tags || []).map((t) => `<span class="chip">${esc(t)}</span>`).join("") || "<small>Нет тегов</small>"}</div></details><details class="detailsection"><summary>Задачи</summary>${crmTaskList(x)}</details>`;
   for(const item of d.querySelectorAll("details")) item.open=sections.has(item.querySelector("summary")?.textContent);
+  // A refresh may reorder tasks or update their text. A task ID survives both.
+  const next = taskId ? d.querySelector(`[data-crm-task="${CSS.escape(taskId)}"]`) :
+    action ? d.querySelector(`[data-act="${CSS.escape(action)}"]`) : null;
+  next?.focus({preventScroll:true});
 }
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
 function syncMotion() {
@@ -1344,6 +1369,7 @@ function syncMotion() {
 }
 reducedMotion.addEventListener("change", syncMotion);
 function render(scroll = true) {
+  if (archiveRefreshFailed && archiveRefreshSession!==token) showArchiveRefreshError(false);
   if (dealFeedMode) { renderDealFeed(); return; }
   if (!phoneMode) {
     renderRail();
@@ -1808,6 +1834,20 @@ async function handle(act, trigger) {
     render();
     return;
   }
+  if (act === "archive-refresh") {
+    if (!archiveRefreshFailed || archiveRefreshSession!==token || trigger.disabled) return;
+    trigger.disabled=true;
+    try {
+      if (await refresh()!==false) {
+        render(false);
+        if (!document.activeElement || document.activeElement===document.body || document.activeElement===trigger) {
+          const fallback=trigger.closest(".inbox") ? $("#chatlist") : $("#thread");
+          fallback?.focus({preventScroll:true});
+        }
+      }
+    } finally { trigger.disabled=false; }
+    return;
+  }
   if (act === "back") {
     document.body.classList.remove("chat-open");
     ($("#chatlist .chatrow.sel") || $("#chatlist")).focus();
@@ -2010,11 +2050,27 @@ async function handle(act, trigger) {
     );
     return;
   }
-  if (["pinchat", "answer", "archivechat"].includes(act)) {
+  if (act === "archivechat") {
+    if (!editable()) throw Error("Требуются права менеджера");
+    const id = x.id, session = token, archived = !x.archived;
+    const action = trigger;
+    action.disabled=true;
+    try {
+      await api("chats/"+encodeURIComponent(id),"PATCH",{archived},x);
+      if (token!==session) return;
+      const updated=state.chats.find(chat=>chat.id===id);
+      if (updated) updated.archived=archived;
+      if (active===id && action.isConnected && action.closest("#modal")?.open) closeModal();
+      archiveRefreshSession=session;
+      render(false);
+      if (await refresh()!==false) render(false);
+    } finally { action.disabled=false; }
+    return;
+  }
+  if (["pinchat", "answer"].includes(act)) {
     const ops = {
       pinchat: { pinned: !x.pinned },
       answer: { unanswered: x.unanswered ? 0 : 1 },
-      archivechat: { archived: !x.archived },
     };
     await patch(ops[act]);
     closeModal();
@@ -2036,12 +2092,14 @@ async function handle(act, trigger) {
     return;
   }
   if (act === "tags") {
+    trigger?.focus({preventScroll:true});
     modal(
       "Теги контакта",
       form(
         "tags",
         field("Теги через запятую", "tags", (x.tags || []).join(", ")),
       ),
+      "tags",
     );
     return;
   }
@@ -2151,7 +2209,8 @@ async function submit(action, fd) {
     return;
   }
   if (!x) return;
-  if (action === "tags")
+  if (action === "tags") {
+    const editor = $("#modalbody form[data-form='tags']");
     await patch({
       tags: [
         ...new Set(
@@ -2162,6 +2221,11 @@ async function submit(action, fd) {
         ),
       ],
     });
+    if (active !== x.id || activeModal !== "tags" || !$("#modal").open || !editor?.isConnected) return;
+    closeModal();
+    $("#details [data-act='tags']")?.focus({preventScroll:true});
+    return;
+  }
   if (action === "task") {
     if (!get("text")) throw Error("Введите задачу");
     {

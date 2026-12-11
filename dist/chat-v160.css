@@ -578,3 +578,17 @@ button:is([aria-label^="Закрыть"],[data-act="close"],[data-act="clearatta
 }
 @keyframes history-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion:no-preference){.gemini-draft:is(:hover,:focus-visible) svg{animation:gemini-glint .55s ease-out}} @keyframes gemini-glint{50%{fill:currentColor}}
+
+.archive-refresh:not([hidden]) {
+  display:flex;
+  flex-wrap:wrap;
+  align-items:center;
+  gap:4px 12px;
+  padding:6px 12px;
+  flex:none;
+  background:var(--surface);
+  color:var(--ink);
+  font-size:13px;
+}
+.archive-refresh button {min-height:32px}
+@media (min-width:641px) {.inbox .archive-refresh {display:none}}

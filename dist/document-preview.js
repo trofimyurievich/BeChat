@@ -152,18 +152,8 @@ async function openFilePreview(file, opener) {
   if (!reader.open) reader.showModal();
   viewerClose.focus();
   if (media) return loadMediaPreview(s);
+  if (workbook) return loadWorkbookPreview(s);
   try {
-    if(workbook) {
-      const response=await fetch(scopedPath("/api/workbook/"+encodeURIComponent(file.id)),{
-        headers:{Authorization:"Bearer "+token},signal:s.abort.signal,
-      });
-      if(!response.ok)throw Error((await response.json()).error || "Не удалось открыть таблицу");
-      const header=(response.headers.get("x-workbook-sheets")||"").replaceAll("-","+").replaceAll("_","/");
-      s.sheetNames=JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(header),char=>char.charCodeAt(0))));
-      const bytes=await response.arrayBuffer();
-      if(currentPreview(s))await openPdf(s,bytes);
-      return;
-    }
     s.blob = await attachmentBlob(file, s.abort.signal);
     if (!currentPreview(s)) return;
     const bytes = await s.blob.arrayBuffer();
@@ -178,6 +168,39 @@ async function openFilePreview(file, opener) {
           : e.message || "Не удалось открыть документ.",
       );
     }
+  }
+}
+async function loadWorkbookPreview(s) {
+  const { file, opener } = s;
+  const retry = () => {
+    if (currentPreview(s)) void openFilePreview(file, opener);
+  };
+  const failed = () => readerNotice("Предпросмотр таблицы временно недоступен.", { retry });
+  try {
+    const response = await fetch(scopedPath("/api/workbook/" + encodeURIComponent(file.id)), {
+      headers: { Authorization: "Bearer " + token },
+      signal: s.abort.signal,
+    });
+    if (!currentPreview(s)) return;
+    if (!response.ok) {
+      if (response.status >= 500 || [408, 429].includes(response.status)) return failed();
+      const problem = await response.json().catch(() => null);
+      if (currentPreview(s)) {
+        const message = typeof problem?.error === "string" && problem.error
+          ? problem.error : "Не удалось открыть таблицу. Оригинал можно скачать.";
+        readerNotice(message);
+      }
+      return;
+    }
+    const header = (response.headers.get("x-workbook-sheets") || "").replaceAll("-", "+").replaceAll("_", "/");
+    const names = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(header), char => char.charCodeAt(0))));
+    if (!Array.isArray(names) || !names.every(name => typeof name === "string")) return failed();
+    const bytes = await response.arrayBuffer();
+    if (!currentPreview(s)) return;
+    s.sheetNames = names;
+    await openPdf(s, bytes);
+  } catch {
+    if (currentPreview(s)) failed();
   }
 }
 async function loadMediaPreview(s, useTicket = true) {

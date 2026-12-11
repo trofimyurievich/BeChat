@@ -599,7 +599,32 @@ async function documentPreview(browser, touch) {
   const { page, errors, chats } = await fixture(browser, touch, touch ? "ocean" : "dark", true, origin);
   try {
     if (touch) await page.setViewportSize({ width: 320, height: 568 });
-    chats[0].messages.at(-1).files = [file];
+    const other = { id: "other-workbook", name: "Другая книга.xlsx" };
+    chats[0].messages.at(-1).files = [file, other];
+    let attempts = 0;
+    let delayPreview = false;
+    let release, complete;
+    const finished = new Promise(resolve => { complete = resolve; });
+    const resume = new Promise(resolve => { release = resolve; });
+    await page.route("**/api/workbook/test-workbook*", async route => {
+      attempts++;
+      if (attempts === 1) return route.fulfill({ status: 503, json: { error: "Предпросмотр занят" } });
+      if (attempts === 2) return route.fulfill({ status: 503, contentType: "text/html", body: "<html>Unavailable</html>" });
+      if (delayPreview) {
+        await resume;
+        await route.fulfill({ status: 503, json: { error: "Запоздалый ответ" } }).catch(() => {});
+        complete();
+        return;
+      }
+      return route.fallback();
+    });
+    await page.route("**/api/workbook/other-workbook*", route => route.fulfill({
+        path: path.join(__dirname, "fixtures/workbook-preview.pdf"),
+        headers: {
+          "Content-Type": "application/pdf",
+          "X-Workbook-Sheets": Buffer.from(JSON.stringify(["Другой первый лист", "Другой второй лист"])).toString("base64url"),
+        },
+    }));
     await loaded(page, origin);
     if (touch) await page.locator(".chatrow").first().tap();
     const attachment = page.locator('[data-file="test-workbook"]');
@@ -608,6 +633,24 @@ async function documentPreview(browser, touch) {
     assert.equal(await page.getByRole("dialog", { name: "Действия с сообщением" }).isVisible(), false);
     const header = page.locator("#file-preview header");
     const viewer = page.getByRole("dialog", { name: /Поступления за декабрь/ });
+    const retry = viewer.getByRole("button", { name: "Повторить загрузку" });
+    const downloadAction = header.getByRole("button", { name: "Скачать файл" });
+    for (const attempt of [1, 2]) {
+      await retry.waitFor();
+      assert.equal(attempts, attempt);
+      assert.equal(await viewer.getByText("Предпросмотр таблицы временно недоступен.").isVisible(), true);
+      assert.equal(await downloadAction.isVisible(), true);
+      assert.equal(await downloadAction.isEnabled(), true);
+      if (attempt === 2) {
+        await shot(page, touch ? "workbook-retry-mobile" : "workbook-retry-desktop");
+        if (!touch) {
+          const [originalDownload] = await Promise.all([page.waitForEvent("download"), downloadAction.click()]);
+          assert.deepEqual(fs.readFileSync(await originalDownload.path()), original);
+          assert.equal(await retry.isVisible(), true);
+        }
+      }
+      await use(retry, touch);
+    }
     const picker = viewer.getByRole("combobox", { name: "Лист книги" });
     const query = viewer.getByRole("searchbox", { name: "Поиск по листу" });
     const search = viewer.getByRole("button", { name: "Найти" });
@@ -615,6 +658,7 @@ async function documentPreview(browser, touch) {
     const canvas = viewer.locator(".workbook-page canvas");
     const readable = viewer.getByRole("region", { name: "Листы таблицы" }).locator(".viewer-readable-text");
     await readable.filter({ hasText: "Invoice 100" }).waitFor({ state: "attached" });
+    assert.equal(attempts, 3, "Retry requests the same workbook");
     await canvas.waitFor();
     await page.waitForFunction(() => document.querySelector("#viewer-total").textContent === "/ 2");
     await query.fill("Invoice");
@@ -667,6 +711,8 @@ async function documentPreview(browser, touch) {
       await shot(page, "workbook-landscape-844x390");
       await use(header.getByRole("button", { name: "Закрыть предпросмотр" }), touch);
     } else {
+      await picker.selectOption("2");
+      await readable.filter({ hasText: "Receipt 200" }).waitFor({ state: "attached" });
       await viewer.evaluate(dialog => {
         dialog.addEventListener("keydown", event => {
           dialog.dataset.viewerKeyConsumed = String(event.defaultPrevented);
@@ -704,6 +750,20 @@ async function documentPreview(browser, touch) {
       await page.keyboard.press("Escape");
     }
     await viewer.waitFor({ state: "hidden" });
+    delayPreview = true;
+    const pending = page.waitForRequest(request => new URL(request.url()).pathname === "/api/workbook/test-workbook");
+    await use(attachment, touch);
+    await pending;
+    await use(header.getByRole("button", { name: "Закрыть предпросмотр" }), touch);
+    await use(page.locator('[data-file="other-workbook"]'), touch);
+    const nextViewer = page.getByRole("dialog", { name: other.name });
+    await nextViewer.getByRole("option", { name: "Другой второй лист" }).waitFor({ state: "attached" });
+    release();
+    await finished;
+    assert.equal(await nextViewer.getByRole("button", { name: "Повторить загрузку" }).isVisible(), false);
+    await nextViewer.getByRole("combobox", { name: "Лист книги" }).selectOption("2");
+    await nextViewer.locator(".viewer-readable-text").filter({ hasText: "Receipt 200" }).waitFor({ state: "attached" });
+    await use(header.getByRole("button", { name: "Закрыть предпросмотр" }), touch);
     assert.deepEqual(errors, []);
     console.log("workbook", touch ? "touch layout, search and sheet selection" : "keyboard focus and download", "OK");
   } finally {
@@ -1489,8 +1549,21 @@ async function historyRetry(browser) {
   try {
     console.log("browser", channel, browser.version());
     if (process.env.BECHAT_GEMINI_ONLY === "1") return await geminiPreview(browser);
-    await geminiPreview(browser);
+    if (process.env.BECHAT_UX_WORKBOOK_ONLY === "1") {
+      await documentPreview(browser, false);
+      await documentPreview(browser, true);
+      return;
+    }
+    const checkContactCard = () => require("./browser-contact-card.cjs")(browser,{fixture,loaded,use});
+    if (process.env.BECHAT_CONTACT_CARD_ONLY === "1") return await checkContactCard();
+
     if (process.env.BECHAT_HISTORY_ONLY === "1") return await historyRetry(browser);
+    const archiveRecovery = () => require("./browser-archive-recovery.cjs")(browser,{fixture,loaded,use,shot});
+    if (process.env.BECHAT_ARCHIVE_ONLY === "1") return await archiveRecovery();
+
+    await geminiPreview(browser);
+    await archiveRecovery();
+    await checkContactCard();
     await historyRetry(browser);
     if (process.env.BECHAT_UX_PHOTO_ONLY === "1") return await photoCaptionMatrix(browser);
     if (process.env.BECHAT_UX_PROFILE_COMPOSER_ONLY === "1") return await profileAndComposer(browser);

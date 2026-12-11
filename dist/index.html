@@ -112,6 +112,10 @@
             <div class="tabs" id="workspace-tabs" hidden></div>
             <div class="tabs" id="tabs"></div>
           </div>
+          <div class="archive-refresh" hidden>
+          <span role="status">Изменение сохранено. Не удалось обновить диалоги.</span>
+          <button type="button" class="actionlink" data-act="archive-refresh">Повторить загрузку</button>
+        </div>
           <div class="chatlist-wrap">
             <section id="chatlist" class="chatlist" tabindex="0" aria-label="Список диалогов"></section>
             <div class="chat-scroll" aria-hidden="true" hidden><i></i></div>
@@ -125,9 +129,13 @@
       </aside>
       <main id="dialog" class="dialog">
         <header class="chathead" id="chathead"></header>
+        <div class="archive-refresh" hidden>
+          <span role="status">Изменение сохранено. Не удалось обновить диалоги.</span>
+          <button type="button" class="actionlink" data-act="archive-refresh">Повторить загрузку</button>
+        </div>
         <div class="chatbody">
           <div class="wallpaper">
-            <div class="thread" id="thread"></div>
+            <div class="thread" id="thread" tabindex="-1"></div>
           </div>
         </div>
         <div id="composer"></div>
