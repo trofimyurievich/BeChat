@@ -9,19 +9,24 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 
-export async function httpFixture(root = new URL("../",import.meta.url), {deals=false, crm=false, whatsapp=false, feedback=false, gemini=false} = {}) {
+export async function httpFixture(root = new URL("../",import.meta.url), {deals=false, crm=false, whatsapp=false, feedback=false, cloudflare=false} = {}) {
   const dir = mkdtempSync(join(tmpdir(),"bechat-batch-"));
   const events = join(dir,"events.log"), stub = join(dir,"provider.mjs");
   writeFileSync(stub,`import { appendFileSync } from "node:fs";
     globalThis.fetch = async (url,options) => {
-      if (process.env.BECHAT_GEMINI_MODE && String(url).startsWith("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite")) {
-        const key = new Headers(options.headers).get("x-goog-api-key");
-        if (key !== "synthetic-gemini-key-for-ci") return Response.json({}, {status:403});
-        if (!options.method) return Response.json({supportedGenerationMethods:["generateContent"]});
+      if (String(url) === "https://api.cloudflare.com/client/v4/accounts/" + "a".repeat(32) + "/ai/v1/chat/completions") {
+        const token = new Headers(options.headers).get("authorization");
+        if (token !== "Bearer synthetic-cloudflare-token-for-ci") return Response.json({}, {status:403});
         const data = JSON.parse(options.body);
-        const context = JSON.parse(data.contents[0].parts[0].text);
-        appendFileSync(process.env.EVENTS, JSON.stringify(context) + "\\n");
-        return Response.json({candidates:[{finishReason:"STOP",content:{parts:[{text:"Есть новости по договору?)"}]}}]});
+        if (data.model !== "@cf/meta/llama-3.3-70b-instruct-fp8-fast" || options.method !== "POST")
+          return Response.json({}, {status:400});
+        const probe = data.messages.length === 1 && data.messages[0].content === "Reply OK.";
+        if (!probe) {
+          const context = JSON.parse(data.messages[1].content);
+          appendFileSync(process.env.EVENTS, JSON.stringify(context) + "\\n");
+          if (context.history.at(-1).text === "Проверка квоты") return Response.json({}, {status:429});
+        }
+        return Response.json({choices:[{finish_reason:"stop", message:{role:"assistant",content:probe ? "OK" : "Есть новости по договору?)"}}]});
       }
       if (process.env.AMO_TOKEN && String(url)==="https://fixture.amocrm.ru/api/v4/leads/102?with=contacts")
         return Response.json({id:102,responsible_user_id:33,custom_fields_values:[{field_code:"PHONE",values:[{value:"+79990000001"},{value:"+79990000002"}]}]});
@@ -51,7 +56,7 @@ export async function httpFixture(root = new URL("../",import.meta.url), {deals=
     AMO_CLIENT_SECRET:randomUUID(), BECHAT_FOUNDER_ID:"31", BECHAT_ADMIN_IDS:"32", BECHAT_OBSERVER_IDS:"34",
     BECHAT_ACCOUNT_KEY:randomBytes(32).toString("base64"), PUBLIC_ORIGIN:"https://chat.invalid",
     TG_TOKEN:"fixture", TG_WEBHOOK_SECRET:"fixture",
-    ...(gemini ? {BECHAT_GEMINI_MODE:"synthetic",BECHAT_ANALYTICS_TOKEN:randomUUID()} : {}),
+    ...(cloudflare ? {BECHAT_ANALYTICS_TOKEN:randomUUID()} : {}),
     ...(deals ? {AMO_TOKEN:"fixture"} : {}),
     ...(feedback ? { BECHAT_FEEDBACK_BOT_TOKEN:"123:fixture", BECHAT_FEEDBACK_CHAT_ID:"-101" } : {}),
     ...(whatsapp ? { WA_VERSION:"fixture", WA_TOKEN:"fixture", WA_PHONE_ID:"office",
@@ -119,12 +124,12 @@ export async function httpFixture(root = new URL("../",import.meta.url), {deals=
       const signature=createHmac("sha256",env.WA_APP_SECRET).update(JSON.stringify(data)).digest("hex");
       return request("/hooks/whatsapp",data,{"x-hub-signature-256":"sha256="+signature});
     }
-    const internalGemini=(method, data, authenticated=true)=>fetch(base+"/internal/gemini",{
+    const internalCloudflare=(method, data, authenticated=true)=>fetch(base+"/internal/cloudflare-ai",{
       method,headers:{"Content-Type":"application/json",...(authenticated ? {
-        Authorization:"Bearer "+createHmac("sha256",env.BECHAT_ANALYTICS_TOKEN).update("bechat:gemini-settings:v1").digest("hex"),
+        Authorization:"Bearer "+createHmac("sha256",env.BECHAT_ANALYTICS_TOKEN).update("bechat:cloudflare-ai-settings:v1").digest("hex"),
       }: {})},body:data===undefined ? undefined : JSON.stringify(data),signal:AbortSignal.timeout(5000),
     });
-    return { db, boot, stop, close, login, events, receipt, internalGemini };
+    return { db, boot, stop, close, login, events, receipt, internalCloudflare };
   } catch (error) {
     await close();
     throw error;

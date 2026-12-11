@@ -16,16 +16,20 @@ export function draftRequest(messages, now = new Date(), timeZone = "Europe/Mosc
       text: m.transcript || m.text || "[вложение без текста]",
     }));
   if (!history.length) throw Error("Нет переписки для подготовки ответа");
-  return {systemInstruction:{parts:[{text:style}]}, contents:[{role:"user",parts:[{text:JSON.stringify({
-    today:format.format(now),timeZone,history,
-  })}]}]};
+  return [
+    {role: "system", content: style},
+    {role: "user", content: JSON.stringify({today: format.format(now), timeZone, history})},
+  ];
 }
 
+export const model = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
+
 export function readDraft(response) {
-  const candidate=response?.candidates?.[0];
-  const text=candidate?.content?.parts?.filter(p=>!p.thought).map(p=>p.text||"").join("").trim();
-  if(candidate?.finishReason!=="STOP" || !text || text.length>4000) throw Error("Gemini не вернул готовый черновик");
+  const choice = response?.choices?.[0];
+  const text = choice?.message?.content;
+  if (choice?.finish_reason !== "stop" || typeof text !== "string" || !text.trim() || text.length > 4000)
+    throw Error("Получен незавершённый черновик");
   if(/[—]|как языковая модель|надеюсь, это (?:сообщение|письмо) застанет|в рамках нашего взаимодействия|буду рад помочь вам с любыми вопросами/iu.test(text))
     throw Error("Черновик не прошёл проверку стиля");
-  return text;
+  return text.trim();
 }

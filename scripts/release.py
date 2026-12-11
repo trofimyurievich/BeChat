@@ -11,6 +11,8 @@ ROOT = Path(__file__).resolve().parents[1]
 VERSION = json.loads((ROOT / "package.json").read_text(encoding="utf-8"))["version"]
 TOP = (".env.example", ".dockerignore", "Dockerfile", "compose.yaml", "package.json", "package-lock.json", "README.md", "channel-icon.svg")
 
+# Release containing the signed 1.2.3 APK (there is no separate sms-v1.2.3 tag).
+SMS_SOURCE_TAG = "v2.0.0"
 SMS_SHA256 = "a8ea09ccc9eb6fd358ddbde56310b3039c359b588011e9f3b2a308e422b6e4b2"
 
 def check_versions():
@@ -63,7 +65,7 @@ def main():
     args = parser.parse_args()
     sms = check_versions()
     if args.sms_tag:
-        print("sms-v" + sms)
+        print(SMS_SOURCE_TAG)
         return
     if args.official and not args.apk:
         parser.error("--official requires --apk")

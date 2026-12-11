@@ -1436,15 +1436,17 @@ async function entry(browser) {
   console.log("entry", survey ? JSON.stringify(elapsed) : "ready without an animation gate");
 }
 
-async function geminiPreview(browser) {
+async function aiDraftPreview(browser) {
   const {httpFixture}=await import("./http-fixture.mjs");
-  const server=await httpFixture(undefined,{deals:true,gemini:true});
+  const server=await httpFixture(undefined,{deals:true,cloudflare:true});
   try {
-    const key=await server.internalGemini("PUT",{apiKey:"synthetic-gemini-key-for-ci"});
-    assert.equal(key.status,200);
+    const saved = await server.internalCloudflare("PUT", {
+      accountId: "a".repeat(32), apiToken: "synthetic-cloudflare-token-for-ci",
+    });
+    assert.equal(saved.status, 200);
     const api=await server.login(33);
     const messages=Array.from({length:50},(_,i)=>({
-      id:"gemini-"+i,at:new Date(Date.UTC(2026,11,4,10,i)).toISOString(),
+      id:"ai-draft-"+i,at:new Date(Date.UTC(2026,11,4,10,i)).toISOString(),
       side:i%2?"out":"in",status:"sent",text:i===48?"Договор проверят через неделю.":"Обсуждение договора "+i,
     }));
     server.db.prepare("INSERT INTO chats VALUES(?,?,?,?,?)").run(
@@ -1455,7 +1457,7 @@ async function geminiPreview(browser) {
 
     for (const touch of [false,true]) {
       const {page,controls,chats}=await fixture(browser,touch);
-      controls.profile={geminiDrafts:true};
+      controls.profile={aiDrafts:true};
       chats[0].messages=messages;
       try {
         if(touch) await page.setViewportSize({width:390,height:844});
@@ -1466,16 +1468,19 @@ async function geminiPreview(browser) {
         });
         await loaded(page);
         await use(page.locator('[data-chat="0"]'),touch);
-        await use(act(page,"gemini"),touch);
+        const lightning = page.getByRole("button", { name: "Предложить ответ" });
+        assert.ok(await inside(lightning));
+        await use(lightning,touch);
         const editor=page.locator("#modalbody textarea");
         await editor.waitFor();
         assert.equal(await editor.inputValue(),"Есть новости по договору?)");
         assert.equal(await page.locator("#draft").textContent(),"");
         await editor.fill("Как прошло согласование?)");
-        await shot(page,"gemini-preview-"+(touch?"mobile":"desktop"));
+        await shot(page,"ai-draft-preview-"+(touch?"mobile":"desktop"));
         await use(page.getByRole("button",{name:"Вставить в сообщение"}),touch);
         assert.equal(await page.locator("#draft").textContent(),"Как прошло согласование?)");
-        console.log("Gemini editable preview with 50-message server request",page.viewportSize());
+        assert.ok(await page.locator("#draft").evaluate(el => el === document.activeElement));
+        console.log("AI draft preview with 50-message Cloudflare request",page.viewportSize());
       } finally {await page.close();}
     }
     const requests=fs.readFileSync(server.events,"utf8").trim().split("\n").map(line=>JSON.parse(line));
@@ -1548,7 +1553,7 @@ async function historyRetry(browser) {
   const browser = channel === "webkit" ? await webkit.launch() : await chromium.launch({ channel, args });
   try {
     console.log("browser", channel, browser.version());
-    if (process.env.BECHAT_GEMINI_ONLY === "1") return await geminiPreview(browser);
+    if (process.env.BECHAT_AI_DRAFT_ONLY === "1") return await aiDraftPreview(browser);
     if (process.env.BECHAT_UX_WORKBOOK_ONLY === "1") {
       await documentPreview(browser, false);
       await documentPreview(browser, true);
@@ -1561,7 +1566,7 @@ async function historyRetry(browser) {
     const archiveRecovery = () => require("./browser-archive-recovery.cjs")(browser,{fixture,loaded,use,shot});
     if (process.env.BECHAT_ARCHIVE_ONLY === "1") return await archiveRecovery();
 
-    await geminiPreview(browser);
+    await aiDraftPreview(browser);
     await archiveRecovery();
     await checkContactCard();
     await historyRetry(browser);
