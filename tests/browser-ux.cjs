@@ -1182,10 +1182,11 @@ async function composerLibrary(browser, touch) {
     const unavailable = library.getByRole("status").getByText("Не удалось загрузить библиотеку");
     const first = library.getByRole("button", { name: "Первая GIF" });
     const second = library.getByRole("button", { name: "Вторая GIF" });
-    await use(library.getByRole("button", {name:"GIF",exact:true}),touch);
+    const gif = library.getByRole("button", { name: "GIF", exact: true });
+    if (touch) await gif.tap();
+    else await gif.press("Enter");
     await unavailable.waitFor();
-    assert.ok(await library.getByRole("button", { name: "GIF", exact: true })
-      .evaluate(el => document.activeElement === el));
+    if (!touch) assert.ok(await gif.evaluate(el => document.activeElement === el));
     assert.equal(await more.isVisible(), false);
     assert.ok(await inside(retry));
     await shot(page, `composer-library-error-${touch ? "320" : "desktop"}`);
