@@ -247,6 +247,9 @@ const BeChatMedia = (() => {
         if (heading.offsetTop>grid.scrollTop+16) break;
         section=heading;
       }
+      if (grid.scrollTop > 0 && grid.scrollHeight - grid.clientHeight - grid.scrollTop <= 1 &&
+          headings.length && headings[headings.length - 1].dataset.category === emojiGroups.at(-1)[0])
+        section = headings[headings.length - 1];
       if (section && section.dataset.category!==category)showCategory(section.dataset.category);
       loadMoreEmoji();
     }

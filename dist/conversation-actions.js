@@ -58,6 +58,28 @@ function restoreBatch(batch) {
   }
   return batch;
 }
+function recipientPicker(rows) {
+  const filter = rows.length > 1
+    ? '<label class="formfield"><input type="search" aria-label="Поиск получателей" placeholder="Поиск получателей" autocomplete="off"></label>' : "";
+  return '<div class="recipient-picker">' + filter + '<div class="recipient-list">' +
+    rows.join("") + '</div><p class="minor" role="status" hidden>Совпадений нет</p></div>';
+}
+
+document.getElementById("modalbody").addEventListener("input", event => {
+  const input = event.target;
+  if (!input.matches(".recipient-picker input[type=search]")) return;
+  const picker = input.closest(".recipient-picker");
+  const list = picker.querySelector(".recipient-list");
+  const query = input.value.trim().toLowerCase();
+  let visible = 0;
+  for (const row of list.children) {
+    row.hidden = !row.textContent.toLowerCase().includes(query);
+    if (!row.hidden) visible++;
+  }
+  picker.querySelector("[role=status]").hidden = visible > 0;
+  list.scrollTop = 0;
+});
+
 async function openBroadcast(id = "", resume = false) {
   if (broadcast?.running) return batchResults(broadcast);
   const session = token;
@@ -96,13 +118,17 @@ async function openBroadcast(id = "", resume = false) {
       "broadcast",
       area("Сообщение", "text") +
         "<p>Каждый получит отдельное сообщение через указанный аккаунт.</p>" +
-        choices.join("") +
+        recipientPicker(choices) +
         '<p role="alert"></p>',
       "Отправить выбранным",
     ) : "<p>Нет доступных получателей вне архива.</p>") +
       (recent.length ? "<details><summary>Завершённые рассылки</summary>" + recent.join("") + "</details>" : ""),
     "broadcast",
   );
+  const filter = $("#modalbody .recipient-picker input[type=search]");
+  if (filter) filter.onkeydown = event => {
+    if (event.key === "Enter") event.preventDefault();
+  };
   for (const button of document.querySelectorAll("#modalbody [data-history]"))
     button.onclick = () => guarded(() => openBroadcast(button.dataset.history));
 }

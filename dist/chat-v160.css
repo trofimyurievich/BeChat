@@ -36,7 +36,9 @@
 .deal-start-label {min-width:0;overflow-wrap:anywhere}
 .deal-start small {margin-inline-start:auto;color:var(--muted);white-space:nowrap}
 .deal-start:hover {color:var(--accent)}
-.threadsearch {display:flex;align-items:center;gap:6px}
+.threadsearch {display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.threadsearch .resultsinfo:not(:empty) {order:1;flex-basis:100%;text-align:center}
+.threadsearch [data-act="retry-match"] {min-height:32px;margin-inline-start:8px}
 .threadsearch input {min-width:0;flex:1}
 .threadsearch .resultsinfo {white-space:nowrap}
 .threadsearch button:disabled {opacity:.45;cursor:default}
@@ -347,6 +349,16 @@ button:is([aria-label^="Закрыть"],[data-act="close"],[data-act="clearatta
 .settings-nav footer img {width:28px;height:28px;border-radius:50%;object-fit:cover}
 .sender-avatar img {width:100%;height:100%;border-radius:50%;object-fit:cover}
 
+.recipient-picker {min-height:7rem;display:flex;flex-direction:column}
+.recipient-picker .formfield {margin:4px 0 8px}
+.recipient-list {overflow-y:auto;overscroll-behavior:contain;max-height:48dvh}
+.recipient-list > [hidden] {display:none}
+form[data-form="broadcast"] {
+  display:flex;flex-direction:column;max-height:max(22rem,calc(85dvh - 112px));gap:8px;
+}
+form[data-form="broadcast"] > :is(p,.formfield) {margin:0}
+form[data-form="broadcast"] textarea {min-height:3em;height:10dvh}
+form[data-form="broadcast"] > .primary {flex:none}
 .recipient {display:flex;align-items:center;gap:10px;padding:9px 0;overflow-wrap:anywhere}
 .unread-dot {width:10px;height:10px;border-radius:50%;background:var(--accent);flex:none}
 

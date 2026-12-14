@@ -59,6 +59,7 @@
 .photo-tool:focus-visible { outline: 2px solid #a7c3ff; outline-offset: -2px; }
 .photo-tool:disabled { opacity: .38; cursor: default; }
 #photo-surface {
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
   display: grid;
   place-items: center;
   min-width: 0;

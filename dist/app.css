@@ -637,6 +637,7 @@ kbd {
   border-top: 1px solid var(--line);
   background: var(--surface);
 }
+.composeactions .actionlink {min-height: 28px}
 .composeactions {
   display: flex;
   gap: 14px;
@@ -1102,9 +1103,7 @@ dialog > header {
     width: 40px;
     height: 44px;
   }
-  .composeactions .actionlink {
-    min-height: 28px;
-  }
+
   .chatlist {
     padding: 0 9px;
   }
@@ -1132,7 +1131,7 @@ dialog > header {
   }
 }
 
-@media (pointer: coarse) and (orientation: landscape) {
+@media (pointer: coarse) {
   /* Use the existing vertical spacing for touch targets instead of shortening the thread. */
   .composewrap {
     padding-block: 0 max(8px, env(safe-area-inset-bottom));

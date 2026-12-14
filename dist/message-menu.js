@@ -228,12 +228,10 @@ window.beChatMessageMenu = (() => {
     const choices = state.chats.filter((x) => x.id !== source && !x.archived && !x.readOnly && !(m.file && x.channel==="SMS"));
     modal(
       "Переслать в диалог",
-      choices
-        .map(
+      choices.length ? recipientPicker(choices.map(
           (x) =>
             `<button type="button" class="modalbtn" data-destination="${esc(x.id)}">${avatar(x)}<span>${esc(x.name)}<small>${esc(x.channel)}</small></span></button>`,
-        )
-        .join("") || '<p class="minor">Нет других доступных диалогов.</p>',
+        )) : '<p class="minor">Нет других доступных диалогов.</p>',
     );
     const destButtons = $("#modalbody").querySelectorAll("[data-destination]");
     for (const b of destButtons)

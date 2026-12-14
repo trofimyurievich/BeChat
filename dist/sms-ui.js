@@ -114,9 +114,6 @@ function smsReport() {
 }
 async function openSmsCenter(tab = "connect") {
   if (!isFounder()) throw Error("Общий SMS-аккаунт подключает учредитель");
-  const data = await api("sms"),
-    p = data.plan || {},
-    route = data.routes.find((x) => x.id === data.active);
   const nav =
     '<nav class="sms-tabs" aria-label="Разделы SMS">' +
     [
@@ -133,6 +130,27 @@ async function openSmsCenter(tab = "connect") {
       )
       .join("") +
     "</nav>";
+  const box = $("#modalbody");
+  function show(body) {
+    modal("SMS организации", nav + body + settingsNav(), "sms-center");
+    for (const button of box.querySelectorAll("[data-sms-tab]"))
+      button.onclick = () => guarded(() => openSmsCenter(button.dataset.smsTab));
+  }
+  show('<p role="status">Загружаем данные…</p>');
+  const loading = box.querySelector('[role="status"]');
+  const current = () => loading.isConnected && $("#modal").open && activeModal === "sms-center";
+  let data;
+  try {
+    data = await api("sms");
+  } catch (error) {
+    if (!current()) return;
+    if (!temporaryFailure(error)) { closeModal(); throw error; }
+    show('<p role="alert">Не удалось загрузить данные SMS.</p>' + smsEntry(tab, "Повторить"));
+    return;
+  }
+  if (!current()) return;
+  const p = data.plan || {},
+    route = data.routes.find((x) => x.id === data.active);
   let content = "",
     submit;
   if (tab === "connect") {
@@ -299,13 +317,7 @@ async function openSmsCenter(tab = "connect") {
       toast("Рассылка сохранена");
     };
   } else content = smsReport().html;
-  modal("SMS организации", nav + content + settingsNav());
-  const box = $("#modalbody");
-  box
-    .querySelectorAll("[data-sms-tab]")
-    .forEach(
-      (b) => (b.onclick = () => guarded(() => openSmsCenter(b.dataset.smsTab))),
-    );
+  show(content);
   const kind = box.querySelector('[name="kind"]'),
     inbound = box.querySelector('[name="inbound"]');
   if (kind && inbound) {

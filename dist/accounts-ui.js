@@ -297,27 +297,33 @@ async function openAccount(channel, update = false) {
       if (visible()) guarded(() => openAccount(channel, true));
     }, delay);
   };
-  let a;
-  try {
-    a = (await api("accounts")).find((row) => row.channel === channel);
-  } catch (err) {
-    if (!update || !visible()) throw err;
-    toast("Нет ответа от сервера. Повторяем проверку подключения.");
-    poll(3500);
-    return;
-  }
-  if (
-    !a ||
-    version !== pairingVersion ||
-    (update && (activeModal !== pageId || !$("#modal").open))
-  )
-    return;
   const back = actionRow(
     "accounts",
     "Назад",
     "Настройки аккаунта",
     "back",
   );
+  if (!update) modal(channel, '<p role="status">Загружаем подключение…</p>' + back, pageId);
+  let a;
+  try {
+    a = (await api("accounts")).find(row => row.channel === channel);
+  } catch (err) {
+    if (!visible()) return;
+    if (!temporaryFailure(err)) { closeModal(); throw err; }
+    if (!update) {
+      modal(channel, '<p role="alert">Не удалось загрузить подключение.</p>' +
+        actionRow("account:" + channel, "Повторить", channel) + back, pageId);
+      return;
+    }
+    toast("Нет ответа от сервера. Повторяем проверку подключения.");
+    poll(3500);
+    return;
+  }
+  if (!visible()) return;
+  if (!a) {
+    modal(channel, '<p role="status">Подключение недоступно.</p>' + back, pageId);
+    return;
+  }
   const disconnect =
     a.id && editable()
       ? actionRow(
@@ -363,7 +369,7 @@ async function openAccount(channel, update = false) {
     if (update && $("#pair-answer")?.dataset.step === a.status && !a.codeRejected) { poll(); return; }
     if (update && a.codeRejected && $("#pair-answer")?.dataset.rejected==="1") {poll();return;}
     const code = a.status === "code";
-    body = '<form>' + (a.codeRejected ? '<p class="pair-notice" role="alert">MAX не принял код. Проверьте цифры в последней SMS и введите ещё раз.</p>' : '') + '<label class="formfield"><span>' + (code ? "Код подтверждения от MAX" : "Пароль двухэтапной проверки " + esc(channel)) +
+    body = '<form>' + (a.codeRejected ? '<p class="pair-notice" role="alert">MAX не принял код. Проверьте последний полученный код и введите его ещё раз.</p>' : '') + '<label class="formfield"><span>' + (code ? "Код подтверждения от MAX" : "Пароль двухэтапной проверки " + esc(channel)) +
       '</span><input id="pair-answer" data-step="' + a.status + '" name="answer" ' +
       (code ? 'type="text" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{4,10}"' : 'type="password" autocomplete="off"') +
       ' required></label><button class="primary" type="submit">Подтвердить</button></form>';
@@ -384,7 +390,13 @@ async function openAccount(channel, update = false) {
   } else
     body =
       '<p role="status" class="pair-notice">' + esc(a.description) + "</p>";
+  const focused = document.activeElement?.dataset.setting;
   modal(channel, intro + body + disconnect + back, pageId);
+  if (focused) {
+    const target = Array.from($("#modalbody").querySelectorAll("[data-setting]"))
+      .find(button => button.dataset.setting === focused);
+    target?.focus({preventScroll:true});
+  }
   const answer=$("#pair-answer");
   if (answer) {
     answer.dataset.rejected=a.codeRejected?"1":"0";

@@ -413,6 +413,8 @@ async function api(path, method = "GET", data, chat) {
   return res.json();
 }
 const initialHistorySize=200;
+let historySearchFailed = false;
+const temporaryFailure = error => [undefined,408,429,500,502,503,504].includes(error.http);
 let refreshGeneration = 0, historyLimit = initialHistorySize, aroundMessage = "", knownRevision = "";
 function stateParams() {
   const params = new URLSearchParams({view:dealFeedMode?"feed":phoneMode?"direct":"inbox",active,limit:String(historyLimit)});
@@ -518,6 +520,13 @@ async function refresh(earlier) {
       }
       return false;
     }
+    if (!earlier && params.has("q") && temporaryFailure(error)) {
+      if (generation === refreshGeneration && token === session && params.get("q") === query.trim()) {
+        historySearchFailed = true;
+        renderList();
+      }
+      return false;
+    }
     if (archiveRefreshSession && archiveRefreshSession===session &&
         [undefined,429,500,502,503,504].includes(error.http)) {
       if (generation===refreshGeneration && token===session) showArchiveRefreshError(true);
@@ -536,6 +545,8 @@ async function refresh(earlier) {
     throw error;
   }
   if (generation !== refreshGeneration || token!==session) return false;
+  if ((params.get("q") || "") !== query.trim()) return false;
+  historySearchFailed = false;
   if (!earlier && archiveRefreshSession===session) {
     archiveRefreshSession="";
     showArchiveRefreshError(false);
@@ -700,6 +711,9 @@ function renderList() {
     .join(""));
   const normalize=value=>String(value||"").toLowerCase().replaceAll("ё","е");
   const q=normalize(query.trim());
+  const historyStatus = !q ? "" : historySearchFailed
+    ? '<div class="quickempty" role="status">Не удалось проверить историю<button class="modalbtn" data-act="retry-history">Повторить поиск</button></div>'
+    : state.searchQuery !== query.trim() ? '<p class="quickempty" role="status">Ищем в истории…</p>' : "";
   const byContact=x=>[x.name,x.phone,x.smsNumber,x.channel,x.company,x.username,x.currentDealName]
     .some(field=>normalize(field).includes(q));
   const byMessage=x=>state.searchQuery===query.trim() && x.searchMatch || x.messages.some(m=>normalize(m.text).includes(q));
@@ -753,12 +767,12 @@ function renderList() {
         return '<button class="deal-start" type="button" '+attr+'>'+channelBadge(account.channel)+'<span class="deal-start-label">'+esc(label)+'</span><small>'+esc(recipient.address)+'</small></button>';
       }).join("")+'</div>').join("");
     renderControls($("#tabs"), "");
-    setChatList(assistant + ((chats +
+    setChatList(assistant + ((historyStatus + chats +
       (options ? '<div class="sectioncap">Начать переписку</div>'+options : "")) ||
       '<p class="quickempty">'+(q?"Совпадений нет":"У этой сделки пока нет доступных переписок.")+'</p>'));
     return;
   }
-  setChatList(assistant + (chats || '<p class="quickempty">'+(q?"Совпадений нет":"Диалогов пока нет")+'</p>'));
+  setChatList(assistant + (historyStatus + chats || '<p class="quickempty">'+(q?"Совпадений нет":"Диалогов пока нет")+'</p>'));
 }
 function messageFiles(m) {
   return m.files?.length ? m.files : m.file ? [m.file] : [];
@@ -1004,8 +1018,20 @@ async function findMatch(index=0) {
     render(false);
     return;
   }
-  const result=await api("chats/"+encodeURIComponent(chat)+"/search?"+new URLSearchParams({q:query,hit:String(index)}));
-  if(active!==chat || generation!==searchSequence || !search.isConnected || searchTerm?.trim()!==query) return;
+  counter.textContent = "Ищем…";
+  const current = () => active===chat && generation===searchSequence && search.isConnected && searchTerm?.trim()===query;
+  let result;
+  try {
+    result=await api("chats/"+encodeURIComponent(chat)+"/search?"+new URLSearchParams({q:query,hit:String(index)}));
+  } catch (error) {
+    if (!current()) return;
+    if (!temporaryFailure(error)) { counter.textContent = ""; throw error; }
+    matchId = "";
+    matchedCount = 0;
+    counter.innerHTML = 'Ошибка поиска <button class="actionlink sel" data-act="retry-match" data-index="'+index+'">Повторить поиск</button>';
+    return;
+  }
+  if (!current()) return;
   matchIndex=result.index;
   matchedCount=result.count;
   matchId=result.id||"";
@@ -1514,11 +1540,11 @@ function selectedForm() {
 }
 function templateMenu() {
   modal(
-    "Шаблоны сообщений",
+    draftValue() ? "Добавить шаблон в конец текста" : "Шаблоны сообщений",
     state.templates
       .map(
         (t) =>
-          `<div class="modalrow"><button class="modalbtn" data-template="${esc(t.id)}">${icon("bolt")}<span>${esc(t.title)}<small>${esc(t.text)}</small></span></button>${editable() ? `<button class="icon" aria-label="Редактировать шаблон" data-edit="${esc(t.id)}">${icon("compose")}</button>` : ""}</div>`,
+          `<div class="modalrow"><button class="modalbtn" data-template="${esc(t.id)}" data-draft-key="${esc(draftKey())}">${icon("bolt")}<span>${esc(t.title)}<small>${esc(t.text)}</small></span></button>${editable() ? `<button class="icon" aria-label="Редактировать шаблон" data-edit="${esc(t.id)}">${icon("compose")}</button>` : ""}</div>`,
       )
       .join("") +
       (editable() ? modalBtn("newtemplate", "plus", "Создать шаблон") : ""),
@@ -1743,6 +1769,16 @@ async function showFeedback(kind="") {
   el.scrollTop=el.scrollHeight;
 }
 async function handle(act, trigger) {
+  if (act === "retry-history") {
+    $("#query").focus();
+    clearTimeout(renderList.timer);
+    if (await refresh() !== false) render(false);
+    return;
+  }
+  if (act === "retry-match") {
+    $("#threadq").focus();
+    return findMatch(Number(trigger.dataset.index));
+  }
   if (act === "ai-draft") {
     const chat = c(), id = active;
     const input = $("#draft"), button = $("#composer .ai-draft");
@@ -2332,11 +2368,19 @@ document.addEventListener("click", (e) =>
     if (a.edit) return templateForm(a.edit);
     if (a.template && c() && editable()) {
       const t = state.templates.find((t) => t.id === a.template);
-      draftBag()[active] = t.text.replaceAll("{имя}", c().name.split(" ")[0]);
-      formatDrafts.delete(draftKey());
+      const input = $("#draft");
+      if (!input || input.dataset.key !== a.draftKey || draftKey() !== a.draftKey || sending)
+        return toast("Редактор изменился. Откройте шаблоны заново.");
+      if (!t) return toast("Шаблон больше недоступен.");
+      const text = t.text.replaceAll("{имя}", () => c().name.split(" ")[0]).replace(/\r\n?/g, "\n");
+      const current = draftValue(input);
+      const addition = current && !current.endsWith("\n") ? "\n" + text : text;
+      if (current.length + addition.length > 4000)
+        return toast("Шаблон не помещается. Сократите текст или выберите другой шаблон.");
       closeModal();
-      renderCompose();
-      $("#draft").focus();
+      input.focus();
+      setDraftSelection(input, current.length);
+      replaceDraftSelection(addition);
       return;
     }
     if (a.wa) {
@@ -2398,12 +2442,16 @@ document.addEventListener("input", (e) => {
   }
   if (e.target.id === "query") {
     query = e.target.value;
+    historySearchFailed = false;
+    refreshGeneration++;
     renderList(); paintPhotos();
     clearTimeout(renderList.timer);
     renderList.timer=setTimeout(()=>guarded(async()=>{await refresh();render(false);}),250);
   }
   if (e.target.id === "threadq") {
     searchTerm = e.target.value;
+    $(".threadsearch .resultsinfo").textContent = "";
+    for (const arrow of document.querySelectorAll("[data-search-step]")) arrow.disabled = true;
     matchId="";
     matchedCount=0;
     searchSequence++;

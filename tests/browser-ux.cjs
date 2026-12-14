@@ -69,7 +69,7 @@ async function fixture(browser, touch, theme = "dark", signedIn = true, origin =
       json: {
         selected: url.searchParams.get("active") || "0", revision: "ux-fixture",
         profile: { name: "Тестовый менеджер", role: "Менеджер", crmUserId: "1", ...controls.profile },
-        options: [], templates: [], channels: [], chats,
+        options: [], templates: controls.templates || [], channels: [], chats,
       },
     });
     if (routePath === "/api/changes") return;
@@ -547,7 +547,7 @@ async function landscapeComposerTargets(browser, width, height, touch) {
     const history = await page.locator("#thread").boundingBox();
     await shot(page, "matrix-composer-" + size);
     console.log("Composer targets and history", size, sizes.map(box => Math.round(box.height)), Math.round(history.height));
-    if (touch && width > height) {
+    if (touch) {
       assert.ok(sizes.every(box => box.height >= 44), "short touch viewport needs 44px targets");
       assert.ok(history.height >= 96, "history must leave room for a message in a short viewport");
       assert.ok(sizes.every((box, i) => i === 0 || sizes[i - 1].x + sizes[i - 1].width <= box.x));
@@ -558,7 +558,7 @@ async function landscapeComposerTargets(browser, width, height, touch) {
       }
       await page.getByRole("dialog", { name: "Шаблоны сообщений" }).waitFor();
     } else {
-      assert.ok(sizes.every(box => box.height < 44), "the landscape treatment does not change portrait or mouse layout");
+      assert.ok(sizes.every(box => box.height >= 24), "mouse controls meet minimum target height");
     }
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
@@ -861,6 +861,8 @@ async function photoCaptions(browser, mode) {
           el.addEventListener("error", () => reject(new Error("Preview failed: " + el.alt)), { once: true });
         });
       }, undefined, { timeout: 5000 });
+      // Decoding may complete before WebKit lays out the newly loaded thumbnail.
+      await loadedImage.waitFor({state:"visible"});
       const rect = await bubble.evaluate(el => {
         const get = name => el.querySelector(name)?.getBoundingClientRect()?.toJSON();
         const photo = el.querySelector(".picture-open img");
@@ -1096,6 +1098,110 @@ async function voiceKeyboard(browser) {
     assert.ok(await mic.evaluate(element => element === document.activeElement));
     assert.deepEqual(errors, []);
     console.log("Voice recording keyboard focus returns to preview and microphone");
+  } finally { await page.close(); }
+}
+
+async function maxCode(browser, width, height, touch) {
+  const { page, errors, controls } = await fixture(browser, touch, "dark", true, testOrigin, true);
+  let state = {status:"new"};
+  const answers = [];
+  controls.accountsResponse = route => {
+    if (route.request().method() === "POST") {
+      const data = route.request().postDataJSON();
+      assert.equal(data.channel,"MAX");
+      if (data.op === "connect") {
+        assert.equal(data.method,"phone");
+        state = {status:"code", digits:6};
+      } else {
+        answers.push(data.answer);
+        state = answers.length === 1 ? {status:"code",digits:6,codeRejected:true}
+          : answers.length === 2 ? {status:"password"} : {ready:true,label:"QA MAX"};
+      }
+      return route.fulfill({ json:{ok:true} });
+    }
+    return route.fulfill({ json:[{channel:"MAX",...state}] });
+  };
+  try {
+    await page.setViewportSize({width,height});
+    await loaded(page);
+    await use(act(page,"settings"),touch);
+    await use(page.locator('[data-setting="account:MAX"]'),touch);
+    const modal = page.locator("#modalbody");
+    const submit = () => use(modal.locator('button[type="submit"]'),touch);
+    await modal.locator('select[name="method"]').selectOption("phone");
+    await modal.locator('input[name="phone"]').fill("+70000000000");
+    await submit();
+    const input = modal.locator("#pair-answer");
+    await input.fill("111111");
+    await submit();
+    const warning = modal.getByRole("alert");
+    await warning.waitFor();
+    await shot(page, "max-code-" + width);
+    assert.equal(await warning.innerText(), "MAX не принял код. Проверьте последний полученный код и введите его ещё раз.");
+    await input.fill("222222");
+    await page.waitForResponse(r=>r.url().endsWith("/api/accounts") && r.request().method()==="GET");
+    await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+    assert.equal(await input.inputValue(),"222222");
+    await submit();
+    await modal.locator('input[type=password]').fill("synthetic");
+    await submit();
+    await modal.getByText("Подключён",{exact:true}).waitFor();
+    assert.deepEqual(answers,["111111","222222","synthetic"]);
+    assert.deepEqual(errors,[]);
+    console.log("MAX code retry",width);
+  } finally {await page.close();}
+}
+
+async function templateDraft(browser, width, height, touch) {
+  const { page, errors, controls } = await fixture(browser, touch);
+  controls.templates = [{ id: "hello", title: "Статус договора", text: "{имя}, договор готов." }];
+  const sent = [];
+  page.on("request", r => {
+    if (r.method() === "POST" && new URL(r.url()).pathname.endsWith("/messages")) sent.push(r.url());
+  });
+  try {
+    await page.setViewportSize({width, height});
+    await loaded(page);
+    await use(page.locator('[data-chat="0"]'), touch);
+    const editor = page.locator("#draft");
+    const open = () => use(act(page, "templates"), touch);
+    const choose = () => use(page.locator('[data-template="hello"]'), touch);
+    const expanded = "Александра, договор готов.";
+    const original = "Добрый день!";
+    await editor.focus();
+    await page.keyboard.insertText(original);
+    await open();
+    await page.keyboard.press("Escape");
+    assert.equal(await editor.textContent(), original);
+    await editor.press("Control+a");
+    await open();
+    await choose();
+    await page.locator("#modal").waitFor({state:"hidden"});
+    await shot(page, "template-" + channel + "-" + width);
+    assert.equal(await editor.textContent(), original + "\n" + expanded);
+    assert.ok(await editor.evaluate(el => el === document.activeElement));
+    await page.keyboard.insertText(" 🙂");
+    assert.equal(await editor.textContent(), original + "\n" + expanded + " 🙂");
+    await use(act(page, "note"), touch);
+    assert.equal(await editor.textContent(), "");
+    await use(act(page, "message"), touch);
+    assert.equal(await editor.textContent(), original + "\n" + expanded + " 🙂");
+    await editor.fill("");
+    await open();
+    await choose();
+    assert.equal(await editor.textContent(), expanded);
+    const limit = "Д".repeat(4000 - expanded.length - 1);
+    await editor.fill(limit);
+    await open();
+    await choose();
+    assert.equal(await editor.textContent(), limit + "\n" + expanded);
+    await open();
+    await choose();
+    await page.locator("#modal-status").getByText(/не помещается/).waitFor();
+    await page.keyboard.press("Escape");
+    assert.equal(await editor.textContent(), limit + "\n" + expanded);
+    assert.deepEqual(sent, []);
+    assert.deepEqual(errors, []);
   } finally { await page.close(); }
 }
 
@@ -1568,6 +1674,14 @@ async function historyRetry(browser) {
   const browser = channel === "webkit" ? await webkit.launch() : await chromium.launch({ channel, args });
   try {
     console.log("browser", channel, browser.version());
+    const webCheck = async () => {
+      for (const [w,h,t] of [[1440,900,false],[390,844,true],[320,568,true]]) {
+        await templateDraft(browser,w,h,t);
+        await maxCode(browser,w,h,t);
+      }
+      await require("./browser-web-check.cjs")(browser,{fixture,loaded,use,act,shot});
+    };
+    if (process.env.BECHAT_WEB_CHECK === "1") return await webCheck();
     if (process.env.BECHAT_AI_DRAFT_ONLY === "1") return await aiDraftPreview(browser);
     if (process.env.BECHAT_UX_WORKBOOK_ONLY === "1") {
       await documentPreview(browser, false);
@@ -1607,6 +1721,7 @@ async function historyRetry(browser) {
       await documentPreview(browser, true);
       await recoveryAndFocus(browser);
       await profileAndComposer(browser);
+      await webCheck();
       await pollSettings(browser, false);
       await pollSettings(browser, true);
       await pollEmpty(browser, false);
