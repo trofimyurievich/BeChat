@@ -284,7 +284,7 @@ async function desktop(browser) {
     await p.keyboard.press("/");
     assert.ok(await p.locator("#query").evaluate((el) => el === document.activeElement));
     await p.keyboard.type("no results");
-    assert.match(await p.locator("#chatlist .quickempty").innerText(), /Совпадений нет/);
+    await p.locator("#chatlist .quickempty").getByText("Совпадений нет",{exact:true}).waitFor();
     await p.locator("#query").fill("контакт 119");
     assert.equal(await p.locator(".chatrow").count(), 1);
     await p.locator("#query").fill("");
