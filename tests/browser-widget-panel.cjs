@@ -42,7 +42,7 @@ module.exports = async function checkDealPanel(browser, widgetFolder) {
             revision: String(sent.length + 1),
             profile: { name: "Тестовый менеджер", role: "Менеджер", crmUserId: "1" },
             crmOrigin: crm,
-            templates: [], channels: [], options: [], selected: "fixture",
+            templates: [{ id: "undo", title: "Тест", text: "Sample template." }], channels: [], options: [], selected: "fixture",
             chats: [{
               id: "fixture", name: "Тестовый контакт", channel: "Telegram",
               messages: [{
@@ -124,6 +124,12 @@ module.exports = async function checkDealPanel(browser, widgetFolder) {
     await open();
     await check(large, fieldsTop, true);
     await draft.fill(draftText);
+    await frame.locator('[data-act="templates"]').click();
+    await frame.locator('[data-template="undo"]').click();
+    assert.equal(await draft.textContent(), draftText + "\nSample template.");
+    await page.keyboard.press("Control+z");
+    assert.equal(await draft.textContent(), draftText);
+    assert.ok(await draft.evaluate(el => el === document.activeElement));
     const resizeFailures = [];
     for (const size of compact) {
       await page.setViewportSize(size);

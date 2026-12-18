@@ -14,7 +14,21 @@ const style = [
   "Исключи длинное тире, канцелярит и дежурные вступления. Используй формулировки, подходящие к этой переписке.",
 ].join("\n");
 
-export function draftRequest(messages, now = new Date(), timeZone = "Europe/Moscow") {
+function managerOwesUpdate(history) {
+  let i = history.length - 1;
+  while (i >= 0 && history[i].speaker === "клиент") {
+    const words = history[i].text.split(/[\s!.,)]+/u).filter(Boolean);
+    if (!words.length || !words.every(word => /^(?:ок(?:ей)?|ok|хорошо|понял[аи]?|спасибо|договорились|жду|👍+)$/iu.test(word))) return false;
+    i--;
+  }
+  if (i < 0 || i === history.length - 1) return false;
+  const message = history[i].text;
+  return !/[?？]/u.test(message)
+    && /(?:^|[\s,])(?:уточняю|уточню|проверю|проверяю|узнаю|запросила?)(?=\s|[.,!]|$)/iu.test(message)
+    && /(?:^|[\s,])(?:напишу|пришлю|сообщу|отпишусь|вернусь|расскажу)(?=\s|[.,!]|$)/iu.test(message);
+}
+
+export function prepareDraft(messages, now = new Date(), timeZone = "Europe/Moscow") {
   const format = new Intl.DateTimeFormat("ru-RU", {timeZone, dateStyle:"full", timeStyle:"short"});
   const history = messages.filter(m => ["in","out"].includes(m.side) && !["failed","scheduled","queued","sending"].includes(m.status))
     .slice(-50).map(m => ({
@@ -22,10 +36,18 @@ export function draftRequest(messages, now = new Date(), timeZone = "Europe/Mosc
       text: m.transcript || m.text || "[вложение без текста]",
     }));
   if (!history.length) throw Error("Нет переписки для подготовки ответа");
-  return [
-    {role: "system", content: style},
+  const statementOnly = managerOwesUpdate(history);
+  const instruction = statementOnly
+    ? style + "\nКлиент подтвердил, что ждёт вашего ответа. Только утверждение от лица менеджера. Не запрашивай сведения у клиента."
+    : style;
+  return { statementOnly, messages: [
+    {role: "system", content: instruction},
     {role: "user", content: JSON.stringify({today: format.format(now), timeZone, history})},
-  ];
+  ] };
+}
+
+export function asksClient(text) {
+  return /[?？]|(?:^|[\s,])(?:подскажите|уточните|сообщите|скажите|напомните|есть ли|можете ли)(?=\s|[.,!]|$)/iu.test(text);
 }
 
 export const model = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";

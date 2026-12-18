@@ -2380,7 +2380,9 @@ document.addEventListener("click", (e) =>
       closeModal();
       input.focus();
       setDraftSelection(input, current.length);
-      replaceDraftSelection(addition);
+      // One native undo step. Escaped text keeps line breaks in draft.textContent.
+      if (!document.execCommand("insertHTML", false, esc(addition)))
+        toast("Не удалось вставить шаблон. Черновик сохранён.");
       return;
     }
     if (a.wa) {

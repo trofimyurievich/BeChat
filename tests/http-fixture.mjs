@@ -24,6 +24,8 @@ export async function httpFixture(root = new URL("../",import.meta.url), {deals=
         if (!probe) {
           const context = JSON.parse(data.messages[1].content);
           appendFileSync(process.env.EVENTS, JSON.stringify(context) + "\\n");
+          if (context.history.at(-1).text === "Хорошо" && data.messages[0].content.includes("Перепиши"))
+            return Response.json({choices:[{finish_reason:"stop", message:{role:"assistant",content:"Напишу вам, как только юрист ответит."}}]});
           if (context.history.at(-1).text === "Проверка квоты") return Response.json({}, {status:429});
         }
         return Response.json({choices:[{finish_reason:"stop", message:{role:"assistant",content:probe ? "OK" : "Есть новости по договору?)"}}]});

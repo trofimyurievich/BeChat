@@ -1,4 +1,4 @@
-import { draftRequest, model as draftModel, readDraft } from "./cloudflare-draft.mjs";
+import { asksClient, prepareDraft, model as draftModel, readDraft } from "./cloudflare-draft.mjs";
 import { openDealTasks } from "./open-deal-tasks.mjs";
 import { companyPeerReader } from "./peer-access.mjs";
 import release from "../package.json" with { type: "json" };
@@ -1976,10 +1976,17 @@ async function route(req, res) {
         const m=JSON.parse(body);
         return {...m,text:edited_text ?? m.text,transcript:m.transcript || cachedVoiceText(m.file?.id)};
       });
-      const result = await cloudflareCompletion(account, draftRequest(history), 800);
-      await scopedChat(row.id);
-      try { return json(res,{text:readDraft(result)}); }
-      catch { bad(502,"Не удалось подготовить подходящий текст. Попробуйте ещё раз"); }
+      const { messages, statementOnly } = prepareDraft(history);
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const result = await cloudflareCompletion(account, messages, 800);
+        await scopedChat(row.id);
+        let text;
+        try { text = readDraft(result); }
+        catch { break; }
+        if (!statementOnly || !asksClient(text)) return json(res,{text});
+        if (attempt === 0) messages[0].content += "\nПерепиши в одном повествовательном предложении, что сделаешь после получения ответа.";
+      }
+      bad(502,"Не удалось подготовить подходящий текст. Попробуйте ещё раз");
     }
     const readRoute=path.match(/^\/api\/chats\/([^/]+)\/read$/);
     if (readRoute && method==="POST") {

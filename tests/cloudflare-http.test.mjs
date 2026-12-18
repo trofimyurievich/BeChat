@@ -36,9 +36,22 @@ test("Workers AI settings validate the key and generation reads only the 50 late
   assert.equal(payload.history.length,50);
   assert.equal(payload.history[0].text,"Вымышленное сообщение 1");
   assert.equal(payload.history[49].text,"Вымышленное сообщение 50");
+  const add = (id,side,text) => insert.run(id,"workers-qa",null,JSON.stringify({
+    at:"2026-12-04T20:00:00Z",side,text,status:"sent",
+  }));
+  add("promise","out","По формату экзамена уточняю у юриста. Как ответит, напишу вам.");
+  add("ack","in","Ок");
+  await staff(endpoint,{},502);
+  const attempts = readFileSync(events,"utf8").trim().split("\n").map(line=>JSON.parse(line));
+  assert.equal(attempts.length,3);
+  assert.deepEqual(attempts[1],attempts[2]);
+  add("ack2","in","Хорошо");
+  assert.deepEqual(await staff(endpoint,{}),{text:"Напишу вам, как только юрист ответит."});
+  add("follow-up","in","Узнаю по договору завтра, напомните мне.");
+  assert.deepEqual(await staff(endpoint,{}),{text:"Есть новости по договору?)"});
   insert.run("quota","workers-qa",null,JSON.stringify({at:"2026-12-05T10:00:00Z",side:"in",text:"Проверка квоты"}));
   await staff(endpoint,{},429);
-  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM messages").get().n,53);
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM messages").get().n,57);
   assert.deepEqual(await (await internalCloudflare("DELETE")).json(),{configured:false});
   await staff(endpoint,{},503);
 });

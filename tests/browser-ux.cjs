@@ -1167,6 +1167,11 @@ async function templateDraft(browser, width, height, touch) {
     const open = () => use(act(page, "templates"), touch);
     const choose = () => use(page.locator('[data-template="hello"]'), touch);
     const expanded = "Александра, договор готов.";
+    const undo = async expected => {
+      await page.keyboard.press("Control+z");
+      assert.equal(await editor.textContent(), expected);
+      assert.ok(await editor.evaluate(el => el === document.activeElement));
+    };
     const original = "Добрый день!";
     await editor.focus();
     await page.keyboard.insertText(original);
@@ -1180,6 +1185,13 @@ async function templateDraft(browser, width, height, touch) {
     await shot(page, "template-" + channel + "-" + width);
     assert.equal(await editor.textContent(), original + "\n" + expanded);
     assert.ok(await editor.evaluate(el => el === document.activeElement));
+    await undo(original);
+    await open();
+    await choose();
+    await open();
+    await choose();
+    assert.equal(await editor.textContent(), original + "\n" + expanded + "\n" + expanded);
+    await undo(original + "\n" + expanded);
     await page.keyboard.insertText(" 🙂");
     assert.equal(await editor.textContent(), original + "\n" + expanded + " 🙂");
     await use(act(page, "note"), touch);
@@ -1190,6 +1202,14 @@ async function templateDraft(browser, width, height, touch) {
     await open();
     await choose();
     assert.equal(await editor.textContent(), expanded);
+    await undo("");
+    await page.keyboard.type("prior");
+    await undo("");
+    await page.keyboard.insertText("   ");
+    await open();
+    await choose();
+    assert.equal(await editor.textContent(), "   \n" + expanded);
+    await undo("   ");
     const limit = "Д".repeat(4000 - expanded.length - 1);
     await editor.fill(limit);
     await open();

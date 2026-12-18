@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { draftRequest, model, readDraft } from "../server/cloudflare-draft.mjs";
+import { prepareDraft, model, readDraft } from "../server/cloudflare-draft.mjs";
 
 const cases = [
   {
@@ -32,7 +32,7 @@ for (const item of cases) {
     const response = await fetch("https://api.cloudflare.com/client/v4/accounts/"+process.env.CLOUDFLARE_ACCOUNT_ID+"/ai/v1/chat/completions", {
       method:"POST", headers:{Authorization:"Bearer "+process.env.CLOUDFLARE_API_TOKEN,"Content-Type":"application/json"},
       redirect:"error", signal:AbortSignal.timeout(30000),
-      body:JSON.stringify({model,messages:draftRequest(history,new Date("2026-12-11T09:00:00Z")),max_tokens:800}),
+      body:JSON.stringify({model,messages:prepareDraft(history,new Date("2026-12-11T09:00:00Z")).messages,max_tokens:800}),
     });
     assert.equal(response.status,200);
     const text=readDraft(await response.json());
